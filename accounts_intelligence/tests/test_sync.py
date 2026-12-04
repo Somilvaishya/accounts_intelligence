@@ -564,6 +564,26 @@ class TestSyncClient(FrappeTestCase):
 			[(r["party"], r["grand_total"], r["currency"]) for r in journal], [(GROUP_CUSTOMER, 30, "INR")]
 		)
 
+	def test_a_journal_says_whether_it_went_through_a_bank(self):
+		companies, parties = {COMPANY: OWN_PAN}, self._parties()
+		journal = sync_client.collect("Journal Entry", companies, parties)[0]
+		self.assertEqual(journal[0]["bank_or_cash"], "No", "no bank or cash account: a booking")
+		bank = "AI Sync Bank - AIST"
+		_insert("Account", name=bank, account_name=bank, company=COMPANY, is_group=0, account_type="Bank")
+		_insert(
+			"Journal Entry Account",
+			name=frappe.generate_hash(length=10),
+			parent="AI-JV-1",
+			parenttype="Journal Entry",
+			parentfield="accounts",
+			account=bank,
+			credit=30,
+		)
+		journal = sync_client.collect("Journal Entry", companies, parties)[0]
+		self.assertEqual(
+			journal[0]["bank_or_cash"], "Yes", "by the account's type, whatever the voucher type"
+		)
+
 	def _run_against_server(self, fail_on=None):
 		"""Run the client with every call answered by the server handlers on this same site."""
 

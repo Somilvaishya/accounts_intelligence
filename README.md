@@ -187,6 +187,18 @@ Transfers between the branches of one company, made with Business Needed Solutio
 
 **Sync and pages.** The client checks at most once an hour, and sends the totals and the listed transfers (header fields only, at most 500) when they change, and at least once a day. A site without BNS sends nothing. A failed check is noted in the sync result and the Error Log, and the rest of the sync goes on. The server keeps the latest list per company in **Accounts Intelligence Internal Transfer**. The dashboard shows one row per company. The **Internal transfers** page lists what needs a look, filtered by status, with the branches by state, links to the documents and a CSV. Endpoint: `accounts_intelligence.internal_transfers.transfers` (GET, for the roles above).
 
+### Money to move to a loan account
+
+Money between group companies goes either against invoices, through customer and supplier accounts, or as a loan, through a loan account. Money paid or received on a customer or supplier account that no invoice covers is a loan or an advance from its first day, and belongs in a loan account.
+
+**The rule.** In each company's own books, for each other group company, the customer and supplier entries are knocked off oldest first (FIFO): sales and purchase invoices, returns and booking journals on one side, payments and refunds on the other. On one date, invoices come before money. An invoice that arrives later also settles money paid before it. What is left of a payment or a receipt after that is the amount to move: paid beyond the invoices is a loan given, received beyond them a loan taken. Remainders up to ₹1 are rounding and are dropped.
+
+**Journals.** A journal entry is money when it posts to a bank or cash account, by the account's type, since a bank payment is often entered as a plain Journal Entry. Otherwise it only books an amount (rent, TDS, a credit note, a move to the loan account): it settles entries like an invoice but is never itself a loan. The client sends this as **Through Bank or Cash** on each journal row. Rows from a site on an older version of the app leave it empty; those journals count as money and are marked "bank not known". After updating the app on a site, **Resync Selected** in Settings sends its journals again with the field.
+
+**Before the sync start.** The synced documents begin at the sync start date. The balance they do not explain (the latest customer and supplier balance less what the documents add up to) comes first, as an opening amount. It is settled like any other entry but never called a loan, since its documents are not here.
+
+**Pages.** The pair page shows, for each company's books: the amount to move, split into given and taken, what is already on its loan and other related-party accounts for the other, and the payments and journals it sits in, with links. The dashboard's pairs table has a **To loan a/c** column and the CSV both amounts. Both are as of today, whatever period is picked. Nothing is stored: it is worked out from the synced rows and balances on each request.
+
 ### Sync health
 
 **Sync health** in the frontend shows every company site on the server's list, on one page.
@@ -430,6 +442,7 @@ accounts_intelligence/
   rpt.py                  related-party transactions report
   open_items.py           the open items work queue and its reviews
   internal_transfers.py   BNS transfers between a company's own branches: client check, server store, page
+  loans.py                money to move to a loan account: FIFO of payments against invoices
   health.py               sync health: each site's state, warnings and activity
   overrides.py            blocks reading the private keys through frappe.client.get_password
   www/intelligence.py     serves the frontend page (login, role, server mode)
@@ -468,6 +481,7 @@ accounts_intelligence/
   tests/test_open_items.py    the open items queue and reviews
   tests/test_manual_match.py  reconciling by hand, undo, broken and duplicate matches, periods, the note
   tests/test_internal_transfers.py  branch transfers: pairing, statuses, the ledger gap, store and send
+  tests/test_loans.py          FIFO against invoices, journals, the opening amount, both books
   tests/test_health.py        sync health
   tests/test_roles.py         the two roles, the tile and the page
 frontend/                 React + Vite + Tailwind source of the /intelligence page
@@ -491,7 +505,7 @@ For `yarn dev`, log in on the bench's own address first. Set `BENCH_URL` if the 
 bench --site your-test-site run-tests --app accounts_intelligence
 ```
 
-The 184 tests build real HTTP requests and run them through the verification code, and run full sync cycles against the server handlers. They cover:
+The 198 tests build real HTTP requests and run them through the verification code, and run full sync cycles against the server handlers. They cover:
 - URL rules;
 - tampered bodies and paths, and requests aimed at a different server;
 - replayed nonces, stale timestamps and the wrong key;
@@ -503,7 +517,8 @@ The 184 tests build real HTTP requests and run them through the verification cod
 - Regenerate Key on a client and on the server;
 - data sync: only group-company documents are sent, resent batches are stored once, older copies never overwrite newer ones, a failed send keeps the watermark, the start date and interval, the daily check and resync;
 - reconciliation: invoices paired by full or trailing bill number and by date and amount, no guess when several fit, payments paired with payments or journals within 3 days, set-off journals left out, latest balances and the unexplained amount, matches made by hand (many to many, totals within ₹1, only open documents, undo, and a match that stops counting when a document is cancelled or changed), for System Managers and the two app roles;
-- internal transfers: links from either side or the receipt items, one receipt for several deliveries, delivery notes billed by an invoice, not received with its draft, received twice or with an outside party, received in parts, BNS's tolerances, receipts without a sending document, the ledger gap explained, the hourly check, a failed check not stopping the sync, and a site storing only its own valid list.
+- internal transfers: links from either side or the receipt items, one receipt for several deliveries, delivery notes billed by an invoice, not received with its draft, received twice or with an outside party, received in parts, BNS's tolerances, receipts without a sending document, the ledger gap explained, the hourly check, a failed check not stopping the sync, and a site storing only its own valid list;
+- money to move to a loan account: oldest invoices first, a later invoice settling earlier money, given and taken, booking journals never a loan, journals through a bank or from an older site, a set-off, a move to the loan account, the opening amount, rounding, each company in its own books, and the new field kept only with known values.
 
 They pass on v15 and v16.
 
