@@ -117,6 +117,35 @@ export interface BrokenMatch extends ManualMatch {
   documents: { entity: string; doctype: string; name: string }[];
 }
 
+/** A payment or journal left open after FIFO against the invoices: money that belongs in a loan account. */
+export interface LoanDoc {
+  doctype: string;
+  name: string;
+  date: string;
+  amount: number;
+  /** What no invoice accounts for, as a debit in the company's books: positive when paid beyond the invoices. */
+  open: number;
+  /** A journal from a site on an older app, not known to go through a bank. */
+  unsure: boolean;
+}
+
+/** One company's position with the other, in its own books, as of today. */
+export interface LoanTotals {
+  given: number;
+  taken: number;
+  to_move: number;
+  count: number;
+  unsure: number;
+  balance: number;
+  opening: number;
+  /** Balance on the company's related-party accounts for the other, such as a loan account. */
+  accounts: number;
+}
+
+export interface LoanPosition extends LoanTotals {
+  documents: LoanDoc[];
+}
+
 export interface PairResult {
   a: Company;
   b: Company;
@@ -125,12 +154,14 @@ export interface PairResult {
   trend: Trend;
   lines: Line[];
   broken_matches: BrokenMatch[];
+  loans?: { a: LoanPosition; b: LoanPosition };
 }
 
 export interface PairRow {
   a: Company;
   b: Company;
   summary: Summary;
+  loans?: { a: LoanTotals; b: LoanTotals };
 }
 
 export interface SyncHealth {

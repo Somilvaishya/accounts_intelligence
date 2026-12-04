@@ -355,6 +355,7 @@ def collect(
 				"is_cancelled": 1 if d.docstatus == 2 else 0,
 				"bill_no": d.get("bill_no") or "",
 				"payment_type": d.get("payment_type") or "",
+				"bank_or_cash": d.get("bank_or_cash") or "",
 				"reference_no": d.get("reference_no") or "",
 				"currency": d.get("currency") or currency.get(d.company) or "",
 				"grand_total": flt(d.grand_total),
@@ -441,9 +442,11 @@ def _account_entries(lines, params) -> list:
 
 
 def _journal_parties(headers, params) -> list:
-	"""One row per journal entry and watched party, with the net amount in company currency.
+	"""One row per journal entry and watched party, with the net amount in company currency, and whether the
+	entry posts to a bank or cash account (it moves money) or only books an amount.
 
 	The returned rows keep the order of `headers`, so the last row still carries the watermark."""
+	names = tuple(h.name for h in headers)
 	rows = frappe.db.sql(
 		"""
 		select d.name, d.company, d.posting_date, d.cheque_no as reference_no, d.docstatus, d.modified,
@@ -456,9 +459,22 @@ def _journal_parties(headers, params) -> list:
 		+ """
 		group by d.name, a.party_type, a.party
 		order by d.modified, d.name, a.party_type, a.party""",
-		{**params, "names": tuple(h.name for h in headers)},
+		{**params, "names": names},
 		as_dict=True,
 	)
+	# By the accounts' type, not the entry's Voucher Type: a bank payment is often entered as a plain Journal
+	# Entry.
+	banked = set(
+		frappe.db.sql_list(
+			"""
+			select distinct a.parent from `tabJournal Entry Account` a
+			join `tabAccount` x on x.name = a.account
+			where a.parenttype = 'Journal Entry' and a.parent in %(names)s and x.account_type in ('Bank', 'Cash')""",
+			{"names": names},
+		)
+	)
+	for row in rows:
+		row.bank_or_cash = "Yes" if row.name in banked else "No"
 	return rows
 
 

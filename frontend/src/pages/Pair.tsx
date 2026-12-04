@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { getPair, reconcileByHand, undoMatch, useLoad, type Company, type Doc, type Line, type PairResult } from "../api";
+import {
+  getPair, reconcileByHand, undoMatch, useLoad, type Company, type Doc, type Line, type LoanPosition, type PairResult,
+} from "../api";
 import { AgeingBars } from "../components/Charts";
 import Icon from "../components/Icon";
 import {
@@ -67,6 +69,7 @@ export default function Pair() {
       {data && (
         <div className={`space-y-5 transition-opacity ${loading ? "opacity-60" : ""}`}>
           <Balances data={data} />
+          {data.loans && <Loans a={data.a} b={data.b} loans={data.loans} />}
           <div className="grid gap-5 lg:grid-cols-2">
             <GapParts data={data} />
             <section className="card p-4">
@@ -115,6 +118,85 @@ function BookCard({ company, balance, other }: { company: Company; balance: numb
         {balance == null ? "—" : moneyShort(Math.abs(balance))}
       </div>
       <div className="mt-2 text-xs text-ink-3">{owes(balance, company, other)}</div>
+    </div>
+  );
+}
+
+/** Documents shown per company before "show all". */
+const LOAN_DOCS = 5;
+
+/** Money paid or received beyond the invoices, in each company's own books: it belongs in a loan account. */
+function Loans({ a, b, loans }: { a: Company; b: Company; loans: NonNullable<PairResult["loans"]> }) {
+  const unsure = loans.a.unsure + loans.b.unsure;
+  return (
+    <section className="card p-4">
+      <h2 className="font-semibold tracking-tight">Money to move to a loan account</h2>
+      <p className="mb-4 text-xs text-ink-3">
+        Payments knocked off against invoices oldest first; what is left was paid or received with no invoice to
+        cover it · as of today, whatever the period
+      </p>
+      <div className="grid gap-5 md:grid-cols-2 md:divide-x md:divide-line">
+        <LoanSide company={a} other={b} position={loans.a} />
+        <div className="md:pl-5"><LoanSide company={b} other={a} position={loans.b} /></div>
+      </div>
+      {unsure > 0 && (
+        <p className="mt-4 border-t border-line pt-3 text-xs text-ink-3">
+          {unsure} journal {unsure === 1 ? "entry comes" : "entries come"} from a site on an older version of the app, which
+          does not say whether it went through a bank; it is counted as money. Update the app there and resync the site so
+          bookings such as rent or TDS are told apart.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function LoanSide({ company, other, position: p }: { company: Company; other: Company; position: LoanPosition }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? p.documents : p.documents.slice(0, LOAN_DOCS);
+  const name = acronym(other.name);
+  return (
+    <div className="min-w-0">
+      <span className="caps">In {acronym(company.name)}'s books</span>
+      <div className={`mt-1 text-2xl font-semibold tabular-nums ${p.to_move > TOLERANCE ? TONE_TEXT.warn : TONE_TEXT.good}`}
+        title={money(p.to_move)}>
+        {p.to_move > TOLERANCE ? moneyShort(p.to_move) : "Nothing to move"}
+      </div>
+      <div className="mt-0.5 space-y-0.5 text-xs text-ink-3">
+        {p.given > TOLERANCE && <div>{money(p.given)} paid to {name} beyond its invoices: a loan given</div>}
+        {p.taken < -TOLERANCE && <div>{money(-p.taken)} received from {name} beyond invoices: a loan taken</div>}
+        {p.to_move <= TOLERANCE && <div>Every payment with {name} is covered by an invoice</div>}
+        {Math.abs(p.accounts) > TOLERANCE && <div>Already on loan and other related-party accounts: {money(p.accounts)}</div>}
+      </div>
+      {shown.length > 0 && (
+        <ul className="mt-3 divide-y divide-line rounded-md border border-line text-sm">
+          {shown.map((d) => {
+            const href = docUrl({ doctype: d.doctype, name: d.name, date: d.date, party: "", amount: d.amount }, company);
+            return (
+              <li key={d.doctype + d.name} className="flex items-center justify-between gap-3 px-3 py-2">
+                <div className="min-w-0">
+                  {href
+                    ? <a href={href} target="_blank" rel="noreferrer" className="font-medium hover:text-accent">{d.name}</a>
+                    : <span className="font-medium">{d.name}</span>}
+                  <div className="truncate text-xs text-ink-3">
+                    {d.doctype} · {date(d.date)}
+                    {Math.abs(d.open - d.amount) > TOLERANCE && ` · ${moneyShort(Math.abs(d.amount))} in all`}
+                    {d.unsure && " · bank not known"}
+                  </div>
+                </div>
+                <div className="shrink-0 text-right">
+                  <div className="font-semibold tabular-nums">{money(Math.abs(d.open))}</div>
+                  <div className="text-xs text-ink-3">{d.open > 0 ? "paid" : "received"}</div>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {p.documents.length > LOAN_DOCS && (
+        <button onClick={() => setAll(!all)} className="mt-2 text-xs font-medium text-accent hover:underline">
+          {all ? "Show fewer" : `Show all ${p.count}`}
+        </button>
+      )}
     </div>
   );
 }

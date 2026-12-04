@@ -20,6 +20,7 @@
   "reference_section",
   "bill_no",
   "payment_type",
+  "bank_or_cash",
   "reference_no",
   "source_modified",
   "amount_section",
@@ -127,6 +128,14 @@
    "read_only": 1
   },
   {
+   "description": "For a journal entry: Yes when it posts to a bank or cash account, so it moves money; No when it only books an amount (rent, TDS, a credit note, a transfer between accounts). Empty from sites on an older version of the app.",
+   "fieldname": "bank_or_cash",
+   "fieldtype": "Select",
+   "label": "Through Bank or Cash",
+   "options": "\nYes\nNo",
+   "read_only": 1
+  },
+  {
    "fieldname": "reference_no",
    "fieldtype": "Data",
    "label": "Reference No",
@@ -181,7 +190,7 @@
  ],
  "in_create": 1,
  "links": [],
- "modified": "2026-11-17 07:36:13.467170",
+ "modified": "2026-12-04 17:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence Transaction",

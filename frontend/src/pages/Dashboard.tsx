@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import type { Counts, InternalCompany, PairRow } from "../api";
+import type { Company, Counts, InternalCompany, PairRow } from "../api";
 import { AgeingBars, GapBars, MonthBars, Network } from "../components/Charts";
 import Icon, { type IconName } from "../components/Icon";
 import { TONE, TONE_TEXT, acronym, ago, gapTone, money, moneyShort, short, transfersToLook } from "../format";
@@ -47,7 +47,8 @@ export default function Dashboard() {
 
           <div className="grid gap-5 md:grid-cols-2">
             <Panel title="Balance gap by company pair" note="What the two books disagree on today">
-              <GapBars pairs={pairs} query={query} />
+              <GapBars pairs={pairs} query={query}
+                onShowAll={() => document.getElementById("company-pairs")?.scrollIntoView({ behavior: "smooth", block: "start" })} />
             </Panel>
             <Panel title="Lines by month" legend>
               <MonthBars months={data.months} />
@@ -152,7 +153,7 @@ function PairsTable({ pairs, query }: { pairs: PairRow[]; query: string }) {
   const navigate = useNavigate();
   const rows = [...pairs].sort((x, y) => Math.abs(y.summary.balance_difference) - Math.abs(x.summary.balance_difference));
   return (
-    <section className="card overflow-hidden">
+    <section id="company-pairs" className="card scroll-mt-20 overflow-hidden">
       <div className="flex items-center justify-between border-b border-line px-4 py-3">
         <div>
           <h2 className="font-semibold tracking-tight">Company pairs</h2>
@@ -168,11 +169,14 @@ function PairsTable({ pairs, query }: { pairs: PairRow[]; query: string }) {
               <th className="px-4 py-2.5 font-semibold">Payments &amp; journals</th>
               <th className="px-4 py-2.5 text-right font-semibold">Balance gap</th>
               <th className="px-4 py-2.5 text-right font-semibold">Unexplained</th>
+              <th className="px-4 py-2.5 text-right font-semibold" title="Paid or received beyond the invoices, FIFO, in each company's books, as of today">
+                To loan a/c
+              </th>
               <th className="w-10" />
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
-            {rows.map(({ a, b, summary }) => {
+            {rows.map(({ a, b, summary, loans }) => {
               const to = `/pair/${a.pan}/${b.pan}${query}`;
               const tone = gapTone(summary.balance_difference, summary.open);
               return (
@@ -189,6 +193,9 @@ function PairsTable({ pairs, query }: { pairs: PairRow[]; query: string }) {
                   <td className="px-4 py-3 text-right tabular-nums text-ink-2">
                     {summary.unexplained == null ? <span title="Shown for all dates only">—</span> : money(summary.unexplained)}
                   </td>
+                  <td className="px-4 py-3 text-right tabular-nums">
+                    <ToLoan sides={loans ? [[a, loans.a.to_move], [b, loans.b.to_move]] : []} />
+                  </td>
                   <td className="pr-3 text-ink-3 group-hover:text-accent"><Icon name="chevronRight" /></td>
                 </tr>
               );
@@ -197,6 +204,21 @@ function PairsTable({ pairs, query }: { pairs: PairRow[]; query: string }) {
         </table>
       </div>
     </section>
+  );
+}
+
+/** Money to move to a loan account in each company's books; one line per company that has some. */
+function ToLoan({ sides }: { sides: [Company, number][] }) {
+  const shown = sides.filter(([, amount]) => amount > 1);
+  if (!shown.length) return <span className="text-ink-3">—</span>;
+  return (
+    <>
+      {shown.map(([company, amount]) => (
+        <div key={company.pan} className={`whitespace-nowrap font-semibold ${TONE_TEXT.warn}`} title={`In ${company.name}'s books: ${money(amount)}`}>
+          <span className="mr-1.5 text-xs font-medium text-ink-3">{acronym(company.name)}</span>{moneyShort(amount)}
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -259,10 +281,10 @@ function InternalTable({ rows, query }: { rows: InternalCompany[]; query: string
 function downloadPairs(pairs: PairRow[]) {
   downloadCsv("group-reconciliation.csv", [
     ["Company A", "PAN A", "Company B", "PAN B", "Invoices matched", "Invoices open", "Money matched", "Money open",
-      "Balance difference", "Unexplained"],
-    ...pairs.map(({ a, b, summary: s }) => [
+      "Balance difference", "Unexplained", "To loan account in A's books", "To loan account in B's books"],
+    ...pairs.map(({ a, b, summary: s, loans }) => [
       a.name, a.pan, b.name, b.pan, s.invoice.matched, open(s.invoice), s.money.matched, open(s.money),
-      s.balance_difference, s.unexplained,
+      s.balance_difference, s.unexplained, loans?.a.to_move, loans?.b.to_move,
     ]),
   ]);
 }

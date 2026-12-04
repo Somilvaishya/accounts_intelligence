@@ -38,13 +38,37 @@ export function ago(value: string | null | undefined) {
   return `${Math.round(minutes / 1440)} days ago`;
 }
 
-/** "Garg Global Innovative Limited" → "GGIL", "K.G. Overseas Private Limited" → "KGOPL". */
-export function acronym(name: string) {
+/** Initials only: "K.G." keeps both letters, "CO." or "PVT." gives one. */
+function initials(name: string) {
   return name
     .split(/\s+/)
-    .map((word) => word.replace(/[^A-Za-z]/g, "").slice(0, word.includes(".") ? undefined : 1))
+    .map((word) => (/^([A-Za-z]\.)+[A-Za-z]?$/.test(word) ? word.replace(/\./g, "") : word.replace(/[^A-Za-z]/g, "").slice(0, 1)))
     .join("")
     .toUpperCase();
+}
+
+// Every company name seen, so two companies whose initials agree can be told apart.
+const known = new Set<string>();
+
+/** Remember the group's companies; names seen earlier are kept, so labels do not change with the period. */
+export function knowCompanies(names: Iterable<string>) {
+  for (const name of names) known.add(name);
+}
+
+/** "Garg Global Innovative Limited" → "GGIL", "K.G. Overseas Private Limited" → "KGOPL",
+ * "R.B. HING CO. PVT. LTD" → "RBHCPL". Two companies with the same initials are named by the first word that
+ * differs: "GARG GLOBAL SOFTECH PRIVATE LIMITED" → "GG Softech", "Garg Global Spices Private Limited" → "GG Spices". */
+export function acronym(name: string) {
+  const own = initials(name);
+  const twins = [...known].filter((other) => other !== name && initials(other) === own);
+  if (!twins.length) return own;
+  const words = short(name).split(/\s+/);
+  const others = twins.map((other) => short(other).split(/\s+/).map((w) => w.toLowerCase()));
+  const at = words.findIndex((word, i) => others.some((o) => o[i] !== word.toLowerCase()));
+  if (at < 0) return short(name);
+  const word = words[at];
+  const head = initials(words.slice(0, at).join(" "));
+  return `${head}${head ? " " : ""}${word.charAt(0).toUpperCase()}${word.slice(1).toLowerCase()}`;
 }
 
 export function statusLabel(status: Status, a: Company, b: Company) {

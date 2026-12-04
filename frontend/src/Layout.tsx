@@ -3,7 +3,7 @@ import { Link, NavLink, Outlet, useOutletContext, useSearchParams } from "react-
 import { getDashboard, useLoad, type Dashboard, type Period } from "./api";
 import Chat from "./components/Chat";
 import Icon from "./components/Icon";
-import { acronym, ago, gapTone, transfersToLook } from "./format";
+import { acronym, ago, gapTone, knowCompanies, transfersToLook } from "./format";
 
 export interface Shell {
   dashboard: { data?: Dashboard; error?: string; loading: boolean };
@@ -26,6 +26,11 @@ export function askAssistant(question: string) {
 export default function Layout() {
   const [period, setPeriod, query] = usePeriod();
   const dashboard = useLoad(() => getDashboard(period), query);
+  // Before anything below renders a company's short name, so two with the same initials are told apart.
+  if (dashboard.data) {
+    knowCompanies(dashboard.data.pairs.flatMap((p) => [p.a.name, p.b.name]));
+    knowCompanies((dashboard.data.internal ?? []).map((c) => c.company.name));
+  }
   const [menu, setMenu] = useState(false);
   const [chatColumn, setChatColumn] = useState(true);
   const [chatDrawer, setChatDrawer] = useState(false);

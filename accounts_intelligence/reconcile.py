@@ -19,7 +19,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, fmt_money, getdate, now_datetime
 
-from accounts_intelligence import internal_transfers, roles
+from accounts_intelligence import internal_transfers, loans, roles
 from accounts_intelligence.auth import ALLOWED_SITE, SETTINGS
 from accounts_intelligence.sync import (
 	ACCOUNT_ENTRY,
@@ -65,9 +65,22 @@ def dashboard(from_date=None, to_date=None) -> dict:
 		{},
 		[{"bucket": label, "count": 0, "amount": 0.0} for _limit, label in AGEING],
 	)
-	for a, b in pairs():
+	group = pairs()
+	# Money to move to a loan account, in each company's books: the totals only, as of today.
+	positions = loans.positions(group)
+	for a, b in group:
 		data = reconcile(a, b, from_date, to_date)
-		result.append({"a": data["a"], "b": data["b"], "summary": data["summary"]})
+		result.append(
+			{
+				"a": data["a"],
+				"b": data["b"],
+				"summary": data["summary"],
+				"loans": {
+					side: {k: v for k, v in positions[key].items() if k != "documents"}
+					for side, key in (("a", (a, b)), ("b", (b, a)))
+				},
+			}
+		)
 		for month in data["trend"]["months"]:
 			key = month["month"]
 			total = months.setdefault(key, {"month": key, "matched": 0, "differs": 0, "missing": 0})
@@ -124,7 +137,10 @@ def pair(a, b, from_date=None, to_date=None) -> dict:
 	roles.check()
 	if not a or not b or a == b or not frappe.db.exists(ENTITY, a) or not frappe.db.exists(ENTITY, b):
 		frappe.throw("Choose two different group companies.")
-	return reconcile(a, b, from_date, to_date)
+	result = reconcile(a, b, from_date, to_date)
+	positions = loans.positions([(a, b)])
+	result["loans"] = {"a": positions[(a, b)], "b": positions[(b, a)]}
+	return result
 
 
 def reconcile(a, b, from_date=None, to_date=None) -> dict:

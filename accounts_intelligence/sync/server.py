@@ -276,6 +276,8 @@ def _transaction(row) -> dict:
 		"is_cancelled": 1 if row.get("is_cancelled") else 0,
 		"bill_no": _text(row.get("bill_no")),
 		"payment_type": _choice(row.get("payment_type") or "", PAYMENT_TYPES),
+		# Sent with journal entries by clients from December 2026 on; older ones leave it empty.
+		"bank_or_cash": _choice(row.get("bank_or_cash") or "", ("", "Yes", "No")),
 		"reference_no": _text(row.get("reference_no")),
 		"currency": _text(row.get("currency"))[:10],
 		"grand_total": _amount(row.get("grand_total")),
