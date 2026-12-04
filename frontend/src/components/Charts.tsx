@@ -11,31 +11,51 @@ export function Empty({ children }: { children: ReactNode }) {
   return <div className="flex h-32 items-center justify-center text-sm text-ink-3">{children}</div>;
 }
 
-/** Balance gap per company pair, largest first. */
-export function GapBars({ pairs, query }: { pairs: PairRow[]; query: string }) {
+/** How many pairs the gap chart shows; the rest are counted below it and listed in the pairs table. */
+const GAP_ROWS = 8;
+
+/** Balance gap per company pair, largest first: the largest few, one line each, so the card keeps its height
+ * however many companies the group has. */
+export function GapBars({ pairs, query, onShowAll }: { pairs: PairRow[]; query: string; onShowAll?: () => void }) {
   const navigate = useNavigate();
-  const rows = [...pairs].sort((x, y) => Math.abs(y.summary.balance_difference) - Math.abs(x.summary.balance_difference));
-  const max = Math.max(...rows.map((p) => Math.abs(p.summary.balance_difference)), 1);
+  const gap = (p: PairRow) => Math.abs(p.summary.balance_difference);
+  const rows = [...pairs].sort((x, y) => gap(y) - gap(x));
+  const max = Math.max(...rows.map(gap), 1);
   if (!rows.length) return <Empty>No company pairs yet</Empty>;
+  const rest = rows.slice(GAP_ROWS);
   return (
-    <div className="space-y-3.5">
-      {rows.map(({ a, b, summary }) => {
-        const tone = gapTone(summary.balance_difference, summary.open);
-        const width = Math.max((Math.abs(summary.balance_difference) / max) * 100, 1.5);
-        return (
-          <button key={a.pan + b.pan} className="block w-full text-left" onClick={() => navigate(`/pair/${a.pan}/${b.pan}${query}`)}>
-            <div className="mb-1 flex items-center justify-between gap-2 text-sm">
-              <span className="truncate font-medium hover:text-accent">{acronym(a.name)} ↔ {acronym(b.name)}</span>
-              <span className="tabular-nums font-semibold" title={money(summary.balance_difference)}>
-                {moneyShort(Math.abs(summary.balance_difference))}
+    <div>
+      <div className="space-y-1">
+        {rows.slice(0, GAP_ROWS).map((p) => {
+          const { a, b, summary } = p;
+          const tone = gapTone(summary.balance_difference, summary.open);
+          const width = Math.max((gap(p) / max) * 100, 1.5);
+          return (
+            <button key={a.pan + b.pan} onClick={() => navigate(`/pair/${a.pan}/${b.pan}${query}`)}
+              className="group grid w-full grid-cols-[minmax(0,11rem)_1fr_4.5rem] items-center gap-3 rounded-md px-1 py-1.5 text-left text-sm hover:bg-sunken/60">
+              <span className="truncate font-medium group-hover:text-accent" title={`${a.name} ↔ ${b.name}`}>
+                {acronym(a.name)} ↔ {acronym(b.name)}
               </span>
-            </div>
-            <div className="h-2 overflow-hidden rounded-full bg-sunken">
-              <div className={`h-2 rounded-full ${BAR[tone]}`} style={{ width: `${width}%` }} />
-            </div>
-          </button>
-        );
-      })}
+              <span className="h-2 overflow-hidden rounded-full bg-sunken">
+                <span className={`block h-2 rounded-full ${BAR[tone]}`} style={{ width: `${width}%` }} />
+              </span>
+              <span className="text-right tabular-nums font-semibold" title={money(summary.balance_difference)}>
+                {moneyShort(gap(p))}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {rest.length > 0 && (
+        <div className="mt-2 flex items-center justify-between gap-2 border-t border-line px-1 pt-2.5 text-xs text-ink-3">
+          <span>
+            +{rest.length} more {rest.length === 1 ? "pair" : "pairs"} · {moneyShort(rest.reduce((sum, p) => sum + gap(p), 0))}
+          </span>
+          {onShowAll && (
+            <button onClick={onShowAll} className="font-medium text-accent hover:underline">Show all</button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -140,12 +160,17 @@ export function Network({ pairs, query }: { pairs: PairRow[]; query: string }) {
       {ids.map((pan) => {
         const { x, y } = at.get(pan)!;
         const name = companies.get(pan)!;
+        // "GG Softech" goes on two lines to fit the circle.
+        const lines = acronym(name).split(" ");
+        const size = Math.max(...lines.map((l) => l.length)) > 4 ? 8 : 10;
         return (
           <g key={pan}>
             <title>{`${name} · ${pan}`}</title>
             <circle cx={x} cy={y} r={22} className="fill-surface stroke-accent" strokeWidth={2} />
-            <text x={x} y={y + 3.5} textAnchor="middle" fontSize={acronym(name).length > 4 ? 8.5 : 10} fontWeight={700}
-              className="fill-ink">{acronym(name)}</text>
+            <text x={x} y={y + 3.5 - ((lines.length - 1) * size) / 2} textAnchor="middle" fontSize={size} fontWeight={700}
+              className="fill-ink">
+              {lines.map((line, i) => <tspan key={i} x={x} dy={i ? size : 0}>{line}</tspan>)}
+            </text>
           </g>
         );
       })}

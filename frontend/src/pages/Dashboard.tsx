@@ -47,7 +47,8 @@ export default function Dashboard() {
 
           <div className="grid gap-5 md:grid-cols-2">
             <Panel title="Balance gap by company pair" note="What the two books disagree on today">
-              <GapBars pairs={pairs} query={query} />
+              <GapBars pairs={pairs} query={query}
+                onShowAll={() => document.getElementById("company-pairs")?.scrollIntoView({ behavior: "smooth", block: "start" })} />
             </Panel>
             <Panel title="Lines by month" legend>
               <MonthBars months={data.months} />
@@ -152,7 +153,7 @@ function PairsTable({ pairs, query }: { pairs: PairRow[]; query: string }) {
   const navigate = useNavigate();
   const rows = [...pairs].sort((x, y) => Math.abs(y.summary.balance_difference) - Math.abs(x.summary.balance_difference));
   return (
-    <section className="card overflow-hidden">
+    <section id="company-pairs" className="card scroll-mt-20 overflow-hidden">
       <div className="flex items-center justify-between border-b border-line px-4 py-3">
         <div>
           <h2 className="font-semibold tracking-tight">Company pairs</h2>
