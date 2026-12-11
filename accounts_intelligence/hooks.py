@@ -298,6 +298,8 @@ scheduler_events = {
 		# GST: tie every filed GSTR-3B period out again (gst/tieout.py), so later changes show as drift.
 		"accounts_intelligence.gst.tieout.check_all",
 	],
+	# GST: work out GSTR-1 books against the filed return again where needed (gst/sales/gstr1.py).
+	"daily_long": ["accounts_intelligence.gst.sales.gstr1.scheduled_compute"],
 }
 
 # The reconciliation frontend (frontend/) is a single page app: every path under /intelligence serves it.
@@ -333,4 +335,10 @@ doc_events = {
 	"ISD Recipient Invoice": _GST_BILL_EVENTS,
 	# When IMS rows last arrived for each GSTIN (gst/stamps.py): India Compliance keeps no such time.
 	"GST Inward Supply": {"on_update": "accounts_intelligence.gst.stamps.on_inward_update"},
+	# GSTR-1 (gst/sales/gstr1.py): a changed sales document marks its period stale and recomputes it.
+	"Sales Invoice": {
+		"on_submit": "accounts_intelligence.gst.sales.gstr1.mark_stale",
+		"on_cancel": "accounts_intelligence.gst.sales.gstr1.mark_stale",
+		"on_update_after_submit": "accounts_intelligence.gst.sales.gstr1.mark_stale",
+	},
 }

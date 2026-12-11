@@ -11,7 +11,16 @@ from accounts_intelligence import gst
 from accounts_intelligence.gst import missing, red
 
 HEADS = red.HEADS
-SOURCES: list = [red.items, missing.items]
+
+
+def _gstr1(gstin=None):
+	from accounts_intelligence.gst.sales import gstr1
+
+	return gstr1.issues(gstin)
+
+
+# Later areas are imported when called: they need India Compliance, which a site may not have.
+SOURCES: list = [red.items, missing.items, _gstr1]
 DEFAULTS = {
 	"severity": "red",
 	"section": "current",

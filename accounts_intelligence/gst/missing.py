@@ -8,6 +8,7 @@
 	D6  no valid portal session for the GSTIN: pulls stop
 	D7  a queued download still waiting after 24 hours
 	D8  a GSTIN of another PAN on a company address: not counted as the company's (company-wide list only)
+	D9  a filed GSTR-1 whose figures India Compliance has not downloaded: the books cannot be compared with it
 D3 (filed GSTR-3B figures not downloaded) comes with the filed-period record. Any D item on a period means
 that period cannot show as fine.
 """
@@ -69,6 +70,13 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 	):
 		credentials.setdefault(c.gstin, c)
 
+	gstr1_logs = frappe.get_all(
+		"GST Return Log",
+		filters={"gstin": ["in", gstins], "return_type": "GSTR1", "filing_status": "Filed"},
+		fields=["gstin", "return_period", "filed"],
+		order_by="return_period",
+	)
+
 	out = setup
 	with periods.cached():
 		for g in gstins:
@@ -77,7 +85,26 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 			_gstin_items(out, g, now, today, status.get(g), credentials.get(g))
 		for log in logs:
 			_log_items(out, log, now, start, status.get(log.gstin))
+		for log in sorted(gstr1_logs, key=lambda log: (log.gstin, periods.key(log.return_period))):
+			_gstr1_items(out, log, start)
 	return out
+
+
+def _gstr1_items(out, log, start):
+	"""D9: GSTR-1 filed (a return period: a quarter end for a quarterly filer) without its figures downloaded."""
+	period = log.return_period
+	if not periods.is_valid(period) or periods.key(period) < periods.key(start) or log.filed:
+		return
+	if periods.return_period(log.gstin, period) != period:
+		return
+	out.append(
+		_item(
+			"D9", log.gstin, period,
+			f"Filed GSTR-1 {period} figures of {log.gstin} are not downloaded: the books cannot be compared with it.",
+			'Turn on "Download GSTR-1 filed data" in Accounts Intelligence Settings (India Compliance\'s GSTR-1 API) '
+			"and pull, or download it from India Compliance's GSTR-1.",
+		)
+	)  # fmt: skip
 
 
 def _item(code, gstin, period, message, action, severity="red"):

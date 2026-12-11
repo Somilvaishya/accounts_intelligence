@@ -479,3 +479,43 @@ def next_actions(gstin: str | None = None) -> list:
 	from accounts_intelligence.gst import close
 
 	return close.next_actions(gstin or None)
+
+
+# ── sales: GSTR-1 (gst/sales/gstr1.py) ──────────────────────────────────────
+
+
+def _period_arg(period: str):
+	from accounts_intelligence.gst import periods
+
+	if not periods.is_valid(period):
+		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
+
+
+@frappe.whitelist(methods=["GET"])
+def gstr1_periods(gstin: str | None = None) -> list:
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.sales import gstr1
+
+	return gstr1.periods_list(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
+def gstr1_detail(gstin: str, period: str) -> dict:
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst.sales import gstr1
+
+	return gstr1.detail(gstin, period)
+
+
+@frappe.whitelist(methods=["POST"])
+def gstr1_recompute(gstin: str, period: str) -> dict:
+	"""Work the period out again from the books and India Compliance's filed data (changes no books)."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst.sales import gstr1
+
+	return gstr1.recompute(gstin, period)
