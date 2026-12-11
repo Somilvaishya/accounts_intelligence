@@ -291,7 +291,10 @@ class TestGSTR1Issues(GSTR1TestCase):
 	def test_s2_document_created_after_filing(self):
 		self.gstr1_log(data={}, filing_date=add_days(getdate(), -1))
 		self.gstr1_log("102026", data={}, filing_date="2026-11-11")
+		# the sales block (block.py) refuses this while GST control is on: S2 finds what got in while it was off
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)
 		late = self.sale()  # created today, after November's filing date
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 1)
 		found = self.items("S2")
 		self.assertEqual([i["reference_name"] for i in found], [late.name])
 		self.assertEqual(found[0]["period"], PERIOD)
@@ -302,8 +305,10 @@ class TestGSTR1Issues(GSTR1TestCase):
 		self.gstr1_log(data={}, filing_date=add_days(getdate(), 1))  # filed after it was made: fine
 		self.assertEqual(self.items("S2"), [])
 		frappe.db.set_value("GST Return Log", f"GSTR1-{PERIOD}-{COMPANY_GSTIN}", "filing_date", add_days(getdate(), -1))
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)  # the sales block refuses it while on
 		with patch("frappe.enqueue"):
 			frappe.get_doc("Sales Invoice", invoice.name).cancel()
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 1)
 		self.assertEqual([i["reference_name"] for i in self.items("S2")], [invoice.name])
 
 	def test_s4_overdue_and_filed_late(self):

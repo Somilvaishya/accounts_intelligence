@@ -335,8 +335,12 @@ doc_events = {
 	"ISD Recipient Invoice": _GST_BILL_EVENTS,
 	# When IMS rows last arrived for each GSTIN (gst/stamps.py): India Compliance keeps no such time.
 	"GST Inward Supply": {"on_update": "accounts_intelligence.gst.stamps.on_inward_update"},
-	# GSTR-1 (gst/sales/gstr1.py): a changed sales document marks its period stale and recomputes it.
+	# Sales (gst/sales/): no submit, cancel or GST-relevant change in a filed GSTR-1 period (block.py); a changed
+	# sales document marks its GSTR-1 period stale and recomputes it (gstr1.py).
 	"Sales Invoice": {
+		"before_submit": "accounts_intelligence.gst.sales.block.before_submit",
+		"before_cancel": "accounts_intelligence.gst.sales.block.before_cancel",
+		"before_update_after_submit": "accounts_intelligence.gst.sales.block.before_update_after_submit",
 		"on_submit": "accounts_intelligence.gst.sales.gstr1.mark_stale",
 		"on_cancel": "accounts_intelligence.gst.sales.gstr1.mark_stale",
 		"on_update_after_submit": "accounts_intelligence.gst.sales.gstr1.mark_stale",
