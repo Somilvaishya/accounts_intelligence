@@ -46,7 +46,8 @@
   "gst_download_gstr1",
   "gst_download_2a",
   "gst_aato_band",
-  "gst_reversal_account"
+  "gst_reversal_account",
+  "gst_tds_tcs_accounts"
  ],
  "fields": [
   {
@@ -326,11 +327,19 @@
    "options": "Account",
    "depends_on": "gst_enabled",
    "description": "The account ITC reversals (Rules 37, 37A, 42 and 43) booked from Accounts Intelligence are charged to, against the Input tax accounts. When empty, the company's Default GST Expense Account is used."
+  },
+  {
+   "depends_on": "gst_enabled",
+   "description": "The receivable accounts GST TDS (deducted by a government buyer, GSTR-7) and TCS (collected by an e-commerce operator, GSTR-8) credits are booked to: compared with the credits GSTR-2A shows, per period. One row per account; give the tax head when an account holds one head only.",
+   "fieldname": "gst_tds_tcs_accounts",
+   "fieldtype": "Table",
+   "label": "GST TDS / TCS Receivable Accounts",
+   "options": "Accounts Intelligence GST TDS TCS Account"
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 20:00:00.000000",
+ "modified": "2026-12-12 20:30:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence Settings",

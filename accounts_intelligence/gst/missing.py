@@ -16,6 +16,8 @@
 	    or India Compliance's Turnover Records)
 	D12 the electronic credit ledger's opening of a GSTIN not entered (setup, listed on the open period): no closing
 	    balance can be rebuilt, and the ledger is not compared with the books, until it is
+	D13 TDS / TCS credits on the portal (GSTR-2A) of a kind with no receivable account set in the settings (setup,
+	    listed on the open period): the books cannot be compared with them (gst/other/tdstcs.py)
 D3 (filed GSTR-3B figures not downloaded, or a table of them that cannot be read, after its due date) comes with
 the filed-period record. Any D item on a period means
 that period cannot show as fine.
@@ -44,6 +46,7 @@ LABELS = {
 	"D10": "GSTR-2A not downloaded",
 	"D11": "Aggregate turnover band not set",
 	"D12": "Credit ledger opening not entered",
+	"D13": "TDS / TCS receivable account not set",
 }
 
 
@@ -116,9 +119,10 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 			_log_items(out, log, now, start, status.get(log.gstin))
 		for log in sorted(gstr1_logs, key=lambda log: (log.gstin, periods.key(log.return_period))):
 			_gstr1_items(out, log, start)
-		from accounts_intelligence.gst.other import gstr2a
+		from accounts_intelligence.gst.other import gstr2a, tdstcs
 
 		out += gstr2a.items(gstins, today)
+		out += tdstcs.setup_items(gstins, today)
 	return out
 
 

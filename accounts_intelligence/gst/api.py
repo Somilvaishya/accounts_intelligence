@@ -693,3 +693,14 @@ def suppliers(gstin: str | None = None) -> dict:
 	from accounts_intelligence.gst.other import suppliers as view
 
 	return view.view(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
+def tdstcs(gstin: str | None = None) -> list:
+	"""TDS / TCS credits per GSTIN, period and kind: the portal (GSTR-2A) against the receivable accounts' debits, and the
+	operators e-commerce sales went through."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.other import tdstcs as credits
+
+	return credits.rows(gstin or None)
