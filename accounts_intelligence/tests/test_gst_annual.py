@@ -218,3 +218,155 @@ class TestOutwardAndTaxPaid(AnnualCase):
 		self.assertEqual((result["tables"], result["gstr9c"], result["checks"], result["complete"]), ({}, {}, [], False))
 		self.assertTrue(result["missing"])
 		self.assertFalse(frappe.db.exists(DOCTYPE, f"{COMPANY_GSTIN}-{FY}"))
+
+
+class CreditCase(AnnualCase):
+	def setUp(self):
+		super().setUp()
+		# the class's rows roll back only at its end: each test starts with no bills and no ITC journal entries
+		frappe.db.sql("update `tabPurchase Invoice` set docstatus=2 where company_gstin=%s and docstatus=1", COMPANY_GSTIN)
+		frappe.db.sql(
+			"""update `tabJournal Entry` set docstatus=2
+			where voucher_type in ('Reversal Of ITC', 'Reclaim of ITC Reversal') and docstatus=1"""
+		)
+		frappe.db.delete("Accounts Intelligence GST Reversal")
+		frappe.db.delete("GST Inward Supply", {"company_gstin": COMPANY_GSTIN})
+
+	def bill(self, claimed_in="112026", invoice_date="2026-11-05", kind=None, status="Claimed", posting_date=None,
+			 **kwargs):  # fmt: skip
+		"""A submitted bill of 100 + CGST 9 + SGST 9 (in-state), claimed in claimed_in; kind "capital" makes its item a
+		fixed asset, "services" gives it a SAC; "blocked" marks its item ineligible under section 17(5)."""
+		bill = self.make_pi(posting_date=posting_date or invoice_date, set_posting_time=1, bill_date=invoice_date, **kwargs)
+		item = bill.items[0].name
+		if kind == "capital":
+			frappe.db.set_value("Purchase Invoice Item", item, "is_fixed_asset", 1)
+		elif kind == "services":
+			frappe.db.set_value("Purchase Invoice Item", item, "gst_hsn_code", "998314")
+		elif kind == "blocked":
+			frappe.db.set_value("Purchase Invoice Item", item, "is_ineligible_for_itc", 1)
+			frappe.db.set_value("Purchase Invoice", bill.name, "ineligibility_reason", "Ineligible As Per Section 17(5)")
+		values = {"ai_itc_status": status, "ai_itc_claimed_in": claimed_in if status == "Claimed" else None}
+		frappe.db.set_value("Purchase Invoice", bill.name, values)
+		return bill
+
+	def portal_doc(self, period="112026", **kwargs):
+		from india_compliance.gst_india.doctype.purchase_reconciliation_tool.test_purchase_reconciliation_tool import (
+			create_gst_inward_supply,
+		)
+
+		args = {"bill_no": frappe.generate_hash(length=6), "bill_date": "2026-11-05", "return_period_2b": period,
+				"is_downloaded_from_2b": 1, "items": [{"taxable_value": 100, "rate": 18, "cgst": 9, "sgst": 9}]}  # fmt: skip
+		args.update(kwargs)
+		return create_gst_inward_supply(**args)
+
+	def booked(self, rule, amount, period="112026", due_period="112026", status="Reversed", reference=None):
+		from accounts_intelligence.tests.test_gst_reversal_register import journal
+
+		entry = journal(amount=amount, posting_date=periods_end(period), submit=status != "Draft")
+		return frappe.get_doc(
+			{"doctype": "Accounts Intelligence GST Reversal", "rule": rule, "gstin": COMPANY_GSTIN, "period": period,
+			 "due_period": due_period, "cgst": amount, "sgst": amount, "journal_entry": entry.name, "status": status,
+			 "reference_doctype": "Purchase Invoice" if reference else None, "reference_name": reference}
+		).insert(ignore_permissions=True)  # fmt: skip
+
+
+def periods_end(period):
+	from frappe.utils import get_last_day
+
+	from accounts_intelligence.gst import periods
+
+	return get_last_day(periods.to_date(period))
+
+
+class TestCredit(CreditCase):
+	"""Task 2: Tables 6, 7 and 8."""
+
+	def test_table_6_from_3b_and_the_register_by_what_was_bought(self):
+		self.gstr3b("112026")  # 4(A): reverse charge 0 / 90 / 90, all other 100 / 500 / 500; 4(D)(1) nil
+		self.bill()
+		self.bill(kind="capital")
+		self.bill(kind="services")
+		self.bill(is_in_state_rcm=1, is_reverse_charge=1)
+		self.bill(invoice_date="2026-03-20", posting_date="2026-04-02")  # last year's bill claimed this year
+		result = self.compute()
+		self.assertEqual(self.values(result, "6", "6A"), self.heads(None, 100, 590, 590))
+		self.assertEqual(self.line(result, "6", "6A")["source"], "GSTR-3B filed")
+		self.assertEqual(self.values(result, "6", "6A1"), self.heads(None, 0, 9, 9))
+		self.assertEqual(self.values(result, "6", "6A2"), self.heads(None, 100, 581, 581))
+		for key in ("6B-inputs", "6B-capital", "6B-services", "6D-inputs"):
+			self.assertEqual(self.values(result, "6", key), self.heads(None, 0, 9, 9), key)
+			self.assertEqual(self.line(result, "6", key)["source"], "Register")
+		self.assertEqual(self.values(result, "6", "6C-inputs"), self.heads(None))
+		self.assertEqual(self.values(result, "6", "6H"), self.heads(None))
+		self.assertEqual(self.values(result, "6", "6I"), self.heads(None, 0, 36, 36))
+		self.assertEqual(self.values(result, "6", "6J"), self.heads(None, -100, -545, -545))
+		self.assertEqual(self.line(result, "6", "6J")["source"], "Register + GSTR-3B filed")
+		self.assertEqual(self.values(result, "6", "6O"), self.heads(None, 0, 36, 36))  # 6K–6M nil until typed
+		manual = self.line(result, "6", "6K")
+		self.assertEqual((manual["source"], manual["manual"], manual["cgst"]), ("Manual", False, 0))
+
+	def test_an_unclaimed_bill_is_not_in_6_and_a_bill_of_the_year_claimed_next_year_is_8c(self):
+		self.bill(status="Unclaimed")
+		self.bill(claimed_in="052027")  # this year's bill, availed by October next year
+		self.bill(claimed_in="112027")  # after October next year: lapsed (section 16(4))
+		self.bill(claimed_in="052027", is_in_state_rcm=1, is_reverse_charge=1)  # reverse charge: not 8C
+		result = self.compute()
+		self.assertEqual(self.values(result, "6", "6B-inputs"), self.heads(None))
+		self.assertEqual(self.values(result, "8", "8C"), self.heads(None, 0, 9, 9))
+		self.assertEqual(self.values(result, "8", "8C-lapsed"), self.heads(None, 0, 9, 9))
+
+	def test_blocked_credit_is_availed_in_6_and_reversed_in_7e(self):
+		self.gstr3b("112026")
+		self.bill(kind="blocked", status="Not claimable")
+		result = self.compute()
+		self.assertEqual(self.values(result, "6", "6B-inputs"), self.heads(None, 0, 9, 9))
+		self.assertEqual(self.values(result, "7", "7E"), self.heads(None, 0, 9, 9))
+		self.assertEqual(self.line(result, "7", "7E")["source"], "Books")
+		self.assertEqual(self.values(result, "7", "7J"), self.heads(None))
+
+	def test_table_7_from_the_reversal_register_and_journal_entries(self):
+		self.gstr3b("112026")
+		bill = self.bill()
+		self.booked("Rule 37", 3, reference=bill.name)
+		self.booked("Rule 42", 2)
+		self.booked("Rule 43", 1)
+		self.booked("Rule 37", 7, status="Draft", reference=self.bill(status="Unclaimed").name)  # not booked
+		self.booked("Rule 37A", 4, reference=bill.name)
+		from accounts_intelligence.tests.test_gst_reversal_register import journal
+
+		journal(amount=5, posting_date="2026-11-30", submit=True)  # a reversal outside the register
+		journal(amount=6, posting_date="2026-03-31", submit=True)  # last year's
+		result = self.compute()
+		self.assertEqual(self.values(result, "7", "7A"), self.heads(None, 0, 3, 3))
+		self.assertEqual(self.values(result, "7", "7C"), self.heads(None, 0, 2, 2))
+		self.assertEqual(self.values(result, "7", "7D"), self.heads(None, 0, 1, 1))
+		self.assertEqual(self.values(result, "7", "7H"), self.heads(None, 0, 9, 9))  # 37A's 4 and the other 5
+		self.assertEqual(self.values(result, "7", "7I"), self.heads(None, 0, 15, 15))
+		self.assertEqual(self.values(result, "7", "7J"), self.heads(None, 0, -6, -6))  # 6O 9 + 6H 0 − 15
+
+	def test_table_8_from_gstr2b(self):
+		self.gstr3b("112026")  # 6H (in 8B) comes from 4(D)(1)
+		self.gstr2b("112026")
+		self.bill()
+		self.portal_doc()
+		self.portal_doc(doc_type="Credit Note", items=[{"taxable_value": 10, "rate": 18, "cgst": 1, "sgst": 1}])
+		self.portal_doc(is_reverse_charge=1)  # reverse charge: not 8A
+		self.portal_doc(itc_availability="No")
+		self.portal_doc(classification="ISD", doc_type="ISD Invoice")
+		self.portal_doc(period="112025")  # another year
+		result = self.compute()
+		self.assertEqual(self.values(result, "8", "8A"), self.heads(None, 0, 8, 8))
+		self.assertEqual(self.line(result, "8", "8A")["source"], "GSTR-2B")
+		self.assertEqual(self.values(result, "8", "8B"), self.heads(None, 0, 9, 9))
+		self.assertEqual(self.values(result, "8", "8D"), self.heads(None, 0, -1, -1))
+		self.assertEqual(self.values(result, "8", "8G"), self.heads(None))
+		self.assertEqual(self.values(result, "8", "8K"), self.heads(None))
+		text = "\n".join(result["missing"])
+		self.assertIn("GSTR-2B not downloaded: Apr 2026", text)
+		self.assertNotIn("Nov 2026", text.split("GSTR-2B not downloaded:")[1].split("\n")[0])
+
+	def test_8a_none_without_any_gstr2b(self):
+		self.portal_doc()
+		result = self.compute()
+		self.assertEqual(self.values(result, "8", "8A"), dict.fromkeys(("taxable", "igst", "cgst", "sgst", "cess")))
+		self.assertIsNone(self.line(result, "8", "8D")["cgst"])

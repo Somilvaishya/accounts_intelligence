@@ -22,16 +22,20 @@ from frappe.utils import flt, get_last_day, getdate
 from accounts_intelligence import gst
 from accounts_intelligence.gst import periods
 from accounts_intelligence.gst.annual import (
+	BOOKS,
 	COLUMNS,
 	GSTR1_FILED,
+	GSTR2B,
 	GSTR3B_FILED,
 	HEADS,
 	MANUAL,
+	REGISTER,
 	add,
 	figures,
 	heads_of,
 	month_label,
 	months,
+	next_window,
 	nothing,
 	quarter_end,
 	return_label,
@@ -314,10 +318,26 @@ def _payable(filed):
 	return add(figures(None, payment["liability"]["other"]), payment["liability"]["rcm"])
 
 
+def _table4(filed, row_of):
+	table = filed.get("4")
+	if table is None:
+		return None
+	return row_of(table)
+
+
+def _all_4a(table):
+	total = figures()
+	for values in table["4A"].values():
+		add(total, values)
+	return total
+
+
 def tax_paid_lines(side: dict) -> dict:
-	"""Table 9 (and 4G) from the year's filed GSTR-3B returns."""
+	"""Table 9, 4G, 6A and 6H from the year's filed GSTR-3B returns."""
 	tables = side["tables"]
 	return {
+		"6A": _sum(tables, lambda filed: _table4(filed, _all_4a)),
+		"6H": _sum(tables, lambda filed: _table4(filed, lambda t: figures(None, (t.get("4D") or {}).get("RUL")))),
 		"4G": _sum(tables, _part("3.1d")),
 		"9-payable": _sum(tables, _payable),
 		"9-cash": _sum(tables, _part("6.1", "cash", "tax")),
@@ -327,6 +347,268 @@ def tax_paid_lines(side: dict) -> dict:
 		"9-late-fee-payable": _sum(tables, _part("5.1", "late_fee")),
 		"9-late-fee-paid": _sum(tables, _part("6.1", "cash", "late_fee")),
 	}
+
+
+# ── the claim register (Tables 6, 7E, 8C, 13) ───────────────────────────────
+
+SECTION_17_5 = "Ineligible As Per Section 17(5)"
+KINDS = ("inputs", "capital", "services")
+SPLIT_LINES = ("6B", "6C", "6D")
+REGISTER_LINES = (
+	"6A1", *(f"{line}-{kind}" for line in SPLIT_LINES for kind in KINDS), "6E-inputs", "6E-capital", "6F", "6G",
+	"7E", "8C", "8C-lapsed",
+)  # fmt: skip
+
+
+def _kinds_sql(doctype: str, names: list[str]) -> dict:
+	"""{bill: {kind: {"itc": heads, "blocked": heads}}}: each item's tax split by what it is (capital goods: a fixed
+	asset item; input services: India Compliance's service test, HSN / SAC starting 99, on an item that is not a fixed
+	asset; inputs: the rest), eligible ITC apart from tax blocked as ineligible (one query)."""
+	if not names:
+		return {}
+	if doctype == "Purchase Invoice":
+		table, join, asset = "Purchase Invoice Item", "", "ifnull(item.is_fixed_asset, 0)"
+	else:
+		table, join, asset = "Bill of Entry Item", "left join `tabItem` master on master.name = item.item_code", (
+			"ifnull(master.is_fixed_asset, 0)"
+		)
+	heads = []
+	for flag, prefix in (("0", "itc"), ("1", "blocked")):
+		eligible = f"ifnull(item.is_ineligible_for_itc, 0) = {flag}"
+		heads += [
+			f"sum(case when {eligible} then item.igst_amount else 0 end) as {prefix}_igst",
+			f"sum(case when {eligible} then item.cgst_amount else 0 end) as {prefix}_cgst",
+			f"sum(case when {eligible} then item.sgst_amount else 0 end) as {prefix}_sgst",
+			f"sum(case when {eligible} then ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0) else 0 end)"
+			f" as {prefix}_cess",
+		]
+	rows = frappe.db.sql(
+		f"""
+		select item.parent,
+			case when {asset} = 1 then 'capital' when ifnull(item.gst_hsn_code, '') like '99%%' then 'services'
+				else 'inputs' end as kind,
+			{", ".join(heads)}
+		from `tab{table}` item {join}
+		where item.parenttype = %(doctype)s and item.parent in %(names)s
+		group by item.parent, kind
+		""",
+		{"doctype": doctype, "names": names},
+		as_dict=True,
+	)  # fmt: skip
+	found = {}
+	for row in rows:
+		found.setdefault(row.parent, {})[row.kind] = {
+			"itc": {h: flt(row[f"itc_{h}"], 2) for h in HEADS},
+			"blocked": {h: flt(row[f"blocked_{h}"], 2) for h in HEADS},
+		}
+	return found
+
+
+def _line_of(row) -> str:
+	"""The Table 6 line of a bill's credit (B to G), by its class and GSTR-3B 4(A) row."""
+	from accounts_intelligence.gst import bills
+
+	if row.cls == bills.RCM_IMPORT_SERVICE:
+		return "6F"
+	if row.row_3b == "IMPG":
+		return "6E"
+	if row.row_3b == "ISD" or row.cls == bills.ISD:
+		return "6G"
+	if row.cls == bills.RCM_UNREGISTERED:
+		return "6C"
+	if row.cls == bills.RCM_REGISTERED:
+		return "6D"
+	if row.row_3b == "IMPS":
+		return "6F"
+	return "6B"
+
+
+def _target(line: str, kind: str) -> str:
+	if line in SPLIT_LINES:
+		return f"{line}-{kind}"
+	if line == "6E":
+		return f"6E-{'capital' if kind == 'capital' else 'inputs'}"
+	return line
+
+
+def register_lines(gstin: str, year: int) -> dict:
+	"""Tables 6A1, 6B–6G, 7E, 8C (and the lapsed) from the claim register: bills claimed in the year's returns by
+	what they are, the year's bills claimed in the next year; items blocked under section 17(5) added to 6 (India
+	Compliance reports them in 4(A) and again in 4(B)(1), Circular 170/02/2022) and reversed in 7E."""
+	from accounts_intelligence.gst import bills
+
+	this_year = set(months(year))
+	first, window_end = periods.key(f"04{year}"), periods.key(f"10{year + 1}")
+	wanted = months(year) + months(year + 1)
+	lines = {key: figures() for key in REGISTER_LINES}
+	start = periods.to_date(f"04{year}")
+	for doctype in gst.DOCTYPES:
+		names = frappe.get_all(
+			doctype,
+			filters={"company_gstin": gstin, "docstatus": 1, "ai_itc_status": gst.STATUS_CLAIMED,
+					 "ai_itc_claimed_in": ["in", wanted]},
+			pluck="name",
+		)  # fmt: skip
+		rows = bills.load(doctype, names)
+		kinds = _kinds_sql(doctype, list(rows)) if doctype != "ISD Recipient Invoice" else {}
+		for name, row in rows.items():
+			if (row.is_opening or "No") == "Yes":
+				continue
+			blocked_ok = doctype == "Purchase Invoice" and row.ineligibility_reason == SECTION_17_5
+			split = kinds.get(name) or {"inputs": {"itc": row.itc, "blocked": figures()}}
+			claimed_in = row.ai_itc_claimed_in
+			dated = getdate(periods.invoice_date(row))
+			if claimed_in in this_year:
+				line = "6A1" if dated < start else _line_of(row)
+				for kind, parts in split.items():
+					target = "6A1" if line == "6A1" else _target(line, kind)
+					add(lines[target], figures(None, parts["itc"]))
+					if blocked_ok:
+						add(lines[target], figures(None, parts["blocked"]))
+						add(lines["7E"], figures(None, parts["blocked"]))
+			elif first <= periods.key(periods.period_of(dated)) and dated <= year_end(year):
+				later = "8C" if periods.key(claimed_in) <= window_end else "8C-lapsed"
+				if later == "8C" and _line_of(row) != "6B":
+					continue  # 8C: other than imports and reverse charge (services from SEZs included)
+				for parts in split.values():
+					add(lines[later], figures(None, parts["itc"]))
+	# blocked credit on bills the register does not control (nothing eligible on them): India Compliance's 4(A) and
+	# 4(B)(1) of their posting month
+	for row in frappe.db.sql(
+		"""
+		select pi.name from `tabPurchase Invoice` pi
+		where pi.company_gstin = %(gstin)s and pi.docstatus = 1 and ifnull(pi.is_opening, 'No') = 'No'
+			and pi.ineligibility_reason = %(reason)s and pi.posting_date between %(start)s and %(end)s
+			and ifnull(pi.ai_itc_status, '') not in ('Claimed', 'Unclaimed')
+		""",
+		{"gstin": gstin, "reason": SECTION_17_5, "start": start, "end": year_end(year)},
+		as_dict=True,
+	):  # fmt: skip
+		for kind, parts in _kinds_sql("Purchase Invoice", [row.name]).get(row.name, {}).items():
+			add(lines[_target("6B", kind)], figures(None, parts["blocked"]))
+			add(lines["7E"], figures(None, parts["blocked"]))
+	return lines
+
+
+# ── reversals (Table 7, 12) ─────────────────────────────────────────────────
+
+REVERSAL_RULE_LINES = {"Rule 37": "7A", "Rule 42": "7C", "Rule 43": "7D"}
+JE_HEADS = {"igst": "igst", "cgst": "cgst", "sgst": "sgst", "cess": "cess", "cess_non_advol": "cess"}
+
+
+def reversal_lines(gstin: str, year: int) -> dict:
+	"""7A, 7C, 7D from the reversal register (rows booked: their journal entry submitted, by the return it is posted
+	in), 7H from every other submitted "Reversal Of ITC" journal entry posted in the year (Rule 37A's among them), and
+	Table 12: the year's credit reversed in the next year's returns up to October (Rule 37 / 37A rows of bills claimed in
+	the year, Rule 42 / 43 rows due for a period of the year)."""
+	from accounts_intelligence.gst.reversal import DOCTYPE as REGISTER
+
+	this_year, window = set(months(year)), set(next_window(year))
+	lines = {key: figures() for key in ("7A", "7C", "7D", "7H", "12")}
+	rows = frappe.get_all(
+		REGISTER,
+		filters={"gstin": gstin, "status": ["in", ["Reversed", "Reclaim due", "Reclaimed"]]},
+		fields=["rule", "period", "due_period", "reference_doctype", "reference_name", "journal_entry", *HEADS],
+	)
+	claimed = {}
+	for doctype in {r.reference_doctype for r in rows if r.reference_doctype in gst.DOCTYPES}:
+		names = [r.reference_name for r in rows if r.reference_doctype == doctype]
+		claimed.update(
+			{(doctype, n): c for n, c in frappe.get_all(doctype, filters={"name": ["in", names]},
+														 fields=["name", "ai_itc_claimed_in"], as_list=True)}
+		)  # fmt: skip
+	for row in rows:
+		if row.period in this_year and row.rule in REVERSAL_RULE_LINES:
+			add(lines[REVERSAL_RULE_LINES[row.rule]], figures(None, row))
+		elif row.period in window:
+			of_year = (
+				row.due_period in this_year
+				if row.rule in ("Rule 42", "Rule 43")
+				else claimed.get((row.reference_doctype, row.reference_name)) in this_year
+			)
+			if of_year:
+				add(lines["12"], figures(None, row))
+	ruled = [
+		r.journal_entry for r in frappe.get_all(
+			REGISTER, filters={"gstin": gstin, "rule": ["in", list(REVERSAL_RULE_LINES)], "journal_entry": ["is", "set"]},
+			fields=["journal_entry"],
+		)
+	]  # fmt: skip
+	for entry in frappe.db.sql(
+		"""
+		select jea.gst_tax_type as tax_type, sum(jea.credit_in_account_currency - jea.debit_in_account_currency) as amount
+		from `tabJournal Entry` je
+		join `tabJournal Entry Account` jea on jea.parent = je.name and jea.parenttype = 'Journal Entry'
+		where je.docstatus = 1 and je.company_gstin = %(gstin)s and je.voucher_type = 'Reversal Of ITC'
+			and je.posting_date between %(start)s and %(end)s and ifnull(je.is_opening, 'No') = 'No'
+			and ifnull(jea.gst_tax_type, '') != '' and je.name not in %(ruled)s
+		group by jea.gst_tax_type
+		""",
+		{"gstin": gstin, "start": periods.to_date(f"04{year}"), "end": year_end(year), "ruled": ruled or [""]},
+		as_dict=True,
+	):  # fmt: skip
+		head = JE_HEADS.get(entry.tax_type)
+		if head:
+			add(lines["7H"], figures(None, {head: entry.amount}))
+	return lines
+
+
+# ── GSTR-2B (8A) and Bills of Entry (8G) ────────────────────────────────────
+
+CLASSES_8A = ("B2B", "B2BA", "CDNR", "CDNRA", "ECOM", "ECOMA")
+CREDIT_NOTES = ("Credit Note", "ISD Credit Note")
+
+
+def gstr2b_side(gstin: str, year: int, day) -> dict:
+	"""8A: ITC in the year's GSTR-2B (Notification 13/2025-Central Tax: 8A is read from GSTR-2B, no longer 2A): supplier
+	documents of B2B / B2BA / CDNR / CDNRA (and e-commerce) not under reverse charge, ITC available, credit notes
+	taken off; ISD and imports are other lines (6G, 8G). {"line": figures | None, "complete", "missing"}."""
+	wanted = months(year)
+	downloaded = {
+		log.return_period
+		for log in frappe.get_all(
+			"GSTR Import Log",
+			filters={"gstin": gstin, "return_type": "GSTR2b", "return_period": ["in", wanted]},
+			fields=["return_period", "request_id"],
+		)
+		if not log.request_id  # queued, not downloaded
+	}
+	# GSTR-2B of a month is generated on the 14th of the next
+	late = [m for m in wanted if m not in downloaded and getdate(day) > periods.to_date(periods.shift(m, 1)).replace(day=14)]
+	missing = [f"GSTR-2B not downloaded: {', '.join(month_label(m) for m in late)}."] if late else []
+	rows = frappe.db.sql(
+		"""
+		select doc_type, sum(igst) as igst, sum(cgst) as cgst, sum(sgst) as sgst, sum(cess) as cess
+		from `tabGST Inward Supply`
+		where company_gstin = %(gstin)s and is_downloaded_from_2b = 1 and return_period_2b in %(months)s
+			and classification in %(classes)s and ifnull(is_reverse_charge, 0) = 0 and itc_availability = 'Yes'
+		group by doc_type
+		""",
+		{"gstin": gstin, "months": wanted, "classes": CLASSES_8A},
+		as_dict=True,
+	)
+	line = None
+	if downloaded:
+		line = figures()
+		for row in rows:
+			add(line, figures(None, row), -1 if row.doc_type in CREDIT_NOTES else 1)
+	return {"line": line, "complete": len(downloaded) == len(wanted), "missing": missing}
+
+
+def imports_paid(gstin: str, year: int) -> dict:
+	"""8G: IGST (and cess) paid on imports of goods in the year: the Bills of Entry posted in it (all their tax, eligible
+	or not)."""
+	row = frappe.db.sql(
+		"""
+		select sum(item.igst_amount) as igst, sum(ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0)) as cess
+		from `tabBill of Entry` boe
+		join `tabBill of Entry Item` item on item.parent = boe.name and item.parenttype = 'Bill of Entry'
+		where boe.company_gstin = %(gstin)s and boe.docstatus = 1 and boe.posting_date between %(start)s and %(end)s
+		""",
+		{"gstin": gstin, "start": periods.to_date(f"04{year}"), "end": year_end(year)},
+		as_dict=True,
+	)[0]  # fmt: skip
+	return figures(None, {"igst": row.igst, "cess": row.cess})
 
 
 # ── build ───────────────────────────────────────────────────────────────────
@@ -347,15 +629,26 @@ def build(gstin: str, year: int, day) -> tuple[dict, list[str]]:
 		)
 	outward_side = gstr1_side(gstin, year, day)
 	inward_side = gstr3b_side(gstin, year, day)
-	missing += outward_side["missing"] + inward_side["missing"]
+	portal_side = gstr2b_side(gstin, year, day)
+	missing += outward_side["missing"] + inward_side["missing"] + portal_side["missing"]
 	lines = {}
 	for key, values in outward_side["lines"].items():
 		lines[key] = _with_source(values, GSTR1_FILED)
 	for key, values in tax_paid_lines(inward_side).items():
 		lines[key] = _with_source(values, GSTR3B_FILED)
+	for key, values in register_lines(gstin, year).items():
+		lines[key] = _with_source(values, REGISTER)
+	reversals = reversal_lines(gstin, year)
+	for key in ("7A", "7C", "7D"):
+		lines[key] = _with_source(reversals[key], REGISTER)
+	lines["7H"] = _with_source(reversals["7H"], BOOKS)
+	lines["7E"]["source"] = BOOKS  # India Compliance's blocked items of the bills
+	lines["8A"] = _with_source(portal_side["line"], GSTR2B)
+	lines["8G"] = _with_source(imports_paid(gstin, year), BOOKS)
 	facts = {
 		"over": day > year_end(year),
 		"gstr1": outward_side["complete"],
+		"2b": portal_side["complete"],
 		**{f"3b:{table}": done for table, done in inward_side["complete"].items()},
 	}
 	return {"lines": lines, "facts": facts}, missing
@@ -368,7 +661,7 @@ def _with_source(values, source) -> dict:
 # ── the tables ──────────────────────────────────────────────────────────────
 
 TABLES = ("4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "17", "18")
-COLUMNS_OF = {"4": COLUMNS, "5": ("taxable",), "9": HEADS}
+COLUMNS_OF = {"4": COLUMNS, "5": ("taxable",), "6": HEADS, "7": HEADS, "8": HEADS, "9": HEADS}
 BASE = "base"
 
 
@@ -410,6 +703,62 @@ LAYOUT = {
 		("5M", "Turnover on which tax is not to be paid (G + L)", total("5G", "5L")),
 		("5N", "Total turnover, advances included (4N + 5M − 4G)", total("4N", "5M", "-4G")),
 	],
+	"6": [
+		("6A", "Total ITC availed through GSTR-3B (sum of Table 4(A))", BASE),
+		("6A1", "ITC of the preceding year availed in this year's returns (bills dated before 1 April)", BASE),
+		("6A2", "Net ITC of the year (A − A1)", total("6A", "-6A1")),
+		("6B-inputs", "Inward supplies other than imports and reverse charge (services from SEZs included): inputs", BASE),
+		("6B-capital", "Inward supplies other than imports and reverse charge: capital goods", BASE),
+		("6B-services", "Inward supplies other than imports and reverse charge: input services", BASE),
+		("6C-inputs", "Reverse charge, from unregistered persons: inputs", BASE),
+		("6C-capital", "Reverse charge, from unregistered persons: capital goods", BASE),
+		("6C-services", "Reverse charge, from unregistered persons: input services", BASE),
+		("6D-inputs", "Reverse charge, from registered persons: inputs", BASE),
+		("6D-capital", "Reverse charge, from registered persons: capital goods", BASE),
+		("6D-services", "Reverse charge, from registered persons: input services", BASE),
+		("6E-inputs", "Import of goods (supplies from SEZs included): inputs", BASE),
+		("6E-capital", "Import of goods (supplies from SEZs included): capital goods", BASE),
+		("6F", "Import of services (other than from SEZs)", BASE),
+		("6G", "Input tax credit received from ISD", BASE),
+		("6H", "ITC reclaimed under the Act (GSTR-3B 4(D)(1))", BASE),
+		("6I", "Sub-total (B to H)", total("6B-inputs", "6B-capital", "6B-services", "6C-inputs", "6C-capital",
+										   "6C-services", "6D-inputs", "6D-capital", "6D-services", "6E-inputs",
+										   "6E-capital", "6F", "6G", "6H")),
+		("6J", "Difference (I − A2)", total("6I", "-6A2")),
+		("6K", "Transition credit through TRAN-I (typed by hand)", MANUAL),
+		("6L", "Transition credit through TRAN-II (typed by hand)", MANUAL),
+		("6M", "Any other ITC availed but not specified above (typed by hand)", MANUAL),
+		("6N", "Sub-total (K to M)", total("6K", "6L", "6M")),
+		("6O", "Total ITC availed (I + N)", total("6I", "6N")),
+	],
+	"7": [
+		("7A", "As per rule 37 (not paid within 180 days): the reversal register", BASE),
+		("7B", "As per rule 39 (typed by hand)", MANUAL),
+		("7C", "As per rule 42: the reversal register", BASE),
+		("7D", "As per rule 43: the reversal register", BASE),
+		("7E", "As per section 17(5): items blocked on the year's bills", BASE),
+		("7F", "Reversal of TRAN-I credit (typed by hand)", MANUAL),
+		("7G", "Reversal of TRAN-II credit (typed by hand)", MANUAL),
+		("7H", "Other reversals (rule 37A included): ITC reversal journal entries of the year not in A, C or D", BASE),
+		("7I", "Total ITC reversed (A to H)", total("7A", "7B", "7C", "7D", "7E", "7F", "7G", "7H")),
+		("7J", "Net ITC available for utilisation (6O − 7I)", total("6O", "-7I")),
+	],
+	"8": [
+		("8A", "ITC as per GSTR-2B: B2B and credit / debit notes, not reverse charge, ITC available", BASE),
+		("8B", "ITC as per 6(B) and 6(H)", total("6B-inputs", "6B-capital", "6B-services", "6H")),
+		("8C", "ITC on the year's inward supplies (other than imports and reverse charge) availed in April–October of the "
+			   "next year", BASE),
+		("8C-lapsed", "The year's bills claimed after October of the next year: lapsed under section 16(4), not in 8C",
+		 BASE),
+		("8D", "Difference A − (B + C)", total("8A", "-8B", "-8C")),
+		("8E", "ITC available but not availed (typed by hand)", MANUAL),
+		("8F", "ITC available but ineligible (typed by hand)", MANUAL),
+		("8G", "IGST paid on import of goods, SEZ included: the year's Bills of Entry", BASE),
+		("8H", "IGST credit availed on import of goods (as 6(E))", total("6E-inputs", "6E-capital")),
+		("8I", "Difference (G − H)", total("8G", "-8H")),
+		("8J", "ITC available but not availed on import of goods (equal to I)", total("8I")),
+		("8K", "Total ITC to be lapsed in the year (E + F + J)", total("8E", "8F", "8J")),
+	],
 	"9": [
 		("9-payable", "Tax payable (column 2): GSTR-3B 6.1, reverse charge included", BASE),
 		("9-cash", "Paid through cash (column 3)", BASE),
@@ -422,7 +771,7 @@ LAYOUT = {
 	],
 }
 # Lines typed by hand: nil until typed, kept when the year is worked out again.
-MANUAL_KEYS: dict[str, str] = {}
+MANUAL_KEYS = frozenset({"6K", "6L", "6M", "7B", "7F", "7G", "8E", "8F"})
 
 
 def _parse(ref: str) -> tuple[str, int]:
