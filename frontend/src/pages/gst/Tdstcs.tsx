@@ -18,7 +18,7 @@ export default function Tdstcs() {
   if (gate || !boot) return <>{gate}</>;
   const rows = loaded.data ?? [];
   const state = (g: string) => boot.gstins.find((x) => x.gstin === g)?.state ?? g;
-  const noAccounts = rows.some((r) => r.books == null);
+  const noAccounts = rows.some((r) => !r.accounts_set);
 
   return (
     <div className="space-y-5">
@@ -67,9 +67,19 @@ function Row({ row: r, state }: { row: TdsTcsRow; state: string }) {
         <td className="px-4 py-2"><div>{state}</div><div className="text-xs tabular-nums text-ink-3">{r.gstin}</div></td>
         <td className="whitespace-nowrap px-3 py-2">{periodLabel(r.period)}</td>
         <td className="px-3 py-2"><Badge tone="muted">{r.kind}</Badge></td>
-        <HeadsCell h={r.portal} />
-        <HeadsCell h={r.books} missing="accounts not set" />
-        <HeadsCell h={r.difference} strong />
+        {r.compared === "total" ? (
+          <>
+            <TotalCell value={r.total?.portal} />
+            <TotalCell value={r.total?.books} note="one account for every head: totals only" />
+            <TotalCell value={r.total?.difference} strong />
+          </>
+        ) : (
+          <>
+            <HeadsCell h={r.portal} />
+            <HeadsCell h={r.books} missing={r.accounts_set ? "—" : "accounts not set"} />
+            <HeadsCell h={r.difference} strong />
+          </>
+        )}
       </tr>
       {!!r.operators?.length && (
         <tr className="!border-t-0">
@@ -82,7 +92,9 @@ function Row({ row: r, state }: { row: TdsTcsRow; state: string }) {
                   <tr key={o.etin}>
                     <td className="py-1 tabular-nums">{o.etin}</td>
                     <td className="py-1 text-right tabular-nums">{amount(o.sales_value)}</td>
-                    <td className={`py-1 text-right tabular-nums ${o.credit ? "" : "font-semibold text-amber-700 dark:text-amber-400"}`}>{o.credit ? amount(o.credit) : "none yet"}</td>
+                    <td className={`py-1 text-right tabular-nums ${o.credit ? "" : "font-semibold text-amber-700 dark:text-amber-400"}`}>
+                      {o.credit == null ? "not known" : o.credit ? amount(o.credit) : "none yet"}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -91,6 +103,16 @@ function Row({ row: r, state }: { row: TdsTcsRow; state: string }) {
         </tr>
       )}
     </Fragment>
+  );
+}
+
+function TotalCell({ value, strong, note }: { value: number | null | undefined; strong?: boolean; note?: string }) {
+  const off = strong && value != null && Math.abs(value) >= 1;
+  return (
+    <td className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${off ? "font-semibold text-rose-700 dark:text-rose-400" : strong ? "text-ink-3" : ""}`} title={note}>
+      {amount(value)}
+      {note && <div className="text-[10px] text-ink-3">totals only</div>}
+    </td>
   );
 }
 

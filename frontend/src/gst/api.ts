@@ -682,6 +682,8 @@ export interface Itc04Period {
   filed: boolean;
   due_date: string | null;
   gstin?: string;
+  /** Why half-yearly or yearly, such as "half-yearly: turnover band not set". */
+  basis?: string | null;
 }
 
 export interface Jobwork {
@@ -716,10 +718,14 @@ export interface TdsTcsRow {
   period: string;
   kind: "TDS" | "TCS";
   portal: Heads | null;
-  /** null when the receivable accounts are not set. */
+  /** Per head only when each head has its own receivable account ("compared": "heads"); else null. */
   books: Heads | null;
   difference: Heads | null;
-  operators: { etin: string; sales_value: number; credit: number }[];
+  /** One account for every head: the comparison is of totals. */
+  total: { portal: number | null; books: number | null; difference: number | null };
+  compared: "heads" | "total";
+  accounts_set: boolean;
+  operators: { etin: string; sales_value: number; credit: number | null }[];
 }
 
 export interface SupplierRow {
@@ -728,10 +734,21 @@ export interface SupplierRow {
   bills: number;
   claimed_tax: number;
   cancelled_on: string | null;
-  /** null when GSTR-2A is not downloaded: not known. */
+  /** Bills dated on or after the GSTIN's cancellation. */
+  a1: number;
+  /** null when GSTR-2A is off: not known. */
   not_in_gstr1: number | null;
   gstr3b_not_filed: number | null;
-  state: string;
+  /** Bills GSTR-2A cannot settle yet. */
+  not_known: number | null;
+  state: "cancelled" | "amber" | "unknown" | "ok" | string;
+}
+
+export interface Suppliers {
+  gstr2a_on: boolean;
+  /** What the supplier data comes from, in words. */
+  source: string;
+  rows: SupplierRow[];
 }
 
 // Annual: GSTR-9 and GSTR-9C ------------------------------------------------------------------------------------
@@ -885,7 +902,7 @@ export const markItc04Filed = (gstin: string, period: string, filed: boolean) =>
   call<unknown>(m("mark_itc04_filed"), { gstin, period, filed: filed ? "1" : "0" }, true);
 export const getIsd = (gstin?: string) => call<Isd>(m("isd"), { gstin });
 export const getTdsTcs = (gstin?: string) => call<TdsTcsRow[]>(m("tdstcs"), { gstin });
-export const getSuppliers = (gstin?: string) => call<SupplierRow[]>(m("suppliers"), { gstin });
+export const getSuppliers = (gstin?: string) => call<Suppliers>(m("suppliers"), { gstin });
 
 export const getAnnual = (gstin: string, fy: string) => call<Annual>(m("annual"), { gstin, fy });
 export const recomputeAnnual = (gstin: string, fy: string) => call<Annual>(m("annual_recompute"), { gstin, fy }, true);

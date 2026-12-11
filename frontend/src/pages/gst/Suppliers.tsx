@@ -13,8 +13,10 @@ import { count, deskUrl, humanize, type Tone } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
 import { Badge, GstinPicker, PageHead } from "../../gst/ui";
 
-const troubled = (r: SupplierRow) => !!r.cancelled_on || (r.not_in_gstr1 ?? 0) > 0 || (r.gstr3b_not_filed ?? 0) > 0 || !/^(ok|fine)$/i.test(r.state);
-const STATE_TONE: Record<string, Tone> = { ok: "good", fine: "good", cancelled: "bad", red: "bad", amber: "warn", unknown: "warn" };
+/** A problem: a cancelled GSTIN, a bill on it, or a count GSTR-2A found. "Not known" is not a problem found. */
+const troubled = (r: SupplierRow) => r.state === "cancelled" || r.state === "amber" || r.a1 > 0;
+const STATE_TONE: Record<string, Tone> = { ok: "good", cancelled: "bad", amber: "warn", unknown: "muted" };
+const STATE_LABEL: Record<string, string> = { ok: "fine", cancelled: "GSTIN cancelled", amber: "check", unknown: "not known" };
 
 export default function Suppliers() {
   const shell = useGst();
@@ -23,14 +25,13 @@ export default function Suppliers() {
   const [params, setParams] = useSearchParams();
   const problems = params.get("show") === "problems";
   const loaded = useLoad(() => whenBoot(shell, () => getSuppliers(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
-  const all = useMemo(() => loaded.data ?? [], [loaded.data]);
+  const all = useMemo(() => loaded.data?.rows ?? [], [loaded.data]);
   const rows = useMemo(() => (problems ? all.filter(troubled) : all), [all, problems]);
   const columns = useMemo(() => supplierColumns(), []);
   const search = useCallback((r: SupplierRow) => `${r.supplier_gstin} ${r.supplier ?? ""} ${r.state}`, []);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
-  // Without GSTR-2A neither count is known: the server sends null for both.
-  const noTwoA = all.length > 0 && all.every((r) => r.not_in_gstr1 == null && r.gstr3b_not_filed == null);
+  const noTwoA = !!loaded.data && !loaded.data.gstr2a_on;
   const chip = (on: boolean) => `rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${on ? "bg-accent text-white" : "bg-sunken text-ink-2 hover:text-ink"}`;
 
   return (
@@ -49,6 +50,7 @@ export default function Suppliers() {
           </p>
         </section>
       )}
+      {loaded.data?.source && <p className="text-xs text-ink-3">From: {humanize(loaded.data.source)}.</p>}
 
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Show">
         <button aria-pressed={!problems} className={chip(!problems)} onClick={() => setParams((p) => { const n = new URLSearchParams(p); n.delete("show"); return n; }, { replace: true })}>
@@ -94,10 +96,17 @@ function supplierColumns(): Column<SupplierRow>[] {
     { key: "claimed_tax", label: "Claimed tax", amount: true, value: (r) => r.claimed_tax, render: (r) => <Amount value={r.claimed_tax} /> },
     {
       key: "cancelled_on", label: "GSTIN cancelled on", value: (r) => r.cancelled_on ?? "",
-      render: (r) => (r.cancelled_on ? <span className="font-semibold text-rose-700 dark:text-rose-400">{date(r.cancelled_on)}</span> : <span className="text-ink-3">—</span>),
+      render: (r) => (r.cancelled_on ? (
+        <>
+          <span className="font-semibold text-rose-700 dark:text-rose-400">{date(r.cancelled_on)}</span>
+          {r.a1 > 0 && <div className="text-xs text-rose-700 dark:text-rose-400">{count(r.a1)} {r.a1 === 1 ? "bill" : "bills"} on or after it</div>}
+        </>
+      ) : <span className="text-ink-3">—</span>),
     },
+    { key: "a1", label: "Bills after cancellation", amount: true, value: (r) => r.a1, hidden: true },
     { key: "not_in_gstr1", label: "Not in its GSTR-1", amount: true, value: (r) => r.not_in_gstr1 ?? -1, csv: (r) => r.not_in_gstr1 ?? "not known", render: (r) => known(r.not_in_gstr1) },
     { key: "gstr3b_not_filed", label: "GSTR-3B not filed", amount: true, value: (r) => r.gstr3b_not_filed ?? -1, csv: (r) => r.gstr3b_not_filed ?? "not known", render: (r) => known(r.gstr3b_not_filed) },
-    { key: "state", label: "State", value: (r) => r.state, render: (r) => <Badge tone={STATE_TONE[r.state.toLowerCase()] ?? (troubled(r) ? "warn" : "muted")}>{r.state}</Badge> },
+    { key: "not_known", label: "Not settled yet", amount: true, value: (r) => r.not_known ?? -1, csv: (r) => r.not_known ?? "not known", render: (r) => (r.not_known == null ? known(null) : <span className={r.not_known ? "text-amber-700 dark:text-amber-400" : "text-ink-3"}>{count(r.not_known)}</span>) },
+    { key: "state", label: "State", value: (r) => STATE_LABEL[r.state] ?? r.state, render: (r) => <Badge tone={STATE_TONE[r.state] ?? "muted"}>{STATE_LABEL[r.state] ?? r.state}</Badge> },
   ];
 }

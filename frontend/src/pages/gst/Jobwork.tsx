@@ -27,9 +27,11 @@ export default function Jobwork() {
   const { gstin } = shell;
   const boot = readyBoot(shell);
   const [params, setParams] = useSearchParams();
-  const tab: Tab = (["overdue", "open", "closed"] as string[]).includes(params.get("tab") ?? "") ? (params.get("tab") as Tab) : "overdue";
   const loaded = useLoad(() => whenBoot(shell, () => getJobwork(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
   const all = useMemo(() => loaded.data?.challans ?? [], [loaded.data]);
+  // The tab asked for; else the first with something in it.
+  const tab: Tab = (["overdue", "open", "closed"] as string[]).includes(params.get("tab") ?? "") ? (params.get("tab") as Tab)
+    : (["overdue", "open", "closed"] as Tab[]).find((t) => all.some((c) => c.state === t)) ?? "overdue";
   const rows = useMemo(() => all.filter((c) => c.state === tab), [all, tab]);
   const columns = useMemo(() => challanColumns(), []);
   const search = useCallback((c: Challan) => `${c.name} ${c.job_worker ?? ""} ${c.item_code ?? ""}`, []);
@@ -97,14 +99,15 @@ const Qty = ({ value }: { value: number }) => <span className={value ? "tabular-
 function Itc04({ shell, data, gstin }: { shell: GstShell; data: JobworkData; gstin: string }) {
   const [dialog, setDialog] = useState<Itc04Period | null>(null);
   const periods = data.itc04.filter((p) => !p.gstin || !gstin || p.gstin === gstin);
-  const canMark = !!shell.boot?.can_explain && !!gstin;
+  const canMark = !!shell.boot?.can_explain;
+  const owner = (p: Itc04Period) => p.gstin || gstin;
   return (
     <section className="card overflow-hidden">
       <div className="border-b border-line px-4 py-3">
         <h2 className="font-semibold tracking-tight">ITC-04 returns</h2>
         <p className="text-xs text-ink-3">
           Half-yearly above ₹5 crore of turnover (due 25 October and 25 April), else yearly (due 25 April). Filed on the portal;
-          mark each here once filed.{!gstin ? " Pick a GSTIN above to mark one." : ""}
+          mark each here once filed.
         </p>
       </div>
       <div className="overflow-x-auto">
@@ -112,6 +115,7 @@ function Itc04({ shell, data, gstin }: { shell: GstShell; data: JobworkData; gst
           <thead className="bg-sunken/60">
             <tr className="caps">
               <th className="px-4 py-2 text-left font-semibold">Period</th>
+              <th className="px-3 py-2 text-left font-semibold">GSTIN</th>
               <th className="px-3 py-2 text-right font-semibold">Movements</th>
               <th className="px-3 py-2 text-left font-semibold">Due</th>
               <th className="px-4 py-2 text-left font-semibold">Filed</th>
@@ -122,12 +126,16 @@ function Itc04({ shell, data, gstin }: { shell: GstShell; data: JobworkData; gst
               const late = !p.filed && p.due_date && p.due_date < new Date().toISOString().slice(0, 10) && p.movements > 0;
               return (
                 <tr key={`${p.gstin ?? ""}|${p.period}`}>
-                  <td className="whitespace-nowrap px-4 py-2 font-medium">{p.period}</td>
+                  <td className="px-4 py-2">
+                    <div className="whitespace-nowrap font-medium">{p.period}</div>
+                    {p.basis && <div className="text-[11px] text-ink-3">{humanize(p.basis)}</div>}
+                  </td>
+                  <td className="px-3 py-2 text-xs tabular-nums text-ink-2">{p.gstin ?? gstin ?? "—"}</td>
                   <td className="px-3 py-2 text-right tabular-nums">{count(p.movements)}</td>
                   <td className={`whitespace-nowrap px-3 py-2 ${late ? "font-semibold text-rose-700 dark:text-rose-400" : ""}`}>{date(p.due_date)}{late ? " · overdue" : ""}</td>
                   <td className="px-4 py-2">
                     <label className="inline-flex cursor-pointer items-center gap-2">
-                      <input type="checkbox" className="h-4 w-4 accent-[rgb(var(--accent))]" checked={p.filed} disabled={!canMark}
+                      <input type="checkbox" className="h-4 w-4 accent-[rgb(var(--accent))]" checked={p.filed} disabled={!canMark || !owner(p)}
                         onChange={() => setDialog(p)} aria-label={`ITC-04 ${p.period} filed`} />
                       <span className={p.filed ? "text-emerald-700 dark:text-emerald-400" : "text-ink-3"}>{p.filed ? "Filed" : "Not filed"}</span>
                     </label>
@@ -135,16 +143,16 @@ function Itc04({ shell, data, gstin }: { shell: GstShell; data: JobworkData; gst
                 </tr>
               );
             })}
-            {!periods.length && <tr><td colSpan={4} className="px-4 py-6 text-center text-ink-3">No ITC-04 period with movements.</td></tr>}
+            {!periods.length && <tr><td colSpan={5} className="px-4 py-6 text-center text-ink-3">No ITC-04 period with movements.</td></tr>}
           </tbody>
         </table>
       </div>
       {dialog && (
-        <ConfirmDialog title={`ITC-04 ${dialog.period} · ${gstin}`} confirm={dialog.filed ? "Mark not filed" : "Mark filed"} danger={dialog.filed}
+        <ConfirmDialog title={`ITC-04 ${dialog.period} · ${owner(dialog)}`} confirm={dialog.filed ? "Mark not filed" : "Mark filed"} danger={dialog.filed}
           onClose={() => setDialog(null)}
           run={async () => {
-            await markItc04Filed(gstin, dialog.period, !dialog.filed);
-            shell.notify({ tone: "good", text: `ITC-04 ${dialog.period} of ${gstin} is marked ${dialog.filed ? "not filed" : "filed"}.` });
+            await markItc04Filed(owner(dialog), dialog.period, !dialog.filed);
+            shell.notify({ tone: "good", text: `ITC-04 ${dialog.period} of ${owner(dialog)} is marked ${dialog.filed ? "not filed" : "filed"}.` });
             shell.refresh();
           }}>
           <p>
