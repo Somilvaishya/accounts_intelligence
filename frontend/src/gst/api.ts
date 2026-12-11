@@ -736,6 +736,8 @@ export interface SupplierRow {
   cancelled_on: string | null;
   /** Bills dated on or after the GSTIN's cancellation. */
   a1: number;
+  /** Bills whose date against the cancellation cannot be told. */
+  a1_unknown?: number | null;
   /** null when GSTR-2A is off: not known. */
   not_in_gstr1: number | null;
   gstr3b_not_filed: number | null;

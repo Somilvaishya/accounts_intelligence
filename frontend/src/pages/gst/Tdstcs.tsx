@@ -69,13 +69,13 @@ function Row({ row: r, state }: { row: TdsTcsRow; state: string }) {
         <td className="px-3 py-2"><Badge tone="muted">{r.kind}</Badge></td>
         {r.compared === "total" ? (
           <>
-            <TotalCell value={r.total?.portal} />
+            <TotalCell value={r.total?.portal} missing={PORTAL_UNKNOWN} />
             <TotalCell value={r.total?.books} note="one account for every head: totals only" />
             <TotalCell value={r.total?.difference} strong />
           </>
         ) : (
           <>
-            <HeadsCell h={r.portal} />
+            <HeadsCell h={r.portal} missing={PORTAL_UNKNOWN} />
             <HeadsCell h={r.books} missing={r.accounts_set ? "—" : "accounts not set"} />
             <HeadsCell h={r.difference} strong />
           </>
@@ -106,7 +106,10 @@ function Row({ row: r, state }: { row: TdsTcsRow; state: string }) {
   );
 }
 
-function TotalCell({ value, strong, note }: { value: number | null | undefined; strong?: boolean; note?: string }) {
+const PORTAL_UNKNOWN = "not known (GSTR-2A off or not downloaded)";
+
+function TotalCell({ value, strong, note, missing }: { value: number | null | undefined; strong?: boolean; note?: string; missing?: string }) {
+  if (value == null && missing) return <td className="px-3 py-2 text-right text-xs text-amber-700 dark:text-amber-400">{missing}</td>;
   const off = strong && value != null && Math.abs(value) >= 1;
   return (
     <td className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${off ? "font-semibold text-rose-700 dark:text-rose-400" : strong ? "text-ink-3" : ""}`} title={note}>
@@ -117,7 +120,7 @@ function TotalCell({ value, strong, note }: { value: number | null | undefined; 
 }
 
 function HeadsCell({ h, strong, missing }: { h: Heads | null | undefined; strong?: boolean; missing?: string }) {
-  if (!h) return <td className="whitespace-nowrap px-3 py-2 text-right text-xs text-ink-3">{missing ?? "—"}</td>;
+  if (!h) return <td className={`px-3 py-2 text-right text-xs ${missing === PORTAL_UNKNOWN ? "text-amber-700 dark:text-amber-400" : "text-ink-3"}`}>{missing ?? "—"}</td>;
   const off = strong && HEADS.some((k) => Math.abs(h[k]) >= 1);
   return (
     <td className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${off ? "font-semibold text-rose-700 dark:text-rose-400" : strong ? "text-ink-3" : ""}`}
