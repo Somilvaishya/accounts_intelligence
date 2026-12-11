@@ -8,10 +8,13 @@ export const IS_SERVER = root.mode === "Server";
 export const GST_ON = root.gst === "1";
 /** A company site with GST control on: the app is the GST section only, with no inter-company pages. */
 export const GST_ONLY = !IS_SERVER && GST_ON;
-/** Both sections are available: the header offers the switch between them. */
-export const BOTH_SECTIONS = IS_SERVER && GST_ON;
+/** The GST section exists: on a company site with GST control on, and always on the group server, whose group
+ * grid and inter-company GST pages show what the company sites sent (it needs no India Compliance itself). */
+export const GST_SECTION = IS_SERVER || GST_ON;
+/** Both sections are available: the header offers the switch between them (the group server). */
+export const BOTH_SECTIONS = IS_SERVER;
 
-/** "Inter-company | GST" in the header, on the group server when both sections are available. */
+/** "Inter-company | GST" in the header, on the group server. */
 export default function SectionSwitch() {
   const gst = /^\/gst(\/|$)/.test(useLocation().pathname);
   const item = (active: boolean) =>

@@ -3,7 +3,7 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import "./index.css";
 import GstLayout from "./gst/GstLayout";
-import { GST_ON, GST_ONLY, IS_SERVER } from "./gst/SectionSwitch";
+import { GST_ON, GST_ONLY, GST_SECTION, IS_SERVER } from "./gst/SectionSwitch";
 import Layout from "./Layout";
 import Dashboard from "./pages/Dashboard";
 import Claims from "./pages/gst/Claims";
@@ -36,14 +36,14 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
             <Route path="*" element={<Dashboard />} />
           </Route>
         )}
-        {GST_ON && (
+        {GST_SECTION && (
           <Route path="gst" element={<GstLayout />}>
             <Route index element={IS_SERVER ? <Navigate to="group" replace /> : <Overview />} />
-            <Route path="overview" element={<Overview />} />
-            <Route path="claims" element={<Claims />} />
-            <Route path="red" element={<RedList />} />
-            <Route path="periods" element={<Periods />} />
-            <Route path="portal" element={<Portal />} />
+            {GST_ON && <Route path="overview" element={<Overview />} />}
+            {GST_ON && <Route path="claims" element={<Claims />} />}
+            {GST_ON && <Route path="red" element={<RedList />} />}
+            {GST_ON && <Route path="periods" element={<Periods />} />}
+            {GST_ON && <Route path="portal" element={<Portal />} />}
             {IS_SERVER && <Route path="group" element={<GroupGrid />} />}
             {IS_SERVER && <Route path="group/chain" element={<GroupChain />} />}
             <Route path="*" element={<Navigate to="/gst" replace />} />
