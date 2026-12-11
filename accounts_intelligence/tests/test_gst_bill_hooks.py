@@ -1,0 +1,138 @@
+"""Tests for the bill hooks that couple India Compliance's ITC Claim Period to the register: a new bill is
+unclaimed, editing ITC Claim Period claims or unclaims through the chain, and cancel takes the claim back."""
+
+import frappe
+
+from accounts_intelligence import gst
+from accounts_intelligence.gst import periods, register
+from accounts_intelligence.tests.gst_helpers import GSTTestCase, this_period
+
+
+class TestBillHooks(GSTTestCase):
+	def ready_bill(self):
+		pi = self.make_pi()
+		self.make_inward(
+			pi, return_period_2b=this_period(), ims_action="Accepted", previous_ims_action="Accepted",
+			is_downloaded_from_2b=1, is_downloaded_from_ims=1,
+		)
+		return self.reload(pi)
+
+	def state(self, pi):
+		return frappe.db.get_value(
+			"Purchase Invoice", pi.name, ["ai_itc_status", "ai_itc_claimed_in", "itc_claim_period"]
+		)
+
+	def test_ai_hooks_run_after_ic(self):
+		validate = frappe.get_hooks("doc_events")["Purchase Invoice"]["validate"]
+		ic = validate.index("india_compliance.gst_india.overrides.purchase_invoice.validate")
+		ours = validate.index("accounts_intelligence.gst.bill_hooks.validate")
+		self.assertLess(ic, ours)
+
+	def test_submit_controlled_bill_is_unclaimed_and_deferred(self):
+		self.assertEqual(self.state(self.make_pi()), (gst.STATUS_UNCLAIMED, None, gst.DEFERRED))
+
+	def test_draft_save_sets_deferred(self):
+		pi = self.make_pi(do_not_submit=1)
+		self.assertEqual(self.state(pi), (gst.STATUS_UNCLAIMED, None, gst.DEFERRED))
+
+	def test_not_claimable_keeps_ic_period(self):
+		pi = self.make_pi(supplier="_Test Registered Composition Supplier", is_in_state=0)
+		self.assertEqual(self.state(pi), (gst.STATUS_NOT_CLAIMABLE, None, periods.period_of(pi.posting_date)))
+
+	def test_edit_itc_claim_period_claims_when_chain_passes(self):
+		pi = self.ready_bill()
+		pi.itc_claim_period = this_period()
+		pi.save()
+		self.assertEqual(self.state(pi), (gst.STATUS_CLAIMED, this_period(), this_period()))
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", pi.name, "ai_itc_claim_source"), gst.SOURCE_CLAIM)
+		self.assertEqual(frappe.get_last_doc("Accounts Intelligence GST Log").action, "Claim")
+
+	def test_edit_itc_claim_period_refused_when_chain_fails(self):
+		pi = self.reload(self.make_pi())  # not matched
+		pi.itc_claim_period = this_period()
+		with self.assertRaisesRegex(frappe.ValidationError, "Step 1"):
+			pi.save()
+		self.assertEqual(self.state(pi), (gst.STATUS_UNCLAIMED, None, gst.DEFERRED))
+
+	def test_edit_to_deferred_unclaims(self):
+		pi = self.ready_bill()
+		register.claim("Purchase Invoice", [pi.name], this_period())
+		pi = self.reload(pi)
+		pi.itc_claim_period = gst.DEFERRED
+		pi.save()
+		self.assertEqual(self.state(pi), (gst.STATUS_UNCLAIMED, None, gst.DEFERRED))
+
+	def test_edit_to_garbage_refused(self):
+		pi = self.ready_bill()
+		pi.itc_claim_period = "13-2026"
+		with self.assertRaises(frappe.ValidationError):
+			pi.save()
+		self.assertEqual(self.state(pi), (gst.STATUS_UNCLAIMED, None, gst.DEFERRED))
+
+	def test_moving_a_claim_to_another_period_rechecks_the_chain(self):
+		pi = self.ready_bill()
+		register.claim("Purchase Invoice", [pi.name], this_period())
+		pi = self.reload(pi)
+		pi.itc_claim_period = periods.shift(this_period(), -1)  # before the posting period
+		with self.assertRaisesRegex(frappe.ValidationError, "posted in"):
+			pi.save()
+		self.assertEqual(self.state(pi), (gst.STATUS_CLAIMED, this_period(), this_period()))
+
+	def test_direct_register_edit_refused(self):
+		pi = self.ready_bill()
+		pi.ai_itc_status = gst.STATUS_CLAIMED
+		pi.ai_itc_claimed_in = this_period()
+		with self.assertRaisesRegex(frappe.ValidationError, "ITC Status"):
+			pi.save()
+
+	def test_defer_reason_editable_on_form(self):
+		pi = self.ready_bill()
+		pi.ai_itc_defer_reason = "Supplier to amend"
+		pi.save()
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", pi.name, "ai_itc_defer_reason"), "Supplier to amend")
+
+	def test_defer_reason_refused_on_claimed_bill(self):
+		pi = self.ready_bill()
+		register.claim("Purchase Invoice", [pi.name], this_period())
+		pi = self.reload(pi)
+		pi.ai_itc_defer_reason = "Supplier to amend"
+		with self.assertRaisesRegex(frappe.ValidationError, "claimed"):
+			pi.save()
+
+	def test_cancel_unclaims_in_unlocked_period(self):
+		pi = self.ready_bill()
+		register.claim("Purchase Invoice", [pi.name], this_period())
+		self.reload(pi).cancel()
+		self.assertEqual(self.state(pi), (gst.STATUS_UNCLAIMED, None, gst.DEFERRED))
+
+	def test_cancel_keeps_claim_in_locked_period(self):
+		pi = self.ready_bill()
+		register.claim("Purchase Invoice", [pi.name], this_period())
+		frappe.db.set_single_value(gst.SETTINGS, "gst_start_period", periods.shift(this_period(), 1))
+		try:
+			self.reload(pi).cancel()
+		finally:
+			frappe.db.set_single_value(gst.SETTINGS, "gst_start_period", "042026")
+		self.assertEqual(self.state(pi), (gst.STATUS_CLAIMED, this_period(), this_period()))
+
+	def test_amended_bill_starts_unclaimed(self):
+		pi = self.ready_bill()
+		register.claim("Purchase Invoice", [pi.name], this_period())
+		self.reload(pi).cancel()
+		amended = frappe.copy_doc(self.reload(pi))  # copies no_copy fields too, as a script might
+		amended.amended_from = pi.name
+		amended.docstatus = 0
+		amended.insert()
+		amended.submit()
+		self.assertEqual(self.state(amended), (gst.STATUS_UNCLAIMED, None, gst.DEFERRED))
+
+	def test_hooks_noop_when_disabled(self):
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)
+		try:
+			pi = self.make_pi()
+			status, claimed_in, period = self.state(pi)
+			self.assertFalse(status)
+			self.assertFalse(claimed_in)
+			self.assertEqual(period, periods.period_of(pi.posting_date))
+		finally:
+			frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 1)

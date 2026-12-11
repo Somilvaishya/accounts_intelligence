@@ -185,3 +185,24 @@ def is_controlled(doctype: str, row) -> bool:
 		and row.get("company") == gst.site_company()
 		and gst.enabled()
 	)
+
+
+def row_from_doc(doc) -> frappe._dict:
+	"""The same row load() gives, built from a bill in memory (during its own save, before the database has it)."""
+	row = frappe._dict({f: doc.get(f) for f in FIELDS})
+	row.doctype = doc.doctype
+	if doc.doctype == "ISD Recipient Invoice":
+		row.itc = isd_itc(row, doc.get("taxes") or [])
+	else:
+		itc = dict.fromkeys(HEADS, 0)
+		for item in doc.get("items") or []:
+			if item.get("is_ineligible_for_itc"):
+				continue
+			itc["igst"] += flt(item.get("igst_amount"))
+			itc["cgst"] += flt(item.get("cgst_amount"))
+			itc["sgst"] += flt(item.get("sgst_amount"))
+			itc["cess"] += flt(item.get("cess_amount")) + flt(item.get("cess_non_advol_amount"))
+		row.itc = {h: flt(v, 2) for h, v in itc.items()}
+	row.cls = classify(doc.doctype, row)
+	row.row_3b = row_3b(doc.doctype, row)
+	return row

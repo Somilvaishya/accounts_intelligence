@@ -282,4 +282,16 @@ after_migrate = [
 	"accounts_intelligence.gst.fields.setup",
 ]
 before_uninstall = ["accounts_intelligence.account.remove", "accounts_intelligence.gst.fields.remove"]
-doc_events = {"Account": {"validate": "accounts_intelligence.account.validate"}}
+# GST claim register (gst/bill_hooks.py): India Compliance's ITC Claim Period follows the register on every bill
+# it claims ITC on. These run after India Compliance's own hooks.
+_GST_BILL_EVENTS = {
+	"validate": "accounts_intelligence.gst.bill_hooks.validate",
+	"before_update_after_submit": "accounts_intelligence.gst.bill_hooks.before_update_after_submit",
+	"on_cancel": "accounts_intelligence.gst.bill_hooks.on_cancel",
+}
+doc_events = {
+	"Account": {"validate": "accounts_intelligence.account.validate"},
+	"Purchase Invoice": _GST_BILL_EVENTS,
+	"Bill of Entry": _GST_BILL_EVENTS,
+	"ISD Recipient Invoice": _GST_BILL_EVENTS,
+}
