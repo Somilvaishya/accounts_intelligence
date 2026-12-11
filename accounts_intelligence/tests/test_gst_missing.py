@@ -81,6 +81,16 @@ class TestMissing(GSTTestCase):
 		self.return_log("112026")
 		self.assertEqual(self.codes("D2", "112026"), [])
 
+	def test_d3_waits_for_a_due_date_extended_by_notification(self):
+		"""Final review M8 3: the filed figures are missing only after the due date, a notified extension included."""
+		from accounts_intelligence.gst import due
+
+		self.return_log("102026")
+		self.assertEqual(len(self.codes("D3", "102026", today="2026-12-12")), 1)  # due 20 November
+		due.set_override(COMPANY_GSTIN, "GSTR-3B", "102026", "2026-12-31")
+		self.assertEqual(self.codes("D3", "102026", today="2026-12-12"), [])
+		self.assertEqual(len(self.codes("D3", "102026", today="2027-01-01")), 1)
+
 	def test_d2_filed_by_hand_without_arn_is_not_verified(self):
 		self.return_log("112026", arn=None)
 		item = self.codes("D2", "112026")[0]

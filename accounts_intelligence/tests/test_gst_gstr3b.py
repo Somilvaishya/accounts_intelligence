@@ -120,6 +120,36 @@ class TestGSTR3B(LiabilityCase):
 			self.assertEqual(row[key]["state"], "na")
 		self.assertEqual(self.found("L1") + self.found("S3"), [])
 
+	def test_reading_works_out_only_the_requested_period(self):
+		"""Final review M8 4: a read does not work out India Compliance's report for every stale period (27 a page
+		on GGIL): the list shows them not worked out yet and one deduplicated job works them out; a period asked
+		for is worked out."""
+		self.sale(posting_date=NOV)
+		self.file_3b()
+		self.store(self.filed_from_books())
+		self.file_3b("102026", filing_date="2026-11-20")
+		self.store(self.filed_from_books("102026"), "102026")
+		with (
+			patch.object(gstr3b, "ic_report", wraps=gstr3b.ic_report) as report,
+			patch("frappe.enqueue") as enqueue,
+			patch.dict(frappe.flags, {"in_test": False}),  # the job is enqueued, not run at once as in tests
+		):
+			rows = {r["period"]: r for r in gstr3b.periods_list(COMPANY_GSTIN)}
+			self.assertEqual(enqueue.call_count, 1)  # one job for the GSTIN's two periods
+			gstr3b.issues(COMPANY_GSTIN)
+		report.assert_not_called()
+		self.assertEqual((rows[PERIOD]["status"], rows[PERIOD]["tables"]), ("Not worked out yet", {}))
+		self.assertEqual(rows["102026"]["status"], "Not worked out yet")
+		self.assertEqual(enqueue.call_args.kwargs["job_id"], f"ai-gstr3b-stale-{COMPANY_GSTIN}")
+		self.assertTrue(enqueue.call_args.kwargs["deduplicate"])  # RQ keeps one across reads
+		with patch.object(gstr3b, "ic_report", wraps=gstr3b.ic_report) as report, patch("frappe.enqueue"):
+			self.assertEqual(self.row()["status"], "Ties")
+		self.assertEqual(report.call_count, 1)  # the requested period only
+		gstr3b.compute_stale(COMPANY_GSTIN)
+		self.assertEqual(
+			{r["period"]: r["status"] for r in gstr3b.periods_list(COMPANY_GSTIN)}["102026"], "Ties"
+		)
+
 	def test_3_1a_igst_off_by_100_is_l1(self):
 		self.sale(posting_date=NOV)
 		self.file_3b()

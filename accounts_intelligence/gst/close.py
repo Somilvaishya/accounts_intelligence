@@ -204,7 +204,12 @@ def filed_step(ctx):
 		return _step(ctx, "filed", 7, title, DONE, 0, detail, "gstr3b")
 	detail = f"Due {due.strftime('%d %b %Y')}." + (" Overdue." if getdate() > due else "")
 	if ctx.get("detailed"):
-		figures = gstr3b.prepare(ctx.gstin, ctx.period)["6.1"]
+		try:
+			figures = gstr3b.prepare(ctx.gstin, ctx.period)["6.1"]
+		except Exception as error:  # the step says it; the rest of the close still shows
+			frappe.clear_last_message()
+			detail += f" Figures to file could not be worked out: {error}"
+			return _step(ctx, "filed", 7, title, TODO, 1, detail.rstrip(".") + ".", "gstr3b")
 		tax = sum(figures["liability"][kind][h] for kind in ("other", "rcm") for h in bills.HEADS)
 		used = sum(sum(heads.values()) for heads in figures["itc_use"].values())
 		cash = sum(figures["cash"][kind][h] for kind in ("other", "rcm") for h in bills.HEADS)
@@ -254,11 +259,19 @@ def tieout_step(ctx):
 	state, detail = _table4_state(ctx)
 	if state == MISSING and not (ctx.record and ctx.record.status == "Unreadable"):
 		return _step(ctx, "tieout", 8, title, MISSING, 1, detail, "gstr3b", tab="4")
-	row = gstr3b._row(ctx.gstin, ctx.period, ctx.gstr3b)[0]
+	# worked out now for the period's own steps; next actions read what is stored (a background job does the rest)
+	row = gstr3b._row(ctx.gstin, ctx.period, ctx.gstr3b, compute=bool(ctx.get("detailed")))[0]
 	problems = [] if state == DONE else [("4C", state)]
 	parts = [detail]
+	if row["status"] == gstr3b.NOT_WORKED_OUT:
+		parts.append(
+			"Tables 3.1 to 6.1 are not worked out yet: open the period, or wait for the background job."
+		)
+		problems.append(("3.1a", TODO))
 	differing = [t for t in gstr3b.L1_TABLES if row["tables"].get(t, {}).get("state") == gstr3b.T_DIFFERS]
-	unreadable = [t for t in gstr3b.TABLES if t != "4C" and row["tables"].get(t, {}).get("state") == gstr3b.T_UNREADABLE]
+	unreadable = [
+		t for t in gstr3b.TABLES if t != "4C" and row["tables"].get(t, {}).get("state") == gstr3b.T_UNREADABLE
+	]
 	short = [key for key in ("interest", "late_fee") if (row.get(key) or {}).get("state") == "short"]
 	if differing:
 		parts.append(f"{', '.join(differing)} differ{'s' if len(differing) == 1 else ''} from the books.")

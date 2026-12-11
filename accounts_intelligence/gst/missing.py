@@ -1,7 +1,7 @@
 """Portal data a period needs that has not arrived: the missing-data panel (spec section 8).
 
 	D1  GSTR-2B not downloaded (a "no data" download counts), due after the 14th of the following month
-	D2  GSTR-3B filing status unknown, due after the 20th of the following month (24th for a quarter);
+	D2  GSTR-3B filing status unknown after its due date (due.gstr3b: a due date extended by notification counts);
 	    amber "not verified" when it was marked Filed by hand, without an acknowledgement number
 	D4  no IMS row received for the GSTIN in the last 24 hours
 	D5  an open period's GSTR-2B is older than the last IMS upload (regenerate and download it again)
@@ -12,8 +12,10 @@
 	    the books cannot be compared with it
 	D11 a GSTR-3B filed late whose late fee cap depends on the aggregate turnover band, with no band set (settings,
 	    or India Compliance's Turnover Records)
-D3 (filed GSTR-3B figures not downloaded, or a table of them that cannot be read) comes with the filed-period
-record. Any D item on a period means
+	D12 the electronic credit ledger's opening of a GSTIN not entered (setup, listed on the open period): no closing
+	    balance can be rebuilt, and the ledger is not compared with the books, until it is
+D3 (filed GSTR-3B figures not downloaded, or a table of them that cannot be read, after its due date) comes with
+the filed-period record. Any D item on a period means
 that period cannot show as fine.
 """
 
@@ -23,7 +25,7 @@ import frappe
 from frappe.utils import add_days, add_months, get_datetime, getdate, now_datetime
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import periods
+from accounts_intelligence.gst import due, periods
 
 STATUS = "Accounts Intelligence GSTIN Status"
 # What each code is about, in a line (next actions sum items of several periods up with it).
@@ -38,6 +40,7 @@ LABELS = {
 	"D8": "GSTIN of another PAN on a company address",
 	"D9": "Filed GSTR-1 figures not downloaded",
 	"D11": "Aggregate turnover band not set",
+	"D12": "Credit ledger opening not entered",
 }
 
 
@@ -76,7 +79,9 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 	status = {
 		s.name: s
 		for s in frappe.get_all(
-			STATUS, filters={"name": ["in", gstins]}, fields=["name", "last_ims_received", "last_ims_upload"]
+			STATUS,
+			filters={"name": ["in", gstins]},
+			fields=["name", "last_ims_received", "last_ims_upload", "ledger_opening"],
 		)
 	}
 	credentials = {}
@@ -169,7 +174,7 @@ def _due_items(out, gstin, period, today, downloaded, returns):
 	quarterly = periods.is_quarterly(gstin, period)
 	if quarterly and periods.return_period(gstin, period) != period:
 		return
-	if today <= _following(period, 24 if quarterly else 20):
+	if today <= due.gstr3b(gstin, period):
 		return
 	log = returns.get((gstin, period))
 	if log and log.filing_status == "Filed":
@@ -246,7 +251,18 @@ def _filed_tables(out, gstin, period, log):
 
 
 def _gstin_items(out, gstin, now, today, status, credential):
+	from accounts_intelligence.gst.liability import ledger
+
 	latest = periods.period_of(today)
+	if ledger.parse_opening(status.ledger_opening if status else None) is None:
+		out.append(
+			_item(
+				"D12", gstin, latest,
+				f"The electronic credit ledger's opening of {gstin} is not entered: its balances cannot be rebuilt "
+				"from the filed returns, nor compared with the books.",
+				"Enter the ledger's balance before the GST start period on the Credit ledger page.",
+			)
+		)  # fmt: skip
 	received = status and status.last_ims_received
 	if not received or get_datetime(received) < add_days(now, -1):
 		out.append(

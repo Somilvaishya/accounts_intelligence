@@ -2,8 +2,9 @@
 
 Credit of tax paid under reverse charge can be taken only once that tax is paid (CGST Act section 16(2)(c) and
 section 31(3)(f) / rule 36(1)(c): the tax-paid challan, here the GSTR-3B that pays it in cash). Two checks:
-	filed   per GSTIN, from the start period: the reverse-charge credit filed in 4A(3) of every return so far must not
-	        be more than the reverse-charge tax filed in 3.1(d) of those returns (per head, tolerance). The first
+	filed   per GSTIN, from the start period: the reverse-charge credit filed in 4A(2) (import of services, its IGST
+	        paid under reverse charge) and 4A(3) of every return so far must not be more than the reverse-charge tax
+	        filed in 3.1(d) of those returns (per head, tolerance). The first
 	        return where it is, is L2 with both sums. The running sums stop at the first return that is not filed or
 	        whose 3.1(d) or Table 4 cannot be read: nothing after it can be judged (D3 says why).
 	books   a reverse-charge bill claimed in the register in a period before the one its tax is paid in (the
@@ -35,6 +36,7 @@ def _filed(gstin: str, data: dict, names: set) -> list[dict]:
 		if filed is None or filed.get("4") is None or filed.get("3.1d") is None:
 			break
 		start = start or period
+		add(credit, filed["4"]["4A"]["IMPS"])
 		add(credit, filed["4"]["4A"]["ISRC"])
 		add(paid, filed["3.1d"])
 		over = {h: flt(credit[h] - paid[h], 2) for h in HEADS}
@@ -43,7 +45,7 @@ def _filed(gstin: str, data: dict, names: set) -> list[dict]:
 			return [
 				issue(
 					"L2", gstin, period,
-					f"GSTR-3B {period} of {gstin}: reverse-charge credit filed in 4A(3) from {start} to {period} "
+					f"GSTR-3B {period} of {gstin}: reverse-charge credit filed in 4A(2) and 4A(3) from {start} to {period} "
 					f"({_text(credit)}) is more than the reverse-charge tax filed in 3.1(d) ({_text(paid)}).",
 					"Credit under reverse charge can be taken only after its tax is paid: reverse the excess in the "
 					"next GSTR-3B (4B(2)) with interest, or pay the tax.",

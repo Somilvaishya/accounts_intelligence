@@ -20,8 +20,10 @@ never hide each other), unreadable (either side could not be had), na. The perio
 	Ties                 every table ties
 The books part of a period (India Compliance's report: the heavy part) is kept on its Accounts Intelligence GST
 Return record ("GSTR-3B"); a Sales Invoice, Purchase Invoice or GST journal entry of the period marks it stale and
-works it out again in the background, and a stale or missing books part is worked out when read. Everything else
-(filed tables, due date, interest, late fee) is read fresh every time: it is cheap.
+works it out again in the background. A stale or missing books part is worked out when that one period is asked
+for (row_of, the period's close steps); a read of many (the periods list, issues, next actions) shows it "Not
+worked out yet" and enqueues one deduplicated job per GSTIN that works them all out (compute_stale). Everything
+else (filed tables, due date, interest, late fee) is read fresh every time: it is cheap.
 """
 
 import calendar
@@ -37,6 +39,7 @@ from accounts_intelligence.gst.liability import HEADS, RETURN_TYPE, add, issue, 
 
 DOCTYPE = "Accounts Intelligence GST Return"
 TIES, DIFFERS, AWAITING, PARTLY, NOT_FILED = "Ties", "Differs", "Awaiting filed data", "Partly unreadable", "Not filed"
+NOT_WORKED_OUT = "Not worked out yet"
 T_TIES, T_DIFFERS, T_UNREADABLE, T_NA = "ties", "differs", "unreadable", "na"
 TABLES = ("3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "4C", "5", "5.1", "6.1")
 LABELS = {
@@ -58,6 +61,7 @@ BOOKS_TABLES = ("3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "5")
 KEYS = ("taxable", *HEADS)
 QUARTERS = {3: "Jan - Mar", 6: "Apr - Jun", 9: "Jul - Sep", 12: "Oct - Dec"}
 JOB = "accounts_intelligence.gst.liability.gstr3b.compute_job"
+STALE_JOB = "accounts_intelligence.gst.liability.gstr3b.compute_stale"
 CATEGORY_LABEL = {"unreg": "unregistered", "comp": "composition", "uin": "UIN holders"}
 
 
@@ -311,19 +315,74 @@ def _load(gstins) -> dict:
 	return {"records": records, "raws": raws}
 
 
-def _row(gstin, period, data, day=None) -> tuple[dict, dict]:
-	"""The period's row and differing lines, the books part from its record when fresh, else worked out now (only
-	for a filed period with filed figures: nothing to compare otherwise)."""
+def _fresh(record):
+	return _json(record.books) if record and record.books and not record.stale else None
+
+
+def _row(gstin, period, data, day=None, compute=False) -> tuple[dict, dict]:
+	"""The period's row and differing lines, the books part from its record when fresh. A filed period with filed
+	figures whose books part is stale or missing is worked out now when asked for (compute); otherwise it is "Not
+	worked out yet" (no tables) and the GSTIN's background job is enqueued (_schedule)."""
 	record = data["records"].get((gstin, period))
 	raw = data["raws"].get((gstin, period))
 	hand = _json(record.hand_tables) if record else None
-	stored = _json(record.books) if record and record.books and not record.stale else None
+	stored = _fresh(record)
 	checked_on = record.checked_on if stored is not None else None
+	waiting = False
 	if stored is None and (raw or hand) and periods.is_filed(gstin, period):
-		stored, checked_on = books(gstin, period), now_datetime()
+		if compute:
+			stored, checked_on = books(gstin, period), now_datetime()
+		else:
+			record = _schedule(gstin, data).get((gstin, period))
+			stored = _fresh(record)
+			checked_on = record.checked_on if stored is not None else None
+			waiting = stored is None
 	row, off = work_out(gstin, period, stored, raw, hand, day)
+	if waiting:
+		row.update(status=NOT_WORKED_OUT, tables={})
+		off = {}
 	row["checked_on"] = str(checked_on) if checked_on else None
 	return row, off
+
+
+def _schedule(gstin, data) -> dict:
+	"""Enqueue the GSTIN's job that works out every stale books part, once per read (deduplicated by RQ across
+	reads). Returns the records: read again when the job ran at once (in tests, as mark_stale's)."""
+	scheduled = data.setdefault("scheduled", set())
+	if gstin not in scheduled:
+		scheduled.add(gstin)
+		now = bool(frappe.flags.in_test)
+		options = {} if now else {"deduplicate": True, "job_id": f"ai-gstr3b-stale-{gstin}"}
+		frappe.enqueue(STALE_JOB, queue="long", timeout=3600, now=now, gstin=gstin, **options)
+		if now:
+			data["records"].update(_load([gstin])["records"])
+	return data["records"]
+
+
+def compute_stale(gstin: str):
+	"""Background (one per GSTIN, deduplicated): work out the books part of every filed period with filed figures
+	whose part is stale or missing, each on its own (one that fails is logged and the others go on)."""
+	with periods.cached():
+		data = _load([gstin])
+		wanted = [
+			p
+			for p in return_periods(gstin)
+			if _fresh(data["records"].get((gstin, p))) is None
+			and (
+				data["raws"].get((gstin, p))
+				or _json((data["records"].get((gstin, p)) or {}).get("hand_tables"))
+			)
+			and periods.is_filed(gstin, p)
+		]
+	for period in wanted:
+		frappe.db.savepoint("ai_gstr3b_stale")
+		try:
+			compute(gstin, period)
+		except Exception:
+			frappe.db.rollback(save_point="ai_gstr3b_stale")
+			frappe.log_error(
+				title=f"Accounts Intelligence: GSTR-3B {period} of {gstin} could not be worked out"
+			)
 
 
 def periods_list(gstin: str | None = None) -> list[dict]:
@@ -344,9 +403,10 @@ def periods_list(gstin: str | None = None) -> list[dict]:
 
 
 def row_of(gstin: str, period: str) -> dict:
+	"""One period's row, its books part worked out now when stale or missing (the period asked for)."""
 	period = periods.return_period(gstin, period)
 	with periods.cached():
-		return _row(gstin, period, _load([gstin]))[0]
+		return _row(gstin, period, _load([gstin]), compute=True)[0]
 
 
 # ── compute and store ───────────────────────────────────────────────────────
@@ -619,8 +679,9 @@ def issues(gstin: str | None = None) -> list[dict]:
 
 	for g, period, row, off in filed_rows(gstins):
 		reference = _reference(names, g, period)
-		out += _l1(g, period, row, off, reference)
-		out += _s3(g, period, row, gstr1_filed, reference)
+		if row["status"] != NOT_WORKED_OUT:  # its tables come with the background job
+			out += _l1(g, period, row, off, reference)
+			out += _s3(g, period, row, gstr1_filed, reference)
 		out += interest.issues_of(g, period, row, reference)
 	return out
 
@@ -699,11 +760,12 @@ def _last_closing(gstin: str, period: str) -> tuple[dict | None, str | None]:
 	entered and every closing is known; (None, why) otherwise."""
 	from accounts_intelligence.gst.liability import ledger
 
-	if not frappe.db.get_value(ledger.STATUS, gstin, "ledger_opening"):
+	start = ledger.opening(gstin)
+	if start is None:
 		return None, "the credit ledger's opening is not entered (Credit ledger page)"
 	rows = [r for r in ledger.credit_ledger(gstin)["rows"] if periods.key(r["period"]) < periods.key(period)]
 	if not rows:
-		return ledger.opening(gstin), None
+		return start, None
 	if rows[-1]["closing"] is None:
 		return None, f"the credit ledger cannot be rebuilt up to {rows[-1]['period']} (a filed return cannot be read)"
 	return rows[-1]["closing"], None

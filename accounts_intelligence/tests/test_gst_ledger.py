@@ -51,10 +51,13 @@ class TestLedger(LiabilityCase):
 		ledger.set_opening(COMPANY_GSTIN, {"igst": 1, "cgst": 2, "sgst": "3", "cess": 0})
 		self.two_periods()
 		result = ledger.credit_ledger(COMPANY_GSTIN)
-		self.assertEqual(set(result), {"opening", "rows", "setoff_in_books"})
-		self.assertEqual(result["opening"], heads(1, 2, 3))
+		self.assertEqual(set(result), {"opening", "opening_set", "rows", "setoff_in_books"})
+		self.assertEqual((result["opening"], result["opening_set"]), (heads(1, 2, 3), True))
 		october, november = result["rows"]
-		self.assertEqual(set(october), {"period", "itc_in", "itc_used", "closing", "books_input", "difference", "state"})
+		self.assertEqual(
+			set(october),
+			{"period", "itc_in", "itc_used", "closing", "books_input", "difference", "state", "why"},
+		)
 		self.assertEqual((october["itc_in"], october["itc_used"]), (heads(0, 100, 100), heads(0, 30, 30)))
 		self.assertEqual(october["closing"], heads(1, 72, 73))
 		self.assertEqual(november["closing"], heads(6, 72, 73))
@@ -78,6 +81,7 @@ class TestLedger(LiabilityCase):
 		self.assertEqual([i for i in ledger.issues(COMPANY_GSTIN) if i["code"] == "L5"], [])
 
 	def test_books_without_set_off_one_amber_then_red_per_period(self):
+		ledger.set_opening(COMPANY_GSTIN, heads(0, 0, 0))
 		self.two_periods()
 		[item] = [i for i in ledger.issues(COMPANY_GSTIN) if i["code"] == "L5"]
 		self.assertEqual((item["severity"], item["period"]), ("amber", "112026"))
@@ -107,6 +111,58 @@ class TestLedger(LiabilityCase):
 		self.assertEqual(round(before["cgst"] - after["cgst"], 2), 7)
 		self.setoff("2026-12-16", amount=2)  # after the filing: the next period's
 		self.assertEqual(ledger.credit_ledger(COMPANY_GSTIN)["rows"][1]["books_input"], after)
+
+	def test_opening_not_entered_is_not_zero(self):
+		"""Final review M8 1: an opening never entered is not a zero opening: every closing is unknown (no false L5)
+		and the GSTIN has the setup item D12 until it is entered."""
+		from accounts_intelligence.gst import missing
+
+		self.two_periods()
+		self.setoff("2026-10-31")
+		result = ledger.credit_ledger(COMPANY_GSTIN)
+		self.assertEqual((result["opening"], result["opening_set"]), (None, False))
+		for row in result["rows"]:
+			self.assertEqual((row["closing"], row["difference"], row["state"]), (None, None, "unreadable"))
+			self.assertIn("opening is not entered", row["why"])
+		self.assertEqual([i for i in ledger.issues(COMPANY_GSTIN) if i["code"] == "L5"], [])
+		[d12] = [i for i in missing.items(COMPANY_GSTIN) if i["code"] == "D12"]
+		self.assertEqual((d12["gstin"], d12["area"]), (COMPANY_GSTIN, "data"))
+		ledger.set_opening(COMPANY_GSTIN, heads(0, 0, 0))
+		self.assertTrue(ledger.credit_ledger(COMPANY_GSTIN)["opening_set"])
+		self.assertEqual([i for i in missing.items(COMPANY_GSTIN) if i["code"] == "D12"], [])
+
+	def test_an_opening_that_cannot_be_read_is_not_entered(self):
+		"""Final review M8 9: a stored opening that is not a figure per head (the column only takes valid JSON) reads as
+		not entered, never an error."""
+		ledger.set_opening(COMPANY_GSTIN, heads(0, 0, 0))
+		for value in ("[1, 2]", '"5"', "null"):
+			frappe.db.set_value(ledger.STATUS, COMPANY_GSTIN, "ledger_opening", value)
+			self.assertIsNone(ledger.opening(COMPANY_GSTIN), value)
+			self.assertFalse(ledger.credit_ledger(COMPANY_GSTIN)["opening_set"], value)
+
+	def test_a_return_filed_late_is_compared_at_the_next_one_filed_on_time(self):
+		"""Final review M8 2: September filed on 25 November takes in October's set-off of 31 October: it is not
+		judged ("na", why); October, filed on time, is compared with every set-off up to its own filing."""
+		self.setoff("2026-11-25", amount=30)  # September's set-off, on its (late) filing day
+		self.setoff("2026-11-25", head="sgst", amount=30)
+		self.setoff("2026-10-31", amount=7)  # October's, booked at the month's end
+		self.file_3b("092026", filing_date="2026-11-25")
+		self.store(filed(oth=(0, 100, 100, 0), used={"c_pdc": 30, "s_pds": 30}), "092026")
+		self.file_3b("102026", filing_date="2026-11-26")
+		self.store(filed(oth=(0, 1, 1, 0), used={"c_pdc": 7}), "102026")
+		rows = {r["period"]: r for r in ledger.credit_ledger(COMPANY_GSTIN)["rows"]}
+		october = rows["102026"]
+		moved = {h: october["itc_in"][h] - october["itc_used"][h] for h in october["itc_in"]}
+		moved = {h: moved[h] + rows["092026"]["itc_in"][h] - rows["092026"]["itc_used"][h] for h in moved}
+		ledger.set_opening(COMPANY_GSTIN, {h: round(october["books_input"][h] - moved[h], 2) for h in moved})
+		rows = {r["period"]: r for r in ledger.credit_ledger(COMPANY_GSTIN)["rows"]}
+		self.assertEqual(rows["102026"]["state"], "ties")
+		self.assertEqual((rows["092026"]["state"], rows["092026"]["difference"]), ("na", None))
+		self.assertIn("filed late", rows["092026"]["why"])
+		self.assertIsNone(rows["102026"]["why"])
+		found = [(i["code"], i["period"]) for i in ledger.issues(COMPANY_GSTIN) if i["code"] in ("L5", "L6")]
+		self.assertNotIn(("L5", "092026"), found)
+		self.assertNotIn(("L6", "092026"), found)
 
 	def test_l6_output_tax_left_after_the_set_off(self):
 		self.sale(posting_date="2026-11-10")

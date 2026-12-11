@@ -6,7 +6,8 @@ return in period order (a return not filed does not move the ledger):
 	in      the return's net ITC, 4(C)
 	used    the credit 6.1 shows used, summed per credit head (IGST credit used for IGST, CGST and SGST is IGST used)
 	closing the period before's closing + in - used
-A return whose 4(C) or 6.1 cannot be read has no in / used, and no closing from it on: never zero.
+An opening not entered is not zero: no closing at all until it is (D12, missing.py). A return whose 4(C) or 6.1
+cannot be read has no in / used, and no closing from it on: never zero.
 
 Books, per head, of the GL entries of India Compliance's Input (credit) and Output (liability) accounts carrying
 the GSTIN (GL Entry company_gstin), up to the period's end; the set-off of a period is often booked after its end,
@@ -18,6 +19,9 @@ account, or pay output tax) dated after the period's end and up to its filing da
 	                   GSTIN, from the start period); else one amber per GSTIN: the ledger cannot be compared
 	L6                 Output balance (credit - debit) ≠ 0 at a filed period's end (with its set-off) when a set-off
 	                   entry is in the period: output tax left after the set-off
+A return filed after the end of the next period would take that period's set-off into its own: it is not judged
+(state "na", why); the next return filed on time is compared with every set-off up to its filing, as balances are
+cumulative.
 """
 
 import json
@@ -38,7 +42,9 @@ ACCOUNT_HEADS = {
 	"cess_account": "cess",
 	"cess_non_advol_account": "cess",
 }
-T_TIES, T_DIFFERS, T_UNREADABLE = "ties", "differs", "unreadable"
+T_TIES, T_DIFFERS, T_UNREADABLE, T_NA = "ties", "differs", "unreadable", "na"
+NO_OPENING = "the credit ledger's opening is not entered (enter it on this page)"
+FILED_LATE = "filed late; compared cumulatively at the next period that was filed on time"
 
 
 def accounts(company: str, account_type: str) -> dict:
@@ -49,9 +55,20 @@ def accounts(company: str, account_type: str) -> dict:
 	return {found[field]: head for field, head in ACCOUNT_HEADS.items() if found.get(field)}
 
 
-def opening(gstin: str) -> dict:
-	value = frappe.db.get_value(STATUS, gstin, "ledger_opening")
-	return {h: flt((json.loads(value) if value else {}).get(h), 2) for h in HEADS}
+def opening(gstin: str) -> dict | None:
+	"""The credit ledger's opening per head; None when it is not entered (or what is stored is not a figure per
+	head): never zero by default."""
+	return parse_opening(frappe.db.get_value(STATUS, gstin, "ledger_opening"))
+
+
+def parse_opening(value) -> dict | None:
+	try:
+		found = json.loads(value) if isinstance(value, str) else value
+	except ValueError:
+		return None
+	if not isinstance(found, dict):
+		return None
+	return {h: flt(found.get(h), 2) for h in HEADS}
 
 
 def set_opening(gstin: str, values: dict):
@@ -135,7 +152,8 @@ def _rows(gstin: str):
 	with_credit = {name: day for name, (day, credit) in entries.items() if credit}
 	data = gstr3b._load([gstin])
 	start = opening(gstin)
-	closing = dict(start)
+	closing = None if start is None else dict(start)
+	broken = None  # the first return whose 4(C) or 6.1 cannot be read
 	rows, facts = [], {}
 	for period in gstr3b.return_periods(gstin):
 		if not periods.is_filed(gstin, period):
@@ -143,38 +161,60 @@ def _rows(gstin: str):
 		end = getdate(get_last_day(periods.to_date(period)))
 		filed_on = periods.filing_date(gstin, period)
 		until = max(end, filed_on) if filed_on else end
+		next_end = getdate(
+			get_last_day(periods.to_date(periods.return_period(gstin, periods.shift(period, 1))))
+		)
+		late = bool(filed_on and filed_on > next_end)  # its window would take in the next period's set-off
 		later = [n for n, day in with_credit.items() if end < day <= until]
-		books_input = add(_balance(company, gstin, inputs, end, 1), _balance(company, gstin, inputs, until, 1, later, end))
+		books_input = add(
+			_balance(company, gstin, inputs, end, 1), _balance(company, gstin, inputs, until, 1, later, end)
+		)
 		record = data["records"].get((gstin, period))
-		filed = gstr3b.filed_tables(data["raws"].get((gstin, period)), gstr3b._json(record.hand_tables) if record else None)
+		filed = gstr3b.filed_tables(
+			data["raws"].get((gstin, period)), gstr3b._json(record.hand_tables) if record else None
+		)
 		itc_in = filed["4"]["4C"] if filed and filed.get("4") is not None else None
 		itc_used = None
 		if filed and filed.get("6.1") is not None:
 			itc_used = {credit: flt(sum(filed["6.1"]["itc"][credit].values()), 2) for credit in HEADS}
+		if itc_in is None or itc_used is None:
+			broken = broken or period
 		if closing is not None and itc_in is not None and itc_used is not None:
 			closing = add(add(dict(closing), itc_in), itc_used, -1)
 		else:
 			closing = None
-		difference = None if closing is None else {h: flt(closing[h] - books_input[h], 2) for h in HEADS}
-		state = T_UNREADABLE
-		if difference is not None:
+		difference, why = None, None
+		if closing is None:
+			state = T_UNREADABLE
+			why = NO_OPENING if start is None else f"4(C) or 6.1 of GSTR-3B {broken} cannot be read"
+		elif late:
+			state, why = T_NA, FILED_LATE
+		else:
+			difference = {h: flt(closing[h] - books_input[h], 2) for h in HEADS}
 			state = T_DIFFERS if any(abs(difference[h]) >= gst.tolerance() for h in HEADS) else T_TIES
 		rows.append({
 			"period": period, "itc_in": itc_in, "itc_used": itc_used, "closing": None if closing is None else dict(closing),
-			"books_input": books_input, "difference": difference, "state": state,
+			"books_input": books_input, "difference": difference, "state": state, "why": why,
 		})  # fmt: skip
 		payments = [n for n, (day, _credit) in entries.items() if end < day <= until]
 		in_period = any(periods.to_date(period) <= day <= until for day in with_credit.values())
-		facts[period] = {"until": until, "end": end, "payments": payments, "in_period": in_period}
+		facts[period] = {
+			"until": until,
+			"end": end,
+			"payments": payments,
+			"in_period": in_period,
+			"late": late,
+		}
 	return start, rows, bool(with_credit), facts, (company, outputs)
 
 
 def credit_ledger(gstin: str) -> dict:
-	"""{"opening": heads, "rows": [{period, itc_in, itc_used, closing, books_input, difference, state}],
-	"setoff_in_books": bool}; a figure that cannot be had (4C or 6.1 unreadable, or after one) is None."""
+	"""{"opening": heads | None, "opening_set": bool, "rows": [{period, itc_in, itc_used, closing, books_input,
+	difference, state, why}], "setoff_in_books": bool}; a figure that cannot be had (no opening, 4C or 6.1
+	unreadable, or after one) is None; why says why a row is not compared."""
 	with periods.cached():
 		start, rows, setoff, _facts, _books = _rows(gstin)
-	return {"opening": start, "rows": rows, "setoff_in_books": setoff}
+	return {"opening": start, "opening_set": start is not None, "rows": rows, "setoff_in_books": setoff}
 
 
 # ── issues L5, L6 ───────────────────────────────────────────────────────────
@@ -217,7 +257,7 @@ def _gstin_issues(gstin: str, names: set) -> list[dict]:
 			)
 		)  # fmt: skip
 	for period, fact in facts.items():
-		if not fact["in_period"]:
+		if not fact["in_period"] or fact["late"]:  # a late return's window holds the next period's set-off
 			continue
 		left = add(
 			_balance(company, gstin, outputs, fact["end"], -1),

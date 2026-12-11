@@ -36,6 +36,19 @@ class TestRCM(LiabilityCase):
 		self.assertEqual((item["credit"]["cgst"], item["paid"]["cgst"]), (14, 9))
 		self.assertIn("4A(3)", item["message"])
 
+	def test_import_of_services_credit_counts_against_reverse_charge_tax(self):
+		"""Final review M8 6: IGST on imported services is paid under reverse charge in 3.1(d) and its credit taken in
+		4A(2): the credit compared is 4A(2) + 4A(3)."""
+		self.file_3b("102026", filing_date="2026-11-20")
+		data = filed(rcm_tax=(18, 0, 0, 0))
+		data["itc_elg"]["itc_avl"][1].update(iamt=50)  # 4A(2) IMPS
+		self.store(data, "102026")
+		[item] = self.l2()
+		self.assertEqual(
+			(item["period"], item["amounts"]), ("102026", {"igst": 32, "cgst": 0, "sgst": 0, "cess": 0})
+		)
+		self.assertIn("4A(2)", item["message"])
+
 	def test_tax_paid_earlier_covers_credit_taken_later(self):
 		self.file_3b("102026", filing_date="2026-11-20")
 		self.store(filed(rcm_tax=(0, 9, 9, 0)), "102026")

@@ -75,6 +75,13 @@ class TestCloseSteps(LiabilityCase):
 		with patch.object(gstr3b, "prepare", side_effect=AssertionError("next actions work no figures out")):
 			close.next_actions(COMPANY_GSTIN)
 
+	def test_step_7_says_when_the_figures_cannot_be_worked_out(self):
+		"""Final review M8 10: an error working out the figures to file is said on the step, not raised."""
+		with patch.object(gstr3b, "prepare", side_effect=frappe.ValidationError("no GST accounts")):
+			step = self.step(this_period(), "filed")
+		self.assertEqual(step["state"], "todo")
+		self.assertIn("Figures to file could not be worked out: no GST accounts", step["detail"])
+
 	def test_step_7_filed_late(self):
 		self.file_3b(filing_date="2026-12-23")
 		step = self.step(PERIOD, "filed")
