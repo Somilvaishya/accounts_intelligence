@@ -704,3 +704,14 @@ def tdstcs(gstin: str | None = None) -> list:
 	from accounts_intelligence.gst.other import tdstcs as credits
 
 	return credits.rows(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
+def isd(gstin: str | None = None) -> dict:
+	"""ISD credit: as distributor (received against distributed per ISD GSTIN and month) and as recipient (ISD credit in
+	GSTR-2B against ISD Recipient Invoices booked)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.other import isd as distribution
+
+	return distribution.view(gstin or None)
