@@ -17,6 +17,7 @@ import Issues from "./pages/gst/Issues";
 import Ledger from "./pages/gst/Ledger";
 import Overview from "./pages/gst/Overview";
 import Portal from "./pages/gst/Portal";
+import Reversals from "./pages/gst/Reversals";
 import Sales from "./pages/gst/Sales";
 import InternalTransfers from "./pages/InternalTransfers";
 import OpenItems from "./pages/OpenItems";
@@ -56,6 +57,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
             {GST_ON && <Route path="red" element={<Moved to="/gst/issues" />} />}
             {GST_ON && <Route path="ims" element={<Ims />} />}
             {GST_ON && <Route path="claims" element={<Claims />} />}
+            {GST_ON && <Route path="reversals" element={<Reversals />} />}
             {GST_ON && <Route path="gstr1" element={<Gstr1 />} />}
             {GST_ON && <Route path="sales" element={<Sales />} />}
             {GST_ON && <Route path="gstr3b" element={<Gstr3b />} />}

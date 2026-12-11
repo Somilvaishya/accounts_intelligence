@@ -26,6 +26,8 @@ export default function Ledger() {
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
   const data = loaded.data;
+  // Without an opening balance (older servers say nothing: then it counts as entered when one is there).
+  const opened = !!data && (data.opening_set ?? !!data.opening);
   // A figure that cannot be read is null: shown as "—", never as zero.
   const pick = (h: Heads | null | undefined) => (!h ? null : show === "total" ? taxOf(h) : h[show] ?? 0);
 
@@ -51,18 +53,33 @@ export default function Ledger() {
             </section>
           )}
 
-          <section className="card flex flex-wrap items-center justify-between gap-3 p-4">
-            <div className="min-w-0">
-              <h2 className="font-semibold tracking-tight">Opening balance</h2>
-              <p className="text-xs text-ink-3">The credit ledger's balance before the first period under control, entered once.</p>
-              <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm">
-                {HEADS.map((h) => (
-                  <div key={h}><dt className="caps inline">{HEAD_LABEL[h]}</dt> <dd className="inline font-semibold tabular-nums">{amount(data.opening?.[h] ?? 0)}</dd></div>
-                ))}
-              </dl>
-            </div>
-            {boot.can_explain && <button className="btn" onClick={() => setEditing(true)}>Edit opening…</button>}
-          </section>
+          {opened ? (
+            <section className="card flex flex-wrap items-center justify-between gap-3 p-4">
+              <div className="min-w-0">
+                <h2 className="font-semibold tracking-tight">Opening balance</h2>
+                <p className="text-xs text-ink-3">The credit ledger's balance before the first period under control, entered once.</p>
+                <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm">
+                  {HEADS.map((h) => (
+                    <div key={h}><dt className="caps inline">{HEAD_LABEL[h]}</dt> <dd className="inline font-semibold tabular-nums">{amount(data.opening?.[h] ?? 0)}</dd></div>
+                  ))}
+                </dl>
+              </div>
+              {boot.can_explain && <button className="btn" onClick={() => setEditing(true)}>Edit opening…</button>}
+            </section>
+          ) : (
+            <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/30 bg-accent-soft/50 p-4">
+              <div className="min-w-0">
+                <h2 className="font-semibold tracking-tight">Enter the opening balance first</h2>
+                <p className="mt-0.5 text-sm text-ink-2">
+                  Enter the electronic credit ledger's balance on the portal at the start period ({periodLabel(boot.start_period)}) to judge this
+                  ledger. Until then no closing balance is worked out.
+                </p>
+              </div>
+              {boot.can_explain
+                ? <button className="btn-primary" onClick={() => setEditing(true)}>Enter the opening…</button>
+                : <span className="text-xs text-ink-3">Someone allowed to explain GST items enters it.</span>}
+            </section>
+          )}
 
           <section className="card overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
@@ -90,7 +107,7 @@ export default function Ledger() {
                 </thead>
                 <tbody className="divide-y divide-line">
                   {[...data.rows].sort((a, b) => byPeriod(b.period, a.period)).map((r) => (
-                    <Row key={r.period} row={r} pick={pick} judged={data.setoff_in_books} shell={shell} gstin={gstin} />
+                    <Row key={r.period} row={opened ? r : { ...r, closing: null, difference: null }} pick={pick} judged={data.setoff_in_books && opened} shell={shell} gstin={gstin} />
                   ))}
                   {!data.rows.length && <tr><td colSpan={7} className="px-4 py-8 text-center text-ink-3">No filed period yet.</td></tr>}
                 </tbody>
@@ -124,14 +141,16 @@ function Row({ row: r, pick, judged, shell, gstin }: { row: LedgerRow; pick: (h:
       {cell(r.difference, off ? (judged ? "font-semibold text-rose-700 dark:text-rose-400" : "text-amber-700 dark:text-amber-400") : "text-ink-3")}
       <td className="px-4 py-2.5">
         {r.state === "unreadable" ? <Badge tone="warn" title="The filed return's figures are not here, or could not be read: pull them on Portal data">filed figures missing</Badge>
+          : r.state === "na" ? <Badge tone="muted">not compared</Badge>
           : judged ? <Badge tone={TABLE_TONE[r.state] ?? "muted"}>{TABLE_STATE_LABEL[r.state] ?? humanize(r.state)}</Badge>
           : <Badge tone="muted">not judged</Badge>}
+        {r.why && <div className="mt-0.5 max-w-xs text-[11px] text-ink-3">{humanize(r.why)}</div>}
       </td>
     </tr>
   );
 }
 
-function OpeningDialog({ shell, gstin, opening, onClose }: { shell: GstShell; gstin: string; opening: Heads; onClose: () => void }) {
+function OpeningDialog({ shell, gstin, opening, onClose }: { shell: GstShell; gstin: string; opening: Heads | null; onClose: () => void }) {
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(HEADS.map((h) => [h, opening?.[h] ? String(opening[h]) : ""])));
   const valueOf = (text: string) => (text.trim() === "" ? 0 : Number(text.replace(/,/g, "")));
   const invalid = HEADS.some((h) => Number.isNaN(valueOf(values[h])));

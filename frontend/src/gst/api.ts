@@ -280,7 +280,7 @@ export interface PortalStatus extends GstinRef {
 }
 
 // Month close, next actions ---------------------------------------------------------------------------------
-export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger"] as const;
+export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger", "reversals"] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** A screen and its query string: gstin, period, tab, view, rule. */
@@ -548,11 +548,16 @@ export interface LedgerRow {
   closing: Heads | null;
   books_input: Heads | null;
   difference: Heads | null;
-  state: "ties" | "differs" | "unreadable" | string;
+  state: "ties" | "differs" | "unreadable" | "na" | string;
+  /** Why a row is not compared, such as "filed late; compared at the next period filed on time". */
+  why?: string | null;
 }
 
 export interface CreditLedger {
-  opening: Heads;
+  /** null until entered. */
+  opening: Heads | null;
+  /** The opening balance is entered: only then are closing balances worked out and judged. */
+  opening_set?: boolean;
   rows: LedgerRow[];
   /** The books record the GST set-off (output against input): only then is the ledger judged against them. */
   setoff_in_books: boolean;
@@ -566,6 +571,57 @@ export interface HandTables {
     cash: { tax: Heads; interest: Heads; late_fee: Heads };
     itc: { igst: Heads; cgst: Heads; sgst: Heads; cess: Heads };
   };
+}
+
+// Reversals: Rules 37, 37A, 42/43, Section 17(5) ---------------------------------------------------------------
+/** "Rule 37", "Rule 37A", "Rule 42", "Rule 43" or "17(5)". */
+export type ReversalRule = string;
+export type ReversalState = "due" | "booked" | "reclaim due" | "reclaimed";
+
+export interface ReversalRow extends Heads {
+  rule: ReversalRule;
+  gstin: string;
+  /** The GSTR-3B period the reversal (or reclaim) belongs in. */
+  period_due: string | null;
+  /** The bill; empty for Rules 42/43, which reverse a period's common credit. */
+  reference_doctype: string | null;
+  reference_name: string | null;
+  supplier: string | null;
+  invoice_date: string | null;
+  /** Rule 37: the 180th day after the invoice date. */
+  day_180: string | null;
+  /** Rule 37: what is still unpaid. */
+  unpaid: number | null;
+  state: ReversalState | string;
+  journal_entry: string | null;
+  reclaim_journal_entry: string | null;
+  why: string | null;
+  /** The reversal register row, when one exists: what a reclaim reverses. */
+  name?: string | null;
+}
+
+export interface Reversals {
+  rows: ReversalRow[];
+  counts: Record<string, number>;
+}
+
+export interface Rule42Month {
+  period: string;
+  common: Heads;
+  exempt_turnover: number;
+  total_turnover: number;
+  ratio: number;
+  required: Heads;
+  booked: Heads;
+  difference: Heads;
+}
+
+export interface Rule42 {
+  months: Rule42Month[];
+  /** The year's true-up: the same figures over the financial year. */
+  annual: Partial<Omit<Rule42Month, "period">> | null;
+  applicable: boolean;
+  why: string | null;
 }
 
 // Register correction of a filed period ------------------------------------------------------------------------
@@ -676,6 +732,15 @@ export const setDueDate = (gstin: string, returnType: string, period: string, du
   call<Gstr3bPeriod | null>(m("set_due_date"), { gstin, return_type: returnType, period, due_date: dueDate || undefined }, true);
 export const setFiledTables = (gstin: string, period: string, tables: HandTables) =>
   call<Gstr3bPeriod>(m("set_filed_tables"), { gstin, period, tables: JSON.stringify(tables) }, true);
+
+export const getReversals = (gstin?: string, rule?: string, state = "all") => call<Reversals>(m("reversals"), { gstin, rule, state });
+/** Creates a DRAFT "Reversal Of ITC" journal entry for the period; someone checks and submits it in Desk. */
+export const bookReversal = (rule: string, gstin: string, items: { doctype: string; name: string }[], period: string) =>
+  call<{ journal_entry: string; rows: string[] }>(m("book_reversal"), { rule, gstin, items: JSON.stringify(items), period }, true);
+/** Creates a DRAFT "Reclaim of ITC Reversal" journal entry for the register rows. */
+export const bookReclaim = (registerNames: string[]) =>
+  call<{ journal_entry: string }>(m("book_reclaim"), { register_names: JSON.stringify(registerNames) }, true);
+export const getRule42 = (gstin: string, fy: string) => call<Rule42>(m("rule42"), { gstin, fy });
 
 export const getCloseSteps = (gstin: string, period: string) => call<CloseSteps>(m("close_steps"), { gstin, period });
 export const getNextActions = (gstin?: string) => call<NextAction[]>(m("next_actions"), { gstin });

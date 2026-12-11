@@ -121,6 +121,7 @@ export const PAGE_LABEL: Record<PageName, string> = {
   sales: "Invoices & HSN",
   gstr3b: "GSTR-3B",
   ledger: "Credit ledger",
+  reversals: "Reversals",
 };
 
 export const STATE_LABEL: Record<StepState, string> = {
@@ -183,6 +184,10 @@ export const RULES: Record<string, string> = {
   L4: "Late fee due is more than late fee paid",
   L5: "Credit ledger differs from the books' input tax",
   L6: "Output tax left in the books after the set-off",
+  V1: "Rule 37: unpaid after 180 days, credit not reversed",
+  V2: "Rule 37: credit reclaimed while still unpaid",
+  V3: "Rule 37A: supplier's GSTR-3B not filed, credit not reversed",
+  V4: "Rules 42/43: common credit reversal not as required",
 };
 
 export const MISSING: Record<string, string> = {
@@ -200,7 +205,9 @@ export const MISSING: Record<string, string> = {
 };
 
 /** Issue areas: what the Issues page filters on. More come with later milestones. */
-export const AREAS: [string, string][] = [["itc", "ITC claims"], ["sales", "Sales"], ["liability", "Liability"], ["data", "Missing data"]];
+export const AREAS: [string, string][] = [
+  ["itc", "ITC claims"], ["reversal", "Reversals"], ["sales", "Sales"], ["liability", "Liability"], ["data", "Missing data"],
+];
 export const AREA_LABEL: Record<string, string> = Object.fromEntries(AREAS);
 
 export const codeOrder = (a: string, b: string) =>

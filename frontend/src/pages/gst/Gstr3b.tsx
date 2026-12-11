@@ -319,7 +319,7 @@ function TablesView({ period: p, keys, canHand, onHand }: { period: Gstr3bPeriod
                   <td rowSpan={t.state === "na" ? 1 : 4} className="w-56 px-3 py-2">
                     <div className="font-medium">{TABLE_LABEL[k] ?? k}</div>
                     <div className="mt-1"><TableChip label={TABLE_STATE_LABEL[t.state] ?? t.state} state={t.state} /></div>
-                    {t.state === "unreadable" && handable && canHand && p.status !== "Awaiting filed data" && (
+                    {t.state === "unreadable" && handable && canHand && !t.filed && p.status !== "Awaiting filed data" && (
                       <button className="btn mt-2 h-7 px-2 text-xs" onClick={() => onHand(k)}>Enter by hand</button>
                     )}
                   </td>
@@ -327,7 +327,9 @@ function TablesView({ period: p, keys, canHand, onHand }: { period: Gstr3bPeriod
                 </tr>
                 {t.state !== "na" && (
                   <>
-                    {line("Books", t.books, false, "No books figure for this table.")}
+                    {line("Books", t.books, false, k === "5.1"
+                      ? humanize(p.interest?.why) || humanize(p.late_fee?.why) || "Interest and late fee due cannot be worked out yet."
+                      : "No books figure for this table.")}
                     {line("Filed", t.filed, false, t.state !== "unreadable" ? "Not in the filed figures yet."
                       : p.status === "Awaiting filed data"
                         ? "The filed figures are not here yet: pull them on Portal data (Pull now, with a valid session)."

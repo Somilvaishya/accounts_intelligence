@@ -187,9 +187,14 @@ const BLOCK_CAPTION: Record<string, [string, string]> = {
     "Periods whose GSTR-3B is filed: fixing these needs a register correction, a late claim, a reversal, or an explanation"],
   sales: ["Open periods: fix these before filing GSTR-1, or before the portal's time limit runs out",
     "Periods whose return is filed: correct them in a later GSTR-1 (an amendment), or explain"],
+  reversal: ["Open periods: book the reversal before filing GSTR-3B",
+    "Periods whose GSTR-3B is filed: book the reversal now (with interest), or explain"],
   liability: ["Open periods: fix these before filing GSTR-3B",
     "Periods whose GSTR-3B is filed: pay what is short in the next return (DRC-03 for interest), correct the books, or explain"],
 };
+
+/** The Reversals page's rule filter for a reversal issue. */
+const REVERSAL_RULE: Record<string, string> = { V1: "37", V2: "37", V3: "37A", V4: "42" };
 
 /** Where a liability issue is worked on: the GSTR-3B page's tab, or the credit ledger. */
 const LIABILITY_TAB: Record<string, string> = { L1: "3.1", L2: "3.1", L3: "5.1", L4: "5.1", S3: "3.1" };
@@ -318,6 +323,12 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
             <Link className="text-xs font-medium text-accent hover:underline"
               to={shell.link("/gst/ims", { gstin: item.gstin, view: imsView, q: imsSearch })}>
               {imsView === "upload" ? "Upload in IMS & matching →" : imsView === "unmatched" ? "Match in IMS & matching →" : "Decide in IMS & matching →"}
+            </Link>
+          )}
+          {areaOf(item) === "reversal" && (
+            <Link className="text-xs font-medium text-accent hover:underline"
+              to={shell.link("/gst/reversals", { gstin: item.gstin, rule: REVERSAL_RULE[item.code], tab: item.code === "V2" ? "reclaimed" : "due" })}>
+              Open in Reversals →
             </Link>
           )}
           {areaOf(item) === "liability" && (/^L[56]$/.test(item.code) ? (
