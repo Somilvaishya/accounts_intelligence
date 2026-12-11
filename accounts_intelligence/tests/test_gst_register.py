@@ -138,3 +138,14 @@ class TestRegister(GSTTestCase):
 		self.assertEqual(register.mirror(gst.STATUS_UNCLAIMED, None), gst.DEFERRED)
 		self.assertIsNone(register.mirror(gst.STATUS_NOT_CLAIMABLE, None))
 		self.assertIsNone(register.mirror(None, None))
+
+	def test_bulk_claim_checks_permission_once(self):
+		"""Review #8: one permission check per call, not one document load per bill."""
+		from unittest.mock import patch
+
+		names = [self.ready_bill().name for _ in range(3)]
+		with patch("frappe.has_permission", wraps=frappe.has_permission) as has_permission:
+			result = register.claim("Purchase Invoice", names, this_period())
+		self.assertEqual(sorted(result["claimed"]), sorted(names))
+		per_bill = [c for c in has_permission.call_args_list if c.kwargs.get("doc") or len(c.args) > 2]
+		self.assertEqual(per_bill, [])

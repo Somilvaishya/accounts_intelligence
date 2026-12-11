@@ -44,26 +44,38 @@ def ic_installed() -> bool:
 
 
 def enabled() -> bool:
-	"""GST control is on: India Compliance is installed and the setting is ticked."""
-	return ic_installed() and bool(cint(frappe.db.get_single_value(SETTINGS, "gst_enabled")))
+	"""GST control is on: India Compliance and this app are installed on the site and the setting is ticked.
+
+	The app check comes first: a worker process serves many sites, and India Compliance's wrapped function
+	(coupling.py) runs on sites without this app too."""
+	apps = frappe.get_installed_apps()
+	if "india_compliance" not in apps or "accounts_intelligence" not in apps:
+		return False
+	return bool(cint(frappe.db.get_single_value(SETTINGS, "gst_enabled")))
 
 
 def site_company() -> str | None:
-	"""The company this site represents: the Default Company in Global Defaults, or the only company."""
-	company = frappe.defaults.get_global_default("company")
+	"""The company this site represents: the Default Company in Global Defaults, or the only company.
+
+	Read from the site's own settings, never through the user's defaults or permissions, so every user and
+	every job sees the same set of controlled bills."""
+	company = frappe.db.get_single_value("Global Defaults", "default_company") or frappe.db.get_default("company")
 	if company:
 		return company
 	names = frappe.get_all("Company", pluck="name", limit=2)
 	return names[0] if len(names) == 1 else None
 
 
-def start_period() -> str:
-	"""The first GSTR-3B period (MMYYYY) under control. Default: April of the current financial year."""
-	value = frappe.db.get_single_value(SETTINGS, "gst_start_period")
-	if value:
-		return value
+def default_start_period() -> str:
+	"""April of the current financial year."""
 	today = getdate()
 	return f"04{today.year if today.month >= 4 else today.year - 1}"
+
+
+def start_period() -> str:
+	"""The first GSTR-3B period (MMYYYY) under control. Stored when control is turned on (settings), so it
+	does not move each April; the default applies only before that."""
+	return frappe.db.get_single_value(SETTINGS, "gst_start_period") or default_start_period()
 
 
 def tolerance() -> float:

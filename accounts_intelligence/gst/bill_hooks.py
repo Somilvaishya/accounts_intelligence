@@ -42,16 +42,16 @@ def before_update_after_submit(doc, method=None):
 	before = doc.get_doc_before_save()
 	if not before:
 		return
-	if not frappe.flags.ai_gst_writing and any(doc.get(f) != before.get(f) for f in REGISTER_FIELDS):
+	if any(_value(doc, f) != _value(before, f) for f in REGISTER_FIELDS):
 		frappe.throw(
 			_("ITC Status, ITC Claimed In and ITC Claim Source are set by claiming or unclaiming the bill, or by "
 			"changing ITC Claim Period; they cannot be edited directly."),
 			title=_("ITC claim register"),
 		)
-	if doc.get("ai_itc_defer_reason") and doc.get("ai_itc_defer_reason") != before.get("ai_itc_defer_reason"):
+	if _value(doc, "ai_itc_defer_reason") and _value(doc, "ai_itc_defer_reason") != _value(before, "ai_itc_defer_reason"):
 		if before.get("ai_itc_status") == gst.STATUS_CLAIMED:
 			frappe.throw(_("{0} is claimed; unclaim it before giving a defer reason.").format(doc.name))
-	if doc.get("itc_claim_period") == before.get("itc_claim_period"):
+	if _value(doc, "itc_claim_period") == _value(before, "itc_claim_period"):
 		return
 
 	row = bills.load(doc.doctype, [doc.name]).get(doc.name)
@@ -89,6 +89,11 @@ def on_cancel(doc, method=None):
 	register.log("Unclaim", doc.doctype, [doc.name], period=claimed_in, message=_("Bill cancelled"))
 	_set(doc, gst.STATUS_UNCLAIMED, None, None)
 	doc.itc_claim_period = gst.DEFERRED
+
+
+def _value(doc, field):
+	"""A field's value with blank and NULL treated alike (forms send "" where the database holds NULL)."""
+	return doc.get(field) or None
 
 
 def _set(doc, status, claimed_in, source):

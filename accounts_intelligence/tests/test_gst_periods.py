@@ -61,3 +61,16 @@ class TestPeriods(FrappeTestCase):
 
 	def test_latest_open_period_is_this_month(self):
 		self.assertEqual(periods.latest_open_period("2026-12-11"), "122026")
+
+	def test_is_quarterly_cached_inside_cached_block(self):
+		"""Review #8: bulk work looks up a GSTIN's filing preference once per financial year."""
+		from unittest.mock import patch
+
+		gstin = "27ZZZZZ9999Z1Z1"  # its own GSTIN: other tests in this class read GSTIN's preference
+		with patch("frappe.db.exists", wraps=frappe.db.exists) as exists:
+			with periods.cached():
+				for _ in range(3):
+					periods.return_period(gstin, "052026")
+			self.assertEqual(exists.call_count, 1)
+		_log("GSTR1", "042026", filing_preference="Quarterly", gstin=gstin)
+		self.assertEqual(periods.return_period(gstin, "052026"), "062026")  # no stale cache outside the block

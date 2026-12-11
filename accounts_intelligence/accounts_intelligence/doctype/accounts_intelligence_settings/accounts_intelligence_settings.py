@@ -64,6 +64,9 @@ class AccountsIntelligenceSettings(Document):
 				frappe.throw(_("GST Start Period must be a month written as MMYYYY, for example 042026."))
 		if self.gst_enabled and not gst.ic_installed():
 			frappe.throw(_("GST Claim Control needs India Compliance, which is not installed on this site."))
+		if self.gst_enabled and not self.gst_start_period:
+			# Fixed now, so periods do not lock themselves each April as the default moves.
+			self.gst_start_period = gst.default_start_period()
 
 	def on_update(self):
 		if self.gst_enabled and self.has_value_changed("gst_enabled"):

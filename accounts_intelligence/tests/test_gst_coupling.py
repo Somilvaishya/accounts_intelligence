@@ -131,3 +131,33 @@ class TestCoupling(GSTTestCase):
 		self.assertIn("accounts_intelligence.gst.coupling.ensure_installed", frappe.get_hooks("before_job"))
 		cron = frappe.get_hooks("scheduler_events")["cron"]["*/10 * * * *"]
 		self.assertIn("accounts_intelligence.gst.coupling.scheduled_sweep", cron)
+
+	def test_filter_passes_through_silently_without_accounts_intelligence(self):
+		"""Review #3: a worker that served an AI site must not spam Error Logs on a site without AI."""
+		from unittest.mock import patch
+
+		updates = {"112026": {"X-1"}}
+		before = frappe.db.count("Error Log")
+		apps = [a for a in frappe.get_installed_apps() if a != "accounts_intelligence"]
+		missing = frappe.DoesNotExistError("DocType Accounts Intelligence Settings not found")
+		with (
+			patch("frappe.get_installed_apps", return_value=apps),
+			patch("frappe.db.get_single_value", side_effect=missing),
+		):
+			self.assertEqual(coupling._filter(updates, "Purchase Invoice"), updates)
+		self.assertEqual(frappe.db.count("Error Log"), before)
+
+	def test_ensure_installed_never_raises(self):
+		"""Review #11: a failure here would fail every request on the site."""
+		from unittest.mock import patch
+
+		with patch.object(coupling, "install", side_effect=RuntimeError("boom")):
+			coupling.ensure_installed()
+
+	def test_sweep_updates_modified(self):
+		"""Review #12: a form opened before the sweep must not be saved back over it."""
+		pi, _ = self.bill_and_doc()
+		frappe.db.set_value("Purchase Invoice", pi.name, "itc_claim_period", this_period(), update_modified=False)
+		before = frappe.db.get_value("Purchase Invoice", pi.name, "modified")
+		coupling.sweep()
+		self.assertGreater(frappe.db.get_value("Purchase Invoice", pi.name, "modified"), before)

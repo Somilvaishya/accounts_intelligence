@@ -106,3 +106,35 @@ class TestOpening(GSTTestCase):
 		settings.gst_start_period = "2026-04"
 		with self.assertRaisesRegex(frappe.ValidationError, "MMYYYY"):
 			settings.save()
+
+	def test_enabling_stores_the_start_period(self):
+		"""Review #1: an empty start period is fixed when control is turned on, so it does not move next April."""
+		from frappe.utils import getdate
+
+		_reset_settings()
+		frappe.db.set_single_value(gst.SETTINGS, "gst_start_period", None)
+		settings = frappe.get_single(gst.SETTINGS)
+		settings.gst_enabled = 1
+		settings.save()
+		today = getdate()
+		expected = f"04{today.year if today.month >= 4 else today.year - 1}"
+		self.assertEqual(frappe.db.get_single_value(gst.SETTINGS, "gst_start_period"), expected)
+
+	def test_ic_period_before_start_kept_as_opening_claim(self):
+		"""Review #7: India Compliance's history before the start period is not wiped to Deferred."""
+		pi = self.make_pi()
+		frappe.db.set_value("Purchase Invoice", pi.name, "itc_claim_period", "032026")  # before 042026, not filed
+		self.enable()
+		opening.run()
+		self.assertEqual(self.state(pi), (gst.STATUS_CLAIMED, "032026", gst.SOURCE_OPENING, "032026"))
+
+	def test_unclaimed_opening_records_the_old_period(self):
+		"""Review #7: the value India Compliance had is kept in the log."""
+		pi = self.make_pi()
+		frappe.db.set_value("Purchase Invoice", pi.name, "itc_claim_period", "012027")
+		self.enable()
+		opening.run()
+		logs = frappe.get_all(
+			"Accounts Intelligence GST Log", filters={"action": "Opening", "message": ["like", f"%{pi.name}%"]}, pluck="message"
+		)
+		self.assertTrue(any("012027" in m for m in logs))

@@ -204,3 +204,9 @@ class TestChain(GSTTestCase):
 			self.assertIn("quarter", _refusal(bill=bill, inward=_inward(return_period_2b="112026"), period=P))
 		finally:
 			frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN, "return_period": "042026", "return_type": "GSTR1"})
+
+	def test_16_4_counts_from_invoice_date_not_posting_date(self):
+		"""Review #6: a March 2026 invoice booked in April 2026 is time-barred after 112026."""
+		bill = _bill(posting_date="2026-04-05", bill_date="2026-03-20", cls=bills.RCM_UNREGISTERED)
+		self.assertIsNone(_refusal(bill=bill, inward=None, period=P))
+		self.assertIn("16(4)", _refusal(bill=bill, inward=None, period=LATER))

@@ -1,6 +1,8 @@
 """Tests for the GST claim register's fields and settings: the five register fields on every bill doctype
 India Compliance claims ITC on, and the GST section of Accounts Intelligence Settings."""
 
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import getdate
 
@@ -73,3 +75,23 @@ class TestGSTFields(FrappeTestCase):
 		self.assertEqual(gst.tolerance(), 1.0)
 		frappe.db.set_single_value("Accounts Intelligence Settings", "gst_tolerance", 2.5)
 		self.assertEqual(gst.tolerance(), 2.5)
+
+	def test_site_company_ignores_user_defaults(self):
+		"""Review #2: the site's company must not change with the logged-in user's own defaults."""
+		company = gst.site_company()
+		frappe.defaults.set_user_default("company", "Some Other Company")
+		try:
+			self.assertEqual(gst.site_company(), company)
+		finally:
+			frappe.defaults.clear_user_default("company")
+
+	def test_enabled_false_without_accounts_intelligence(self):
+		"""Review #3: on a site with India Compliance but not this app, enabled() is False and never raises."""
+		frappe.db.set_single_value("Accounts Intelligence Settings", "gst_enabled", 1)
+		apps = [a for a in frappe.get_installed_apps() if a != "accounts_intelligence"]
+		missing = frappe.DoesNotExistError("DocType Accounts Intelligence Settings not found")
+		with (
+			patch("frappe.get_installed_apps", return_value=apps),
+			patch("frappe.db.get_single_value", side_effect=missing),
+		):
+			self.assertFalse(gst.enabled())

@@ -24,8 +24,11 @@ override_whitelisted_methods = {
 	f"{_IC_IMS}.sync_with_gstn_and_reupload": "accounts_intelligence.gst.ims_guard.sync_with_gstn_and_reupload",
 }
 
-# GST claim register: refuse saving IMS actions that would break a claimed bill (gst/ims_guard.py).
-override_doctype_class = {"GST Invoice Management System": "accounts_intelligence.gst.ims_guard.GuardedIMS"}
+# GST claim register: refuse IMS actions and link changes that would break a claimed bill (gst/ims_guard.py).
+override_doctype_class = {
+	"GST Invoice Management System": "accounts_intelligence.gst.ims_guard.GuardedIMS",
+	"Purchase Reconciliation Tool": "accounts_intelligence.gst.ims_guard.GuardedPRT",
+}
 
 app_logo_url = "/assets/accounts_intelligence/images/accounts-intelligence-logo.svg"
 

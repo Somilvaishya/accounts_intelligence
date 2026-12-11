@@ -16,7 +16,7 @@ from frappe.model.document import bulk_insert
 from frappe.utils import now, random_string
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import bills, chain
+from accounts_intelligence.gst import bills, chain, periods
 
 LOG = "Accounts Intelligence GST Log"
 
@@ -33,16 +33,20 @@ def mirror(status: str | None, claimed_in: str | None) -> str | None:
 def claim(doctype: str, names, period: str, source: str = gst.SOURCE_CLAIM) -> dict:
 	"""Claim the bills' ITC in period. Returns {"claimed": [names], "refused": {name: reason}}."""
 	names = list(dict.fromkeys(names or []))
+	allowed = _permitted(doctype, names)
 	rows = bills.load(doctype, names)
 	inward = chain.inward_for(doctype, list(rows))
 	claimed, refused = [], {}
-	for name in names:
-		row = rows.get(name)
-		reason = _not_controlled(doctype, row, name) or chain.claim_refusal(doctype, row, inward.get(name), period)
-		if reason:
-			refused[name] = reason
-		else:
-			claimed.append(name)
+	with periods.cached():
+		for name in names:
+			row = rows.get(name)
+			reason = _not_controlled(doctype, row, name, allowed) or chain.claim_refusal(
+				doctype, row, inward.get(name), period
+			)
+			if reason:
+				refused[name] = reason
+			else:
+				claimed.append(name)
 	if claimed:
 		_write(doctype, claimed, gst.STATUS_CLAIMED, period, source)
 	log("Claim", doctype, claimed, period=period, refused=refused)
@@ -52,11 +56,12 @@ def claim(doctype: str, names, period: str, source: str = gst.SOURCE_CLAIM) -> d
 def unclaim(doctype: str, names) -> dict:
 	"""Take back the bills' claims. Returns {"unclaimed": [names], "refused": {name: reason}}."""
 	names = list(dict.fromkeys(names or []))
+	allowed = _permitted(doctype, names)
 	rows = bills.load(doctype, names)
 	done, refused = [], {}
 	for name in names:
 		row = rows.get(name)
-		reason = (_("{0} not found.").format(name) if not row else None) or chain.unclaim_refusal(row)
+		reason = _not_found_or_forbidden(row, name, allowed) or chain.unclaim_refusal(row)
 		if reason:
 			refused[name] = reason
 		else:
@@ -104,10 +109,29 @@ def log(action, doctype, names, period=None, refused=None, message=None, result=
 	).insert(ignore_permissions=True)
 
 
-def _not_controlled(doctype, row, name) -> str | None:
+def _permitted(doctype: str, names) -> set[str]:
+	"""The bills the user may claim or unclaim: submit right on the doctype, and each bill visible to them
+	(user permissions), in two queries however many bills there are."""
+	if doctype not in gst.DOCTYPES:
+		frappe.throw(_("{0} is not a document the GST claim register covers.").format(doctype))
+	frappe.has_permission(doctype, "submit", throw=True)
+	if not names:
+		return set()
+	return set(frappe.get_list(doctype, filters={"name": ["in", list(names)]}, pluck="name", limit_page_length=0))
+
+
+def _not_found_or_forbidden(row, name, allowed) -> str | None:
 	if not row:
 		return _("{0} not found.").format(name)
-	_check_permission(doctype, name)
+	if name not in allowed:
+		return _("You do not have permission to change the ITC claim of {0}.").format(name)
+	return None
+
+
+def _not_controlled(doctype, row, name, allowed) -> str | None:
+	reason = _not_found_or_forbidden(row, name, allowed)
+	if reason:
+		return reason
 	if row.cls in bills.CLAIMABLE and not bills.is_controlled(doctype, row):
 		return _("{0} is not under GST claim control (another company, an opening entry, or control is off).").format(
 			name
@@ -125,11 +149,7 @@ def _write(doctype: str, names, status: str, claimed_in: str | None, source: str
 	period = mirror(status, claimed_in)
 	if period:
 		values["itc_claim_period"] = period
-	frappe.flags.ai_gst_writing = True
-	try:
-		frappe.db.set_value(doctype, {"name": ["in", list(names)]}, values, update_modified=True)
-	finally:
-		frappe.flags.ai_gst_writing = False
+	frappe.db.set_value(doctype, {"name": ["in", list(names)]}, values, update_modified=True)
 	if not comment:
 		return
 	text = (

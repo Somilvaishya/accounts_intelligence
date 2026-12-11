@@ -136,3 +136,12 @@ class TestBillHooks(GSTTestCase):
 			self.assertEqual(period, periods.period_of(pi.posting_date))
 		finally:
 			frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 1)
+
+	def test_blank_register_value_is_not_an_edit(self):
+		"""Review #14: a form sending "" where the database has NULL must not count as editing the register."""
+		pi = self.ready_bill()
+		pi.ai_itc_claim_source = ""
+		pi.ai_itc_claimed_in = ""
+		pi.ai_itc_defer_note = "checked"
+		pi.save()
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", pi.name, "ai_itc_defer_note"), "checked")

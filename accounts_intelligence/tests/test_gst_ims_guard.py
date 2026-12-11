@@ -135,3 +135,56 @@ class TestIMSGuard(GSTTestCase):
 		overrides = frappe.get_hooks("override_whitelisted_methods")
 		for method in ("save_invoices", "reset_invoices", "sync_with_gstn_and_reupload"):
 			self.assertEqual(overrides[f"{IC_IMS}.{method}"], [f"accounts_intelligence.gst.ims_guard.{method}"])
+
+	def row(self, pi, doc):
+		return [{"inward_supply_name": doc.name, "purchase_invoice_name": pi.name, "purchase_doctype": "Purchase Invoice"}]
+
+	def test_unlink_of_claimed_bill_refused(self):
+		"""Review #4: unlinking resets the document's IMS action to No Action, which a later upload would send."""
+		pi, doc = self.claimed()
+		for tool in ("GST Invoice Management System", "Purchase Reconciliation Tool"):
+			with self.assertRaisesRegex(frappe.ValidationError, f"Unclaim {pi.name} first"):
+				frappe.get_doc(tool).unlink_documents(self.row(pi, doc))
+		self.assertEqual(frappe.db.get_value("GST Inward Supply", doc.name, ["link_name", "ims_action"]), (pi.name, "Accepted"))
+
+	def test_unlink_of_unclaimed_bill_allowed(self):
+		pi, doc = self.unclaimed()
+		frappe.get_doc("Purchase Reconciliation Tool").unlink_documents(self.row(pi, doc))
+		self.assertFalse(frappe.db.get_value("GST Inward Supply", doc.name, "link_name"))
+
+	def test_relinking_a_claimed_bills_document_refused(self):
+		"""Review #4: linking a claimed bill's document to another bill unlinks it first."""
+		pi, doc = self.claimed()
+		other = self.make_pi()
+		for tool in ("GST Invoice Management System", "Purchase Reconciliation Tool"):
+			with self.assertRaisesRegex(frappe.ValidationError, f"Unclaim {pi.name} first"):
+				frappe.get_doc(tool).link_documents(other.name, doc.name, "Purchase Invoice")
+		with self.assertRaisesRegex(frappe.ValidationError, f"Unclaim {pi.name} first"):
+			spare = self.make_inward(other, ims_action="No Action", previous_ims_action="No Action")
+			frappe.get_doc("Purchase Reconciliation Tool").link_documents(pi.name, spare.name, "Purchase Invoice")
+		self.assertEqual(frappe.db.get_value("GST Inward Supply", doc.name, "link_name"), pi.name)
+
+	def test_prt_override_registered(self):
+		self.assertIsInstance(frappe.get_doc("Purchase Reconciliation Tool"), ims_guard.GuardedPRT)
+
+	def test_blocked_log_survives_the_request_rollback(self):
+		"""Review #5: a refusal rolls the request back; its GST Log row must still be kept."""
+		_, doc = self.claimed()
+		with patch("frappe.db.commit"):  # keep the test database clean: the row is checked before class rollback
+			with self.assertRaises(frappe.ValidationError):
+				self.ims().update_action([doc.name], "Rejected")
+			frappe.db.rollback()
+			self.assertTrue(
+				frappe.db.exists("Accounts Intelligence GST Log", {"action": "Blocked", "message": ["like", "%Rejected%"]})
+			)
+
+	def test_upload_guard_checks_permission_first(self):
+		"""Review #10: a user without IMS rights learns nothing about claimed bills from the refusal."""
+		_, doc = self.claimed()
+		frappe.db.set_value("GST Inward Supply", doc.name, "ims_action", "Rejected")
+		frappe.set_user("Guest")
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				ims_guard.save_invoices(COMPANY_GSTIN)
+		finally:
+			frappe.set_user("Administrator")

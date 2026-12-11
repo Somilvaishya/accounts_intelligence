@@ -6,6 +6,7 @@ its GST Return Log rows, and the filing status of each 3B there too.
 """
 
 import re
+from contextlib import contextmanager
 
 import frappe
 from frappe.utils import add_months, getdate
@@ -41,14 +42,35 @@ def fy_periods(period: str) -> list[str]:
 	return [shift(f"04{start}", i) for i in range(12)]
 
 
+@contextmanager
+def cached():
+	"""Inside the block, each GSTIN's filing preference and filed periods are read once (bulk work)."""
+	frappe.local.ai_gst_period_cache = {}
+	try:
+		yield
+	finally:
+		frappe.local.ai_gst_period_cache = None
+
+
+def _cache():
+	return getattr(frappe.local, "ai_gst_period_cache", None)
+
+
 def is_quarterly(gstin: str, period: str) -> bool:
 	"""The GSTIN files quarterly in period's financial year, by India Compliance's GST Return Log."""
-	return bool(
+	year = fy_periods(period)
+	cache = _cache()
+	key = ("quarterly", gstin, year[0])
+	if cache is not None and key in cache:
+		return cache[key]
+	value = bool(
 		frappe.db.exists(
-			"GST Return Log",
-			{"gstin": gstin, "return_period": ["in", fy_periods(period)], "filing_preference": QUARTERLY},
+			"GST Return Log", {"gstin": gstin, "return_period": ["in", year], "filing_preference": QUARTERLY}
 		)
 	)
+	if cache is not None:
+		cache[key] = value
+	return value
 
 
 def return_period(gstin: str, period: str) -> str:
@@ -62,13 +84,20 @@ def return_period(gstin: str, period: str) -> str:
 
 def filed_periods(gstin: str) -> set[str]:
 	"""GSTR-3B periods India Compliance shows as filed for the GSTIN."""
-	return set(
+	cache = _cache()
+	key = ("filed", gstin)
+	if cache is not None and key in cache:
+		return cache[key]
+	value = set(
 		frappe.get_all(
 			"GST Return Log",
 			filters={"gstin": gstin, "return_type": "GSTR3B", "filing_status": "Filed"},
 			pluck="return_period",
 		)
 	)
+	if cache is not None:
+		cache[key] = value
+	return value
 
 
 def is_filed(gstin: str, period: str) -> bool:

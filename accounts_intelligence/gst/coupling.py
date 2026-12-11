@@ -17,7 +17,7 @@ import frappe
 from frappe import _
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import bills, chain, register
+from accounts_intelligence.gst import bills, chain, periods, register
 
 EXPECTED_PARAMETERS = ["updates", "doctype", "source"]
 _warned = False
@@ -30,9 +30,13 @@ def _module():
 
 
 def ensure_installed(*args, **kwargs):
-	"""before_request / before_job: install the wrap where India Compliance is installed."""
-	if gst.ic_installed():
-		install()
+	"""before_request / before_job: install the wrap where India Compliance is installed. Never raises: a
+	failure here would fail every request on the site; the sweep covers for a missing wrap."""
+	try:
+		if gst.ic_installed():
+			install()
+	except Exception:
+		frappe.log_error(title="Accounts Intelligence: GST coupling could not be installed", defer_insert=True)
 
 
 def install() -> bool:
@@ -50,6 +54,7 @@ def install() -> bool:
 				message="india_compliance.gst_india.utils.itc_claim._bulk_update is missing or its parameters "
 				"changed; India Compliance's automatic ITC Claim Period moves are not filtered. The ten-minute "
 				"sweep keeps the register's value meanwhile.",
+				defer_insert=True,
 			)
 		return False
 
@@ -79,7 +84,7 @@ def _filter(updates, doctype):
 		return {period: set(group) - controlled for period, group in updates.items() if set(group) - controlled}
 	except Exception:
 		# Never break India Compliance's own flow; the sweep repairs what slips through.
-		frappe.log_error(title="Accounts Intelligence: GST coupling filter failed")
+		frappe.log_error(title="Accounts Intelligence: GST coupling filter failed", defer_insert=True)
 		return updates
 
 
@@ -91,29 +96,36 @@ def sweep(gstin: str | None = None) -> dict:
 	if not gst.enabled():
 		return result
 	company = gst.site_company()
-	for doctype in gst.DOCTYPES:
-		names = _drifted(doctype, company, gstin)
-		rows = bills.load(doctype, names)
-		fixed = {}
-		for name, row in rows.items():
-			if not bills.is_controlled(doctype, row):
-				continue
-			target = register.mirror(row.ai_itc_status, row.ai_itc_claimed_in)
-			if not target or target == row.itc_claim_period:
-				continue
-			touched = [p for p in (row.ai_itc_claimed_in, row.itc_claim_period) if p and p != gst.DEFERRED]
-			if any(chain.is_locked(row.company_gstin, p) for p in touched):
-				result["locked_drift"].append(name)
-				continue
-			fixed.setdefault(target, []).append(name)
-		for target, group in fixed.items():
-			frappe.db.set_value(doctype, {"name": ["in", group]}, "itc_claim_period", target, update_modified=False)
-			register._comment(
-				doctype, group, _("ITC Claim Period set back to {0} to match the claim register (Accounts Intelligence)").format(target)
-			)
-			register.log("Sweep", doctype, group, message=_("ITC Claim Period set back to {0}").format(target))
-			result["fixed"].extend(group)
+	with periods.cached():
+		for doctype in gst.DOCTYPES:
+			_sweep(doctype, company, gstin, result)
 	return result
+
+
+def _sweep(doctype, company, gstin, result):
+	"""Repair one doctype's drifted bills; locked-period drift is only reported."""
+	names = _drifted(doctype, company, gstin)
+	rows = bills.load(doctype, names)
+	fixed = {}
+	for name, row in rows.items():
+		if not bills.is_controlled(doctype, row):
+			continue
+		target = register.mirror(row.ai_itc_status, row.ai_itc_claimed_in)
+		if not target or target == row.itc_claim_period:
+			continue
+		touched = [p for p in (row.ai_itc_claimed_in, row.itc_claim_period) if p and p != gst.DEFERRED]
+		if any(chain.is_locked(row.company_gstin, p) for p in touched):
+			result["locked_drift"].append(name)
+			continue
+		fixed.setdefault(target, []).append(name)
+	for target, group in fixed.items():
+		# update_modified: a form opened before the sweep must reload before it can be saved over it.
+		frappe.db.set_value(doctype, {"name": ["in", group]}, "itc_claim_period", target, update_modified=True)
+		register._comment(
+			doctype, group, _("ITC Claim Period set back to {0} to match the claim register (Accounts Intelligence)").format(target)
+		)
+		register.log("Sweep", doctype, group, message=_("ITC Claim Period set back to {0}").format(target))
+		result["fixed"].extend(group)
 
 
 def _drifted(doctype: str, company: str | None, gstin: str | None) -> list[str]:
