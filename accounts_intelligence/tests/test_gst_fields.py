@@ -63,6 +63,7 @@ class TestGSTFields(FrappeTestCase):
 				"Payment pending over 180 days - Rule 37",
 				"Disputed / supplier to issue CN",
 				"Supplier to amend",
+				"Missed in an earlier return",
 				"Other",
 			],
 		)

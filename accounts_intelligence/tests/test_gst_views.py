@@ -220,3 +220,106 @@ class TestPageAccess(GSTTestCase):
 		with patch("frappe.db.commit"):
 			context = intelligence.get_context(frappe._dict())
 		self.assertEqual((context.ai_mode, context.gst_enabled), ("Client", 1))
+
+
+class TestLateClaims(GSTTestCase):
+	"""Bills missed in a filed GSTR-3B: Ready (open period) vs Missed (filed period) vs Stuck, and late claims
+	into the latest open period with the defer reason "Missed in an earlier return"."""
+
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})
+		frappe.db.delete("Accounts Intelligence GST Period")
+
+	def tearDown(self):
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})  # a quarterly preference must not leak
+		super().tearDown()
+
+	def file(self, period):
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B",
+			 "return_period": period, "filing_status": "Filed", "acknowledgement_number": "AA" + period}
+		).insert(ignore_permissions=True)  # fmt: skip
+
+	def quarterly(self):
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR1",
+			 "return_period": "062026", "filing_preference": "Quarterly"}
+		).insert(ignore_permissions=True)  # fmt: skip
+
+	def bill(self, posted, period_2b):
+		bill = self.make_pi(posting_date=posted, set_posting_time=1)
+		self.make_inward(
+			bill, return_period_2b=period_2b, ims_action="Accepted", previous_ims_action="Accepted",
+			is_downloaded_from_2b=1, is_downloaded_from_ims=1,
+		)  # fmt: skip
+		return bill
+
+	def row(self, name, **kw):
+		return next(r for r in views.claims("Unclaimed", **kw)["rows"] if r["name"] == name)
+
+	def test_bill_missed_in_a_filed_return_is_claimed_late(self):
+		bill = self.bill("2026-10-15", "102026")
+		self.file("102026")
+		row = self.row(bill.name)
+		self.assertEqual((row["ready_for"], row["ready_kind"]), ("102026", "filed"))
+		self.assertEqual((row["late_period"], row["late_ok"], row["late_why"]), (this_period(), True, None))
+		result = api.claim_late("Purchase Invoice", frappe.as_json([bill.name]))
+		self.assertEqual(result, {"claimed": [bill.name], "refused": {}, "period": this_period()})
+		self.assertEqual(
+			frappe.db.get_value(
+				"Purchase Invoice", bill.name,
+				["ai_itc_status", "ai_itc_claimed_in", "ai_itc_defer_reason", "ai_itc_defer_note"],
+			),
+			(gst.STATUS_CLAIMED, this_period(), gst.MISSED_EARLIER, "Late claim: missed in the return of its period"),
+		)  # fmt: skip
+
+	def test_bill_ready_for_the_open_period(self):
+		bill = self.bill(frappe.utils.getdate(), this_period())
+		row = self.row(bill.name)
+		self.assertEqual((row["ready_for"], row["ready_kind"], row["late_ok"]), (this_period(), "open", True))
+
+	def test_stuck_bill_late_claim_refused_and_reason_kept(self):
+		bill = self.make_pi()
+		register.set_defer("Purchase Invoice", bill.name, gst.AWAITING_PORTAL)
+		row = self.row(bill.name)
+		self.assertIsNone(row["ready_kind"])
+		self.assertFalse(row["late_ok"])
+		self.assertIn("not matched", row["late_why"])
+		result = api.claim_late("Purchase Invoice", [bill.name])
+		self.assertEqual(result["claimed"], [])
+		self.assertIn(bill.name, result["refused"])
+		self.assertEqual(
+			frappe.db.get_value("Purchase Invoice", bill.name, "ai_itc_defer_reason"), gst.AWAITING_PORTAL
+		)
+
+	def test_overview_ready_missed_and_unclaimed_add_up(self):
+		self.bill("2026-10-15", "102026")
+		self.file("102026")
+		self.bill(frappe.utils.getdate(), this_period())
+		self.make_pi()
+		tiles = next(g for g in views.overview()["gstins"] if g["gstin"] == COMPANY_GSTIN)["tiles"]
+		rows = [r for r in views.claims("Unclaimed")["rows"] if r["gstin"] == COMPANY_GSTIN]
+		self.assertGreaterEqual(tiles["missed"]["count"], 1)
+		self.assertGreaterEqual(tiles["ready"]["count"], 1)
+		self.assertGreaterEqual(tiles["unclaimed"]["count"], 1)
+		self.assertEqual(
+			tiles["ready"]["count"] + tiles["missed"]["count"] + tiles["unclaimed"]["count"], len(rows)
+		)
+		self.assertEqual(tiles["missed"]["count"], sum(1 for r in rows if r["ready_kind"] == "filed"))
+
+	def test_quarterly_filer_claims_late_in_the_quarter_end_period(self):
+		"""Review focus 1: mid-quarter (November) the late claim goes into the quarter's period 122026."""
+		from unittest.mock import patch
+
+		from accounts_intelligence.gst import periods
+
+		self.quarterly()
+		bill = self.bill("2026-08-10", "082026")
+		self.file("092026")
+		with patch.object(periods, "latest_open_period", return_value="112026"):
+			row = self.row(bill.name)
+			self.assertEqual((row["ready_for"], row["ready_kind"]), ("092026", "filed"))
+			self.assertEqual((row["late_period"], row["late_ok"]), ("122026", True), row["late_why"])
+			result = api.claim_late("Purchase Invoice", [bill.name])
+		self.assertEqual((result["claimed"], result["period"]), ([bill.name], "122026"))

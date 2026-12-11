@@ -91,6 +91,10 @@ def _bill_row(doctype, row, doc) -> dict:
 		"step": None,
 		"why": None,
 		"ready_for": None,
+		"ready_kind": None,
+		"late_period": None,
+		"late_ok": False,
+		"late_why": None,
 	}
 	result.update({h: flt(row.itc.get(h), 2) for h in HEADS})
 	return result
@@ -114,12 +118,22 @@ def _readiness(doctype, row, doc, result):
 		reason = chain.claim_refusal(doctype, row, doc, period)
 		if reason is None:
 			result["ready_for"] = period
+			# ready only for a filed return: missed there, to be claimed late in the open one
+			result["ready_kind"] = "filed" if periods.is_filed(row.company_gstin, period) else "open"
 			return
 		first_reason = first_reason or reason
 	if first_reason:
 		match = STEP.match(first_reason)
 		result["step"] = int(match.group(1)) if match else None
 		result["why"] = first_reason
+
+
+def _late(doctype, row, doc, result):
+	"""Whether the bill can be claimed late in the latest open period (the quarter's period for a quarterly
+	filer), as a bill missed in an earlier return, and why not."""
+	period = periods.return_period(row.company_gstin, periods.latest_open_period())
+	reason = chain.claim_refusal(doctype, chain.late_row(row), doc, period)
+	result.update({"late_period": period, "late_ok": reason is None, "late_why": reason})
 
 
 def _rows_for(doctype, status, gstins, start, end, docstatus=(1,)):
@@ -164,6 +178,7 @@ def claims(tab: str, gstin=None, from_period=None, to_period=None) -> dict:
 					result = _bill_row(doctype, row, inward.get(name))
 					if tab == "Unclaimed":
 						_readiness(doctype, row, inward.get(name), result)
+						_late(doctype, row, inward.get(name), result)
 					rows.append(result)
 	rows.sort(
 		key=lambda r: (
@@ -201,6 +216,7 @@ def _portal_only(gstins, inside) -> list[dict]:
 				"portal_action": doc.previous_ims_action,
 				"period_2b": doc.return_period_2b if doc.is_downloaded_from_2b else None,
 				"itc_availability": doc.itc_availability, "step": None, "why": None, "ready_for": None,
+				"ready_kind": None, "late_period": None, "late_ok": False, "late_why": None,
 				**red.signed(doc),
 			}
 		)  # fmt: skip
@@ -212,7 +228,8 @@ def _tile(rows) -> dict:
 
 
 def overview(gstin=None, from_period=None, to_period=None) -> dict:
-	"""Tiles per GSTIN and overall: Claimed, Ready, Unclaimed, Not claimable, Portal only; red and missing counts."""
+	"""Tiles per GSTIN and overall: Claimed, Ready (for an open period), Missed (ready only for a filed period),
+	Unclaimed (stuck), Not claimable, Portal only; red and missing counts; GSTINs of another PAN (setup)."""
 	from accounts_intelligence.gst import pull
 
 	gstins = _gstins(gstin)
@@ -225,7 +242,9 @@ def overview(gstin=None, from_period=None, to_period=None) -> dict:
 		unclaimed = [r for r in tabs["Unclaimed"] if select(r)]
 		return {
 			"claimed": _tile([r for r in tabs["Claimed"] if select(r)]),
-			"ready": _tile([r for r in unclaimed if r["ready_for"]]),
+			# ready + missed + unclaimed = the Unclaimed tab
+			"ready": _tile([r for r in unclaimed if r["ready_kind"] == "open"]),
+			"missed": _tile([r for r in unclaimed if r["ready_kind"] == "filed"]),
 			"unclaimed": _tile([r for r in unclaimed if not r["ready_for"]]),
 			"not_claimable": _tile([r for r in tabs["Not claimable"] if select(r)]),
 			"portal_only": _tile([r for r in tabs["Portal only"] if select(r)]),

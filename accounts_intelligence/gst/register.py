@@ -54,6 +54,57 @@ def claim(doctype: str, names, period: str, source: str = gst.SOURCE_CLAIM) -> d
 	return {"claimed": claimed, "refused": refused}
 
 
+LATE_NOTE = "Late claim: missed in the return of its period"
+
+
+def claim_late(doctype: str, names) -> dict:
+	"""Claim bills missed in a filed GSTR-3B in the latest open period (the quarter's period for a quarterly
+	filer). A bill that needs a reason to be claimed that late, and has none or only "Awaiting portal", gets
+	"Missed in an earlier return"; a bill still refused gets its old reason back.
+	Returns {"claimed": [names], "refused": {name: reason}, "period": str}."""
+	names = list(dict.fromkeys(names or []))
+	allowed = _permitted(doctype, names)
+	rows = bills.load(doctype, names)
+	inward = chain.inward_for(doctype, list(rows))
+	result, groups = {"claimed": [], "refused": {}}, {}
+	for name in names:
+		row = rows.get(name)
+		reason = _not_found_or_forbidden(row, name, allowed)
+		if reason:
+			result["refused"][name] = reason
+		else:
+			groups.setdefault(
+				periods.return_period(row.company_gstin, periods.latest_open_period()), []
+			).append(name)
+	for period, group in groups.items():
+		with periods.cached():
+			needs = [
+				name
+				for name in group
+				if rows[name].ai_itc_status == gst.STATUS_UNCLAIMED
+				and (rows[name].ai_itc_defer_reason or gst.AWAITING_PORTAL) == gst.AWAITING_PORTAL
+				and chain.claim_refusal(doctype, rows[name], inward.get(name), period)
+				and not chain.claim_refusal(doctype, chain.late_row(rows[name]), inward.get(name), period)
+			]
+		if needs:
+			frappe.db.set_value(
+				doctype, {"name": ["in", needs]},
+				{"ai_itc_defer_reason": gst.MISSED_EARLIER, "ai_itc_defer_note": LATE_NOTE},
+			)  # fmt: skip
+			log("Defer", doctype, needs, message=f"{gst.MISSED_EARLIER}: {LATE_NOTE}")
+		done = claim(doctype, group, period)
+		result["claimed"] += done["claimed"]
+		result["refused"].update(done["refused"])
+		for name in needs:
+			if name in done["refused"]:
+				frappe.db.set_value(
+					doctype, name,
+					{"ai_itc_defer_reason": rows[name].ai_itc_defer_reason, "ai_itc_defer_note": rows[name].ai_itc_defer_note},
+				)  # fmt: skip
+	result["period"] = ", ".join(groups) or periods.latest_open_period()
+	return result
+
+
 def unclaim(doctype: str, names) -> dict:
 	"""Take back the bills' claims. Returns {"unclaimed": [names], "refused": {name: reason}}."""
 	names = list(dict.fromkeys(names or []))

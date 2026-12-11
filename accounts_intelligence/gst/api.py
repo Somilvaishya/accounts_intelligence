@@ -308,6 +308,13 @@ def claim(doctype: str, names: str | list, period: str) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
+def claim_late(doctype: str, names: str | list) -> dict:
+	"""Claim bills missed in a filed GSTR-3B in the latest open period, as "Missed in an earlier return"."""
+	require(ACT_ROLES)
+	return register.claim_late(doctype, frappe.parse_json(names) if isinstance(names, str) else names)
+
+
+@frappe.whitelist(methods=["POST"])
 def unclaim(doctype: str, names: str | list) -> dict:
 	require(ACT_ROLES)
 	return register.unclaim(doctype, frappe.parse_json(names) if isinstance(names, str) else names)

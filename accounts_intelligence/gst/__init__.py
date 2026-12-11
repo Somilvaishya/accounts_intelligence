@@ -29,12 +29,16 @@ SOURCE_OPENING = "Opening (IC)"
 SOURCES = [SOURCE_CLAIM, SOURCE_OPENING]
 
 AWAITING_PORTAL = "Awaiting portal"
+# A bill that was ready for a GSTR-3B already filed without it, claimed late in an open period (a conscious
+# late claim; the chain allows a claim later than the earliest period only with a reason).
+MISSED_EARLIER = "Missed in an earlier return"
 DEFER_REASONS = [
 	AWAITING_PORTAL,
 	"Goods/services not received - Sec 16(2)(b)",
 	"Payment pending over 180 days - Rule 37",
 	"Disputed / supplier to issue CN",
 	"Supplier to amend",
+	MISSED_EARLIER,
 	"Other",
 ]
 

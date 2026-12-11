@@ -168,8 +168,10 @@ def claim_refusal(doctype: str, bill, inward, period: str) -> str | None:
 	gstin = bill.get("company_gstin")
 	if is_locked(gstin, period):
 		return f"GSTR-3B {period} is locked (before the GST start period {gst.start_period()}). Claim {name} in an open period."
-	if periods.key(period) > periods.key(periods.latest_open_period()):
-		return f"{period} is in the future. Claim {name} in {periods.latest_open_period()} or earlier."
+	# A quarterly filer's open return is the current quarter's period (its last month), even mid-quarter.
+	latest = periods.return_period(gstin, periods.latest_open_period())
+	if periods.key(period) > periods.key(latest):
+		return f"{period} is in the future. Claim {name} in {latest} or earlier."
 	quarter = periods.return_period(gstin, period)
 	if quarter != period:
 		return f"{gstin} files GSTR-3B quarterly: claim {name} in the quarter's period {quarter}."
@@ -222,6 +224,15 @@ def claim_refusal(doctype: str, bill, inward, period: str) -> str | None:
 				f"{deadline.strftime('%d %b %Y')} (period {last} at the latest)."
 			)
 	return None
+
+
+def late_row(bill):
+	"""The bill as a late claim sees it: with the defer reason "Missed in an earlier return" when it has none
+	(or only "Awaiting portal"), the reason that allows a claim later than its earliest period."""
+	late = frappe._dict(bill)
+	if (bill.get("ai_itc_defer_reason") or gst.AWAITING_PORTAL) == gst.AWAITING_PORTAL:
+		late.ai_itc_defer_reason = gst.MISSED_EARLIER
+	return late
 
 
 def unclaim_refusal(bill) -> str | None:
