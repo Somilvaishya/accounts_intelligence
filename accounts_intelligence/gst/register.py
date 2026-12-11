@@ -119,7 +119,7 @@ def _check_permission(doctype, name):
 	frappe.has_permission(doctype, "submit", doc=name, throw=True)
 
 
-def _write(doctype: str, names, status: str, claimed_in: str | None, source: str | None):
+def _write(doctype: str, names, status: str, claimed_in: str | None, source: str | None, comment: bool = True):
 	"""Set the register and India Compliance's ITC Claim Period on the bills, with a comment on each."""
 	values = {"ai_itc_status": status, "ai_itc_claimed_in": claimed_in, "ai_itc_claim_source": source}
 	period = mirror(status, claimed_in)
@@ -130,6 +130,8 @@ def _write(doctype: str, names, status: str, claimed_in: str | None, source: str
 		frappe.db.set_value(doctype, {"name": ["in", list(names)]}, values, update_modified=True)
 	finally:
 		frappe.flags.ai_gst_writing = False
+	if not comment:
+		return
 	text = (
 		_("ITC claimed in {0} (Accounts Intelligence)").format(claimed_in)
 		if status == gst.STATUS_CLAIMED
