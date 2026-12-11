@@ -191,6 +191,7 @@ const BLOCK_CAPTION: Record<string, [string, string]> = {
   jobwork: ["Goods still at a job worker: bring them back before the limit", "Past the limit: a deemed supply on the day sent; or mark ITC-04 filed"],
   isd: ["Open periods: distribute or book the ISD credit", "Filed periods: correct in the next return, or explain"],
   tdstcs: ["Open periods: book the TDS / TCS credit", "Filed periods: correct the books, or explain"],
+  annual: ["The year's annual return: settle these before filing GSTR-9 / 9C", "Filed years: explain, or report the difference"],
   reversal: ["Open periods: book the reversal before filing GSTR-3B",
     "Periods whose GSTR-3B is filed: book the reversal now (with interest), or explain"],
   liability: ["Open periods: fix these before filing GSTR-3B",
@@ -200,6 +201,7 @@ const BLOCK_CAPTION: Record<string, [string, string]> = {
 /** The page an issue of the other areas is worked on. */
 const OTHER_PAGE: Record<string, [string, string]> = {
   suppliers: ["/gst/suppliers", "Suppliers"], jobwork: ["/gst/jobwork", "Job work"], isd: ["/gst/isd", "ISD"], tdstcs: ["/gst/tdstcs", "TDS / TCS credits"],
+  annual: ["/gst/annual", "Annual"],
 };
 
 /** The Reversals page's rule filter for a reversal issue. */

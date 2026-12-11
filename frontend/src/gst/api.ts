@@ -282,7 +282,7 @@ export interface PortalStatus extends GstinRef {
 
 // Month close, next actions ---------------------------------------------------------------------------------
 export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger", "reversals",
-  "jobwork", "isd", "tdstcs", "suppliers"] as const;
+  "jobwork", "isd", "tdstcs", "suppliers", "annual"] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** A screen and its query string: gstin, period, tab, view, rule. */
@@ -734,6 +734,34 @@ export interface SupplierRow {
   state: string;
 }
 
+// Annual: GSTR-9 and GSTR-9C ------------------------------------------------------------------------------------
+/** A line of GSTR-9 or 9C: a figure that cannot be built from what is here is null, never zero. */
+export interface AnnualLine {
+  key: string;
+  label: string;
+  taxable: number | null;
+  igst: number | null;
+  cgst: number | null;
+  sgst: number | null;
+  cess: number | null;
+  /** "GSTR-1 filed", "GSTR-3B filed", "Register", "GSTR-2B", "Books" or "Manual". */
+  source: string | null;
+  /** Typed by hand (a line the returns cannot give). */
+  manual: boolean;
+}
+
+export interface Annual {
+  gstin: string;
+  fy: string;
+  computed_on: string | null;
+  tables: Record<string, AnnualLine[]>;
+  gstr9c: Record<string, AnnualLine[]>;
+  checks: RedItem[];
+  complete: boolean;
+  /** What the year is missing, in words: months or returns not filed or not downloaded. */
+  missing: string[];
+}
+
 // Register correction of a filed period ------------------------------------------------------------------------
 export interface FixRow extends Heads {
   doctype: string;
@@ -858,6 +886,14 @@ export const markItc04Filed = (gstin: string, period: string, filed: boolean) =>
 export const getIsd = (gstin?: string) => call<Isd>(m("isd"), { gstin });
 export const getTdsTcs = (gstin?: string) => call<TdsTcsRow[]>(m("tdstcs"), { gstin });
 export const getSuppliers = (gstin?: string) => call<SupplierRow[]>(m("suppliers"), { gstin });
+
+export const getAnnual = (gstin: string, fy: string) => call<Annual>(m("annual"), { gstin, fy });
+export const recomputeAnnual = (gstin: string, fy: string) => call<Annual>(m("annual_recompute"), { gstin, fy }, true);
+export const setAnnualManual = (gstin: string, fy: string, key: string, values: Partial<Record<"taxable" | Head, number>>) =>
+  call<Annual>(m("annual_manual"), { gstin, fy, key, values: JSON.stringify(values) }, true);
+/** The year as CSV: a file download, not JSON. */
+export const annualCsvUrl = (gstin: string, fy: string) =>
+  `/api/method/accounts_intelligence.gst.api.annual_csv?${new URLSearchParams({ gstin, fy })}`;
 
 export const getCloseSteps = (gstin: string, period: string) => call<CloseSteps>(m("close_steps"), { gstin, period });
 export const getNextActions = (gstin?: string) => call<NextAction[]>(m("next_actions"), { gstin });

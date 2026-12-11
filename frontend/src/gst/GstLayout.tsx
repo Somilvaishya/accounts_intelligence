@@ -277,6 +277,7 @@ function Sidebar({ boot, query, home, open, onClose }: { boot?: Boot; query: str
               {group("Returns")}
               {nav("/gst/gstr3b", "calendar", "GSTR-3B")}
               {nav("/gst/ledger", "wallet", "Credit ledger")}
+              {nav("/gst/annual", "book", "Annual (GSTR-9 / 9C)")}
               {group("More")}
               {nav("/gst/jobwork", "wrench", "Job work (ITC-04)")}
               {nav("/gst/isd", "share", "ISD")}

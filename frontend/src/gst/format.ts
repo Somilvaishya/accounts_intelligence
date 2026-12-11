@@ -126,6 +126,7 @@ export const PAGE_LABEL: Record<PageName, string> = {
   isd: "ISD",
   tdstcs: "TDS / TCS credits",
   suppliers: "Suppliers",
+  annual: "Annual (GSTR-9 / 9C)",
 };
 
 export const STATE_LABEL: Record<StepState, string> = {
@@ -202,6 +203,8 @@ export const RULES: Record<string, string> = {
   A1: "Bill from a supplier whose GSTIN was cancelled",
   A2: "Bill not in the supplier's GSTR-1",
   A3: "Supplier's GSTR-3B not filed",
+  Y1: "GSTR-9 table differs from the year's returns",
+  Y2: "GSTR-9C: books and GSTR-9 not reconciled",
 };
 
 export const MISSING: Record<string, string> = {
@@ -221,7 +224,7 @@ export const MISSING: Record<string, string> = {
 /** Issue areas: what the Issues page filters on. More come with later milestones. */
 export const AREAS: [string, string][] = [
   ["itc", "ITC claims"], ["reversal", "Reversals"], ["suppliers", "Suppliers"], ["sales", "Sales"], ["liability", "Liability"],
-  ["jobwork", "Job work"], ["isd", "ISD"], ["tdstcs", "TDS / TCS"], ["data", "Missing data"],
+  ["jobwork", "Job work"], ["isd", "ISD"], ["tdstcs", "TDS / TCS"], ["annual", "Annual"], ["data", "Missing data"],
 ];
 export const AREA_LABEL: Record<string, string> = Object.fromEntries(AREAS);
 

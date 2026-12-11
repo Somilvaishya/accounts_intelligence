@@ -1,0 +1,287 @@
+// Annual: GSTR-9 and GSTR-9C for one GSTIN and financial year. Every line says what it was built from (the filed
+// returns, the claim register, GSTR-2B, the books, or typed by hand); a line that cannot be built shows "—", never
+// zero. Above, whether the year is complete and the checks that compare its returns with each other and the books.
+import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { useLoad } from "../../api";
+import Icon from "../../components/Icon";
+import { ago } from "../../format";
+import { Message } from "../../Layout";
+import {
+  HEADS, annualCsvUrl, getAnnual, recomputeAnnual, reopenReview, setAnnualManual, type Annual as AnnualData, type AnnualLine,
+  type ReadyBoot, type RedItem,
+} from "../../gst/api";
+import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
+import {
+  HEAD_LABEL, RULES, amount, financialYear, humanize, periodsBetween, rupees, taxOf, type Tone,
+} from "../../gst/format";
+import { useGst, type GstShell } from "../../gst/GstLayout";
+import { Badge, ErrorText, GstinChooser, OneGstinPicker, PageHead, oneGstin } from "../../gst/ui";
+
+const GSTR9: [string, string][] = [
+  ["4", "4 Outward supplies on which tax is payable"],
+  ["5", "5 Outward supplies on which tax is not payable"],
+  ["6", "6 ITC availed during the year"],
+  ["7", "7 ITC reversed and ineligible"],
+  ["8", "8 Other ITC information"],
+  ["9", "9 Tax paid as declared in returns"],
+  ["10", "10 Supplies and tax added through amendments in the next year"],
+  ["11", "11 Supplies and tax reduced through amendments in the next year"],
+  ["12", "12 Reversal of ITC of this year in the next year"],
+  ["13", "13 ITC of this year availed in the next year"],
+  ["14", "14 Differential tax paid on 10 and 11"],
+  ["17", "17 HSN summary of outward supplies"],
+  ["18", "18 HSN summary of inward supplies"],
+];
+const GSTR9C: [string, string][] = [
+  ["5", "5 Turnover: books against GSTR-9"],
+  ["7", "7 Taxable turnover"],
+  ["9", "9 Tax paid against payable"],
+  ["12", "12 ITC: books against GSTR-9"],
+];
+/** GSTR-9C lines that hold what is left unreconciled. */
+const UNRECONCILED = new Set(["5Q", "12F"]);
+
+const SOURCE_TONE: Record<string, Tone> = { Manual: "explained", Books: "muted", Register: "muted", "GSTR-2B": "muted", "GSTR-1 filed": "muted", "GSTR-3B filed": "muted" };
+const COLS = ["taxable", ...HEADS] as const;
+type Col = (typeof COLS)[number];
+const COL_LABEL: Record<Col, string> = { taxable: "Taxable", ...HEAD_LABEL };
+
+/** "2026-2027" for the financial year a period falls in. */
+const fyOf = (period: string) => {
+  const y = financialYear(period);
+  return { key: `${y.from.slice(2)}-${y.to.slice(2)}`, label: y.label };
+};
+
+type Dialog = { kind: "edit"; line: AnnualLine } | { kind: "explain"; item: RedItem } | { kind: "reopen"; item: RedItem };
+
+export default function Annual() {
+  const shell = useGst();
+  const boot = readyBoot(shell);
+  const [params, setParams] = useSearchParams();
+  const gstin = boot ? oneGstin(boot, shell.gstin) : "";
+  const years = boot ? [...new Map(periodsBetween(boot.start_period, boot.latest_period).map((p) => [fyOf(p).key, fyOf(p)])).values()].reverse() : [];
+  const asked = params.get("fy") ?? "";
+  const fy = years.some((y) => y.key === asked) ? asked : years[0]?.key ?? "";
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [recomputeError, setRecomputeError] = useState("");
+  const loaded = useLoad(
+    () => (gstin && fy ? whenBoot(shell, () => getAnnual(gstin, fy)) : new Promise<AnnualData>(() => {})),
+    `${gstin}|${fy}|${shell.version}|${!!boot}`,
+  );
+  const gate = bootGate(shell);
+  if (gate || !boot) return <>{gate}</>;
+  const d = loaded.data?.gstin === gstin && loaded.data?.fy === fy ? loaded.data : undefined;
+  const recompute = async () => {
+    setBusy(true);
+    setRecomputeError("");
+    try {
+      await recomputeAnnual(gstin, fy);
+      shell.notify({ tone: "good", text: `GSTR-9 and 9C of ${gstin} for FY ${fy} are worked out again.` });
+      shell.refresh();
+    } catch (e) {
+      setRecomputeError((e as Error).message || "The server refused it.");
+    }
+    setBusy(false);
+  };
+
+  return (
+    <div className="space-y-5">
+      <PageHead title="Annual (GSTR-9 / 9C)" caption="The year's annual return built from what was filed and claimed, and the books reconciled with it. Each line says where it comes from.">
+        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <select className="field" value={fy} aria-label="Financial year"
+          onChange={(e) => setParams((p) => { const n = new URLSearchParams(p); n.set("fy", e.target.value); return n; }, { replace: true })}>
+          {years.map((y) => <option key={y.key} value={y.key}>{y.label}</option>)}
+        </select>
+      </PageHead>
+
+      {!gstin && <GstinChooser boot={boot} title="Pick a GSTIN: the annual return is filed per GSTIN" onPick={shell.setGstin} />}
+      {gstin && (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-ink-3">{d?.computed_on ? `Worked out ${ago(d.computed_on)}` : d ? "Not worked out yet" : ""}</span>
+            <div className="ml-auto flex flex-wrap gap-2">
+              {boot.can_act && (
+                <button className="btn" disabled={busy || !!recomputeError} onClick={recompute} title={recomputeError ? humanize(recomputeError) : "Build the year again from the returns and the books"}>
+                  <Icon name="refresh" /> {busy ? "Working…" : "Recompute"}
+                </button>
+              )}
+              <a className="btn" href={annualCsvUrl(gstin, fy)} target="_blank" rel="noreferrer" download>
+                <Icon name="download" /> CSV
+              </a>
+            </div>
+          </div>
+          {recomputeError && <p className="-mt-3 text-right text-xs text-rose-700 dark:text-rose-400" role="alert">{humanize(recomputeError)}</p>}
+
+          {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
+          {!loaded.error && !d && <Message>Loading…</Message>}
+          {d && (
+            <div className={`space-y-4 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
+              {!d.complete && (
+                <section className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+                  <p className="font-semibold">The year is not complete: the figures below are not final</p>
+                  {d.missing.length > 0 && (
+                    <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                      {d.missing.map((m, i) => <li key={i}>{humanize(m)}</li>)}
+                    </ul>
+                  )}
+                </section>
+              )}
+              <Checks items={d.checks} boot={boot} onDialog={setDialog} />
+              <h2 className="pt-1 text-lg font-semibold tracking-tight">GSTR-9</h2>
+              {GSTR9.map(([key, title], i) => (
+                <Table key={`9-${key}`} title={title} lines={d.tables[key]} openFirst={i === 0} canEdit={!!boot.can_explain} onEdit={(line) => setDialog({ kind: "edit", line })} />
+              ))}
+              <h2 className="pt-2 text-lg font-semibold tracking-tight">GSTR-9C</h2>
+              {GSTR9C.map(([key, title]) => (
+                <Table key={`9c-${key}`} title={title} lines={d.gstr9c[key]} openFirst canEdit={!!boot.can_explain} onEdit={(line) => setDialog({ kind: "edit", line })} />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {dialog?.kind === "edit" && <EditDialog shell={shell} gstin={gstin} fy={fy} line={dialog.line} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "explain" && <ExplainDialog shell={shell} item={dialog.item} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "reopen" && (
+        <ConfirmDialog title={`Reopen ${dialog.item.code}`} confirm="Reopen" danger onClose={() => setDialog(null)}
+          run={async () => {
+            await reopenReview(dialog.item.review!);
+            shell.notify({ tone: "good", text: `${dialog.item.code} is reopened: it counts again.` });
+            shell.refresh();
+          }}>
+          <p>Take the explanation back? The check counts again.</p>
+        </ConfirmDialog>
+      )}
+    </div>
+  );
+}
+
+/** Y1 / Y2: where the year's returns disagree with each other, or the books with GSTR-9. */
+function Checks({ items, boot, onDialog }: { items: RedItem[]; boot: ReadyBoot; onDialog: (d: Dialog) => void }) {
+  if (!items.length) {
+    return (
+      <p className="flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-400">
+        <Icon name="check" /> The year's returns agree with each other and with the books, as far as the figures here go.
+      </p>
+    );
+  }
+  return (
+    <section className="card overflow-hidden">
+      <h2 className="border-b border-line px-4 py-3 font-semibold tracking-tight">Checks <span className="font-normal tabular-nums text-ink-3">{items.length}</span></h2>
+      <ul className="divide-y divide-line">
+        {items.map((item, i) => (
+          <li key={`${item.code}|${i}`} className={`flex flex-wrap items-start gap-3 px-4 py-3 text-sm ${item.explained ? "border-l-4 border-accent/60 bg-accent-soft/30" : ""}`}>
+            <div className="min-w-0 flex-1 basis-72">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded bg-rose-600 px-1.5 py-0.5 text-xs font-bold text-white">{item.code}</span>
+                {item.explained ? <Badge tone="explained">Explained</Badge> : <Badge tone={item.severity === "red" ? "bad" : "warn"}>{item.severity === "red" ? "Red" : "Amber"}</Badge>}
+                <span className="text-xs text-ink-3">{RULES[item.code] ?? ""}</span>
+              </div>
+              <p className="mt-1 break-words">{humanize(item.message)}</p>
+              <p className="mt-0.5 text-xs text-ink-2"><span className="font-medium">Do:</span> {humanize(item.action)}</p>
+            </div>
+            <div className="flex shrink-0 flex-col items-end gap-1.5">
+              <span className="font-semibold tabular-nums">{rupees(taxOf(item.amounts))}</span>
+              {boot.can_explain && (item.explained && item.review
+                ? <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "reopen", item })}>Reopen</button>
+                : !item.explained && <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "explain", item })}>Explain</button>)}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Table({ title, lines, openFirst, canEdit, onEdit }: {
+  title: string; lines: AnnualLine[] | undefined; openFirst?: boolean; canEdit: boolean; onEdit: (line: AnnualLine) => void;
+}) {
+  const list = lines ?? [];
+  const flagged = list.some((l) => UNRECONCILED.has(l.key) && COLS.some((c) => Math.abs(l[c] ?? 0) >= 1));
+  const [open, setOpen] = useState((!!openFirst && list.length > 0) || flagged);
+  const tax = list.reduce((t, l) => t + taxOf({ igst: l.igst ?? 0, cgst: l.cgst ?? 0, sgst: l.sgst ?? 0, cess: l.cess ?? 0 }), 0);
+  const manual = list.filter((l) => l.manual || l.source === "Manual").length;
+  return (
+    <section className="card overflow-hidden">
+      <button type="button" className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-3 text-left hover:bg-sunken/40" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="min-w-0">
+          <span className="font-semibold tracking-tight">{title}</span>
+          <span className="ml-2 text-xs text-ink-3">{list.length} {list.length === 1 ? "line" : "lines"}{manual ? ` · ${manual} by hand` : ""}</span>
+          {flagged && <span className="ml-2"><Badge tone="bad">unreconciled</Badge></span>}
+        </span>
+        <span className="flex items-center gap-2 text-xs tabular-nums text-ink-3">
+          {list.length > 0 && `tax ${rupees(tax)}`}
+          <Icon name="chevronDown" className={`h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`} />
+        </span>
+      </button>
+      {open && (
+        <div className="overflow-x-auto border-t border-line">
+          <table className="w-full min-w-[860px] text-sm">
+            <thead className="bg-sunken/60">
+              <tr className="caps">
+                <th className="px-4 py-2 text-left font-semibold">Line</th>
+                {COLS.map((c) => <th key={c} className="px-3 py-2 text-right font-semibold">{COL_LABEL[c]}</th>)}
+                <th className="px-3 py-2 text-left font-semibold">From</th>
+                <th className="px-3 py-2" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {list.map((l) => {
+                const off = UNRECONCILED.has(l.key) && COLS.some((c) => Math.abs(l[c] ?? 0) >= 1);
+                const editable = canEdit && (l.manual || l.source === "Manual");
+                return (
+                  <tr key={l.key} className={`align-top ${off ? "bg-rose-50/70 dark:bg-rose-500/10" : ""}`}>
+                    <td className="px-4 py-2">
+                      <span className={`mr-1.5 font-semibold tabular-nums ${off ? "text-rose-700 dark:text-rose-400" : ""}`}>{l.key}</span>
+                      <span className="text-ink-2">{l.label}</span>
+                    </td>
+                    {COLS.map((c) => (
+                      <td key={c} className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${l[c] == null ? "text-ink-3" : off && Math.abs(l[c] ?? 0) >= 1 ? "font-semibold text-rose-700 dark:text-rose-400" : l[c] ? "" : "text-ink-3"}`}>
+                        {amount(l[c])}
+                      </td>
+                    ))}
+                    <td className="px-3 py-2">{l.source ? <Badge tone={SOURCE_TONE[l.source] ?? "muted"}>{l.source}</Badge> : <span className="text-ink-3">—</span>}</td>
+                    <td className="px-3 py-2 text-right">
+                      {editable && <button className="btn h-7 px-2 text-xs" onClick={() => onEdit(l)}>Edit</button>}
+                    </td>
+                  </tr>
+                );
+              })}
+              {!list.length && <tr><td colSpan={8} className="px-4 py-6 text-center text-ink-3">Nothing in this table for the year.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** A line the returns cannot give, typed by hand: kept when the year is worked out again. */
+function EditDialog({ shell, gstin, fy, line, onClose }: { shell: GstShell; gstin: string; fy: string; line: AnnualLine; onClose: () => void }) {
+  const [values, setValues] = useState<Record<Col, string>>(() =>
+    Object.fromEntries(COLS.map((c) => [c, line[c] == null ? "" : String(line[c])])) as Record<Col, string>);
+  const valueOf = (text: string) => (text.trim() === "" ? 0 : Number(text.replace(/,/g, "")));
+  const invalid = COLS.some((c) => Number.isNaN(valueOf(values[c])));
+  return (
+    <ConfirmDialog title={`${line.key} ${line.label}`} confirm="Save the line" disabled={invalid} onClose={onClose}
+      run={async () => {
+        await setAnnualManual(gstin, fy, line.key, Object.fromEntries(COLS.map((c) => [c, valueOf(values[c])])));
+        shell.notify({ tone: "good", text: `Line ${line.key} of FY ${fy} (${gstin}) saved by hand: it stays when the year is worked out again.` });
+        shell.refresh();
+      }}>
+      <p className="text-ink-2">Type the figures for this line, in rupees. Empty means zero. They are kept when the year is worked out again.</p>
+      <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
+        {COLS.map((c) => (
+          <label key={c} className="block space-y-1">
+            <span className="caps">{COL_LABEL[c]}</span>
+            <input className={`field w-full text-right tabular-nums ${Number.isNaN(valueOf(values[c])) ? "border-rose-400" : ""}`} inputMode="decimal"
+              value={values[c]} onChange={(e) => setValues((v) => ({ ...v, [c]: e.target.value }))} />
+          </label>
+        ))}
+      </div>
+      <ErrorText>{invalid ? "Every figure must be a number." : ""}</ErrorText>
+    </ConfirmDialog>
+  );
+}

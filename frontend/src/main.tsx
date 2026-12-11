@@ -6,6 +6,7 @@ import GstLayout from "./gst/GstLayout";
 import { GST_ON, GST_ONLY, GST_SECTION, IS_SERVER } from "./gst/SectionSwitch";
 import Layout from "./Layout";
 import Dashboard from "./pages/Dashboard";
+import Annual from "./pages/gst/Annual";
 import Claims from "./pages/gst/Claims";
 import Close from "./pages/gst/Close";
 import GroupChain from "./pages/gst/GroupChain";
@@ -71,6 +72,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
             {GST_ON && <Route path="gstr3b" element={<Gstr3b />} />}
             {GST_ON && <Route path="periods" element={<Moved to="/gst/gstr3b" />} />}
             {GST_ON && <Route path="ledger" element={<Ledger />} />}
+            {GST_ON && <Route path="annual" element={<Annual />} />}
             {GST_ON && <Route path="portal" element={<Portal />} />}
             {IS_SERVER && <Route path="group" element={<GroupGrid />} />}
             {IS_SERVER && <Route path="group/chain" element={<GroupChain />} />}
