@@ -208,7 +208,10 @@ add_to_apps_screen = [
 
 # Request Events
 # ----------------
-# before_request = ["accounts_intelligence.utils.before_request"]
+# GST claim register: keep India Compliance's automatic ITC Claim Period moves off the bills the register
+# controls (gst/coupling.py). Installed per process, at the start of every request and background job.
+before_request = ["accounts_intelligence.gst.coupling.ensure_installed"]
+before_job = ["accounts_intelligence.gst.coupling.ensure_installed"]
 # after_request = ["accounts_intelligence.utils.after_request"]
 
 # Job Events
@@ -260,7 +263,12 @@ add_to_apps_screen = [
 # ignore_translatable_strings_from = []
 
 scheduler_events = {
-	"cron": {"*/5 * * * *": ["accounts_intelligence.sync.client.scheduled_sync"]},
+	"cron": {
+		"*/5 * * * *": ["accounts_intelligence.sync.client.scheduled_sync"],
+		# GST claim register: set India Compliance's ITC Claim Period back to the register's value wherever it
+		# drifted (gst/coupling.py).
+		"*/10 * * * *": ["accounts_intelligence.gst.coupling.scheduled_sweep"],
+	},
 	"daily": ["accounts_intelligence.auth.audit.clear_routine_entries"],
 }
 
