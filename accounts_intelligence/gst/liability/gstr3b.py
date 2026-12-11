@@ -604,7 +604,7 @@ def _s3(gstin, period, row, gstr1_filed, reference) -> list[dict]:
 
 
 def issues(gstin: str | None = None) -> list[dict]:
-	"""L1 and S3 of the company's GSTINs (or one)."""
+	"""L1, S3, L3 and L4 of the company's GSTINs (or one), in one pass over the filed periods."""
 	if not gst.enabled():
 		return []
 	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
@@ -615,10 +615,13 @@ def issues(gstin: str | None = None) -> list[dict]:
 	)
 	gstr1_filed = _gstr1_filed(gstins)
 	out = []
+	from accounts_intelligence.gst.liability import interest
+
 	for g, period, row, off in filed_rows(gstins):
 		reference = _reference(names, g, period)
 		out += _l1(g, period, row, off, reference)
 		out += _s3(g, period, row, gstr1_filed, reference)
+		out += interest.issues_of(g, period, row, reference)
 	return out
 
 

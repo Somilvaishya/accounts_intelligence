@@ -10,6 +10,8 @@
 	D8  a GSTIN of another PAN on a company address: not counted as the company's (company-wide list only)
 	D9  a filed GSTR-1 whose figures India Compliance has not downloaded (or whose file is gone or unreadable):
 	    the books cannot be compared with it
+	D11 a GSTR-3B filed late whose late fee cap depends on the aggregate turnover band, with no band set (settings,
+	    or India Compliance's Turnover Records)
 D3 (filed GSTR-3B figures not downloaded, or a table of them that cannot be read) comes with the filed-period
 record. Any D item on a period means
 that period cannot show as fine.
@@ -35,6 +37,7 @@ LABELS = {
 	"D7": "GSTR-2B download queued for over 24 hours",
 	"D8": "GSTIN of another PAN on a company address",
 	"D9": "Filed GSTR-1 figures not downloaded",
+	"D11": "Aggregate turnover band not set",
 }
 
 
@@ -67,7 +70,7 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 		for r in frappe.get_all(
 			"GST Return Log",
 			filters={"gstin": ["in", gstins], "return_type": "GSTR3B"},
-			fields=["gstin", "return_period", "filing_status", "acknowledgement_number"],
+			fields=["gstin", "return_period", "filing_status", "acknowledgement_number", "filing_date"],
 		)
 	}
 	status = {
@@ -188,7 +191,7 @@ def _due_items(out, gstin, period, today, downloaded, returns):
 				)
 			)  # fmt: skip
 		else:
-			_d3_tables(out, gstin, period)
+			_filed_tables(out, gstin, period, log)
 	if not log or log.filing_status != "Filed":
 		out.append(
 			_item(
@@ -206,14 +209,28 @@ def _due_items(out, gstin, period, today, downloaded, returns):
 		)  # fmt: skip
 
 
-def _d3_tables(out, gstin, period):
+def _filed_tables(out, gstin, period, log):
 	"""D3 for the tables of a filed GSTR-3B (Table 4 read) that cannot be had: the portal's data has them in a form
-	that cannot be read (or a Table 4 typed by hand has nothing else), and they were not typed by hand."""
-	from accounts_intelligence.gst.liability import gstr3b
+	that cannot be read (or a Table 4 typed by hand has nothing else), and they were not typed by hand. D11 when its
+	late fee cannot be worked out only for want of the turnover band."""
+	from accounts_intelligence.gst import due
+	from accounts_intelligence.gst.liability import gstr3b, interest
 
 	raw = frappe.db.get_value("Accounts Intelligence GST Period", f"{gstin}-{period}", "filed_json")
-	hand = frappe.db.get_value(gstr3b.DOCTYPE, gstr3b.name_of(gstin, period), "hand_tables")
-	tables = gstr3b.unreadable_tables(raw, gstr3b._json(hand))
+	hand = gstr3b._json(frappe.db.get_value(gstr3b.DOCTYPE, gstr3b.name_of(gstin, period), "hand_tables"))
+	if log.filing_date:
+		days = (getdate(log.filing_date) - due.gstr3b(gstin, period)).days
+		if interest.needs_band(gstin, period, gstr3b.filed_tables(raw, hand), days):
+			out.append(
+				_item(
+					"D11", gstin, period,
+					f"GSTR-3B {period} of {gstin} was filed {days} days late: its late fee cap depends on the "
+					"aggregate turnover band, which is not set.",
+					"Set the aggregate turnover band in Accounts Intelligence Settings (or add India Compliance's "
+					"Turnover Records of the preceding year for every GSTIN's state).",
+				)
+			)  # fmt: skip
+	tables = gstr3b.unreadable_tables(raw, hand)
 	if not tables:
 		return
 	names = ", ".join(tables)
