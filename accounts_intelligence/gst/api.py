@@ -341,6 +341,31 @@ def claim_ready(gstin: str, period: str) -> dict:
 	return result
 
 
+@frappe.whitelist(methods=["GET"])
+def fix_suggestion(gstin: str, period: str) -> dict:
+	"""The claims and unclaims that would close a filed period's tie-out gap (gst/fix.py)."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import fix
+
+	return fix.suggest(gstin, period)
+
+
+@frappe.whitelist(methods=["POST"])
+def apply_fix(gstin: str, period: str, unclaim: str | list, claim: str | list) -> dict:
+	"""Apply a register correction to a filed, unlocked period; it is tied out again at the end."""
+	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import fix
+
+	return fix.apply(
+		gstin,
+		period,
+		frappe.parse_json(unclaim) if isinstance(unclaim, str) else unclaim,
+		frappe.parse_json(claim) if isinstance(claim, str) else claim,
+	)
+
+
 @frappe.whitelist(methods=["POST"])
 def lock_period(gstin: str, period: str):
 	"""Tie a reopened period out again with its stored filed figures; it locks if it ties."""

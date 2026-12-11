@@ -9,6 +9,7 @@ changed bill gets an Info comment, so the bill's timeline shows who claimed it a
 
 import json
 from collections import defaultdict
+from contextlib import contextmanager
 
 import frappe
 from frappe import _
@@ -163,10 +164,27 @@ def log(action, doctype, names, period=None, refused=None, message=None, result=
 
 
 def _recheck(pairs):
-	"""A filed period whose claims changed is tied out again (tieout.py)."""
+	"""A filed period whose claims changed is tied out again (tieout.py), or later inside deferred_recheck()."""
 	from accounts_intelligence.gst import tieout
 
-	tieout.recheck(list(pairs))
+	pairs = list(pairs)
+	waiting = getattr(frappe.local, "ai_gst_deferred_recheck", None)
+	if waiting is not None:
+		waiting.extend(pairs)
+		return
+	tieout.recheck(pairs)
+
+
+@contextmanager
+def deferred_recheck():
+	"""Inside the block, claims and unclaims do not tie their periods out; the (gstin, period) pairs are
+	collected in the list yielded, for the caller to tie out once at the end. A correction that unclaims and
+	claims in one period must not lock it half-way (a tied period refuses the next claim)."""
+	frappe.local.ai_gst_deferred_recheck = pairs = []
+	try:
+		yield pairs
+	finally:
+		frappe.local.ai_gst_deferred_recheck = None
 
 
 def _permitted(doctype: str, names) -> set[str]:
