@@ -203,37 +203,148 @@ def _amendments(summary):
 			yield name, row
 
 
-def gstr1_side(gstin: str, year: int, day) -> dict:
-	"""The year's filed GSTR-1 returns: {"lines": {line: figures | None}, "data": {period: filed data}, "complete": every
-	return of the year filed with its figures here, "missing": [str]}."""
+def filed_gstr1(gstin: str, wanted: list[str], upto: str | None = None) -> dict:
+	"""The GSTIN's filed GSTR-1 returns for the months: {"data": {period: filed data}, "expected": the returns the months
+	need (up to upto, when given), "quarters", "logs"}."""
 	from accounts_intelligence.gst.sales import gstr1
 
-	wanted = months(year)
 	logs = logs_of(gstin, "GSTR1", wanted)
 	gstr1.has_filed_data([log for log in logs.values() if log.filing_status == "Filed"], [gstin])
 	expected, quarters, iff = return_periods(gstin, wanted, logs)
-	data, missing = {}, []
+	if upto:
+		expected = [p for p in expected if periods.key(p) <= periods.key(upto)]
+	data = {}
 	for period in expected + iff:
 		log = logs.get(period)
 		if log and log.filing_status == "Filed" and log.has_data:
 			content = gstr1.attached_json(log.name)
 			if isinstance(content, dict):
 				data[period] = content
-	complete = True
-	for period in expected:
-		if period in data:
+	return {"data": data, "expected": expected, "quarters": quarters, "logs": logs}
+
+
+def gstr1_gaps(found: dict, day) -> tuple[bool, list[str]]:
+	"""(every return filed with its figures here, a line for each ended return that is not)."""
+	complete, missing = True, []
+	for period in found["expected"]:
+		if period in found["data"]:
 			continue
 		complete = False
 		if not is_over(period, day):
 			continue
-		log = logs.get(period)
+		log = found["logs"].get(period)
 		what = "filed, its figures are not downloaded" if log and log.filing_status == "Filed" else "not filed"
-		missing.append(f"GSTR-1 {return_label(period, period in quarters)}: {what}.")
+		missing.append(f"GSTR-1 {return_label(period, period in found['quarters'])}: {what}.")
+	return complete, missing
+
+
+def outward_lines(data: dict) -> dict:
+	"""{line: figures | None} summed over the filed returns' data (None: no return)."""
 	lines = dict.fromkeys(OUTWARD_LINES)
 	for period in sorted(data, key=periods.key):
 		for line, values in outward(data[period]).items():
 			lines[line] = add(lines[line] or zero(), values)
-	return {"lines": lines, "data": data, "complete": complete, "missing": missing}
+	return lines
+
+
+def gstr1_side(gstin: str, year: int, day) -> dict:
+	"""The year's filed GSTR-1 returns: {"lines": {line: figures | None}, "data": {period: filed data}, "complete": every
+	return of the year filed with its figures here, "missing": [str]}."""
+	found = filed_gstr1(gstin, months(year))
+	complete, missing = gstr1_gaps(found, day)
+	return {"lines": outward_lines(found["data"]), "data": found["data"], "complete": complete, "missing": missing}
+
+
+def next_year_side(gstin: str, year: int, day) -> dict:
+	"""Tables 10 and 11: amendments in the next year's GSTR-1 returns up to October (sections 34(2) and 37(3) end them on
+	30 November), net per section as the summaries give them: increases to 10, reductions to 11 ({"10", "11": figures
+	| None}, "complete", "missing")."""
+	window = next_window(year)
+	found = filed_gstr1(gstin, window, upto=window[-1])
+	complete, gaps = gstr1_gaps(found, day)
+	logs = logs_of(gstin, "GSTR3B", window)
+	expected_3b, _q, _iff = return_periods(gstin, window, logs)
+	unfiled_3b = [
+		p for p in expected_3b
+		if periods.key(p) <= periods.key(window[-1]) and (not logs.get(p) or logs[p].filing_status != "Filed")
+	]  # fmt: skip
+	complete = complete and not unfiled_3b
+	lines = outward_lines(found["data"])
+	up = down = None
+	if found["data"]:
+		up = add(add(zero(), lines["4K"]), {"taxable": lines["5J"]["taxable"]})
+		down = add(add(zero(), lines["4L"]), {"taxable": lines["5K"]["taxable"]})
+	missing = []
+	if getdate(day) <= getdate(f"{year + 1}-11-30"):
+		missing.append(
+			f"Tables 8C and 10–14 are not final until 30 Nov {year + 1}: they take in the next year's returns up to "
+			f"Oct {year + 1}."
+		)
+	elif not complete:
+		names = [g.split(":")[0] for g in gaps] + [f"GSTR-3B {month_label(p)}" for p in unfiled_3b if is_over(p, day)]
+		missing.append(f"Tables 8C and 10–14: the next year's returns are not all here ({', '.join(names)}).")
+	return {"10": up, "11": down, "complete": complete, "missing": missing}
+
+
+# ── HSN (Tables 17, 18) ─────────────────────────────────────────────────────
+
+
+def _hsn_key(hsn, uqc, rate) -> tuple:
+	return (str(hsn or "").strip() or "(none)", str(uqc or "").strip() or "NA", flt(rate, 3))
+
+
+def _hsn_line(key, values, description, quantity, source) -> dict:
+	hsn, uqc, rate = key
+	label = f"{description or hsn}: {flt(quantity, 3):g} {uqc} at {rate:g}%"
+	return {"key": f"{hsn} {uqc} @{rate:g}%", "label": label, **values, "source": source}
+
+
+def hsn_outward(gstr1_data: dict, complete_enough: bool, gstin: str, year: int) -> list[dict]:
+	"""Table 17: HSN summary of the year's filed GSTR-1 returns (B2B and B2C parts together) when every ended return is
+	here, else the books (Sales Invoice items of the year), per HSN, UQC and rate."""
+	found = {}
+	if gstr1_data and complete_enough:
+		for data in gstr1_data.values():
+			for section in HSN_SECTIONS:
+				for row in _rows(data.get(section)):
+					key = _hsn_key(row.get("hsn_code"), row.get("uom"), row.get("tax_rate"))
+					entry = found.setdefault(key, {"values": zero(), "quantity": 0.0, "description": row.get("description")})
+					add(entry["values"], heads_of(row))
+					entry["quantity"] += flt(row.get("quantity"))
+		return [_hsn_line(k, e["values"], e["description"], e["quantity"], GSTR1_FILED) for k, e in sorted(found.items())]
+	return _hsn_books("Sales Invoice", gstin, year)
+
+
+def _hsn_books(doctype: str, gstin: str, year: int) -> list[dict]:
+	"""HSN summary of the year's submitted documents of the GSTIN from the books (India Compliance's item tax fields)."""
+	table = f"{doctype} Item"
+	rows = frappe.db.sql(
+		f"""
+		select item.gst_hsn_code as hsn, item.stock_uom as uqc,
+			ifnull(item.igst_rate, 0) + ifnull(item.cgst_rate, 0) + ifnull(item.sgst_rate, 0) as rate,
+			sum(item.stock_qty) as quantity, sum(item.taxable_value) as taxable, sum(item.igst_amount) as igst,
+			sum(item.cgst_amount) as cgst, sum(item.sgst_amount) as sgst,
+			sum(ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0)) as cess,
+			max(item.item_name) as description
+		from `tab{doctype}` doc
+		join `tab{table}` item on item.parent = doc.name and item.parenttype = %(doctype)s
+		where doc.company_gstin = %(gstin)s and doc.docstatus = 1 and ifnull(doc.is_opening, 'No') = 'No'
+			and doc.posting_date between %(start)s and %(end)s
+		group by hsn, uqc, rate
+		order by hsn, uqc, rate
+		""",
+		{"doctype": doctype, "gstin": gstin, "start": periods.to_date(f"04{year}"), "end": year_end(year)},
+		as_dict=True,
+	)  # fmt: skip
+	return [
+		_hsn_line(_hsn_key(r.hsn, r.uqc, r.rate), figures(r.taxable, r), r.description, r.quantity, BOOKS)
+		for r in rows
+	]
+
+
+def hsn_inward(gstin: str, year: int) -> list[dict]:
+	"""Table 18 (optional in the form): HSN summary of the year's purchase bills from the books."""
+	return _hsn_books("Purchase Invoice", gstin, year)
 
 
 # ── GSTR-3B filed ───────────────────────────────────────────────────────────
@@ -630,7 +741,8 @@ def build(gstin: str, year: int, day) -> tuple[dict, list[str]]:
 	outward_side = gstr1_side(gstin, year, day)
 	inward_side = gstr3b_side(gstin, year, day)
 	portal_side = gstr2b_side(gstin, year, day)
-	missing += outward_side["missing"] + inward_side["missing"] + portal_side["missing"]
+	later_side = next_year_side(gstin, year, day)
+	missing += outward_side["missing"] + inward_side["missing"] + portal_side["missing"] + later_side["missing"]
 	lines = {}
 	for key, values in outward_side["lines"].items():
 		lines[key] = _with_source(values, GSTR1_FILED)
@@ -645,13 +757,22 @@ def build(gstin: str, year: int, day) -> tuple[dict, list[str]]:
 	lines["7E"]["source"] = BOOKS  # India Compliance's blocked items of the bills
 	lines["8A"] = _with_source(portal_side["line"], GSTR2B)
 	lines["8G"] = _with_source(imports_paid(gstin, year), BOOKS)
+	lines["10"] = _with_source(later_side["10"], GSTR1_FILED)
+	lines["11"] = _with_source(later_side["11"], GSTR1_FILED)
+	lines["12"] = _with_source(reversals["12"], REGISTER)
+	ended = not any(m.startswith("GSTR-1 ") for m in outward_side["missing"])
+	hsn = {
+		"17": hsn_outward(outward_side["data"], ended, gstin, year),
+		"18": hsn_inward(gstin, year),
+	}
 	facts = {
 		"over": day > year_end(year),
 		"gstr1": outward_side["complete"],
 		"2b": portal_side["complete"],
+		"next": later_side["complete"],
 		**{f"3b:{table}": done for table, done in inward_side["complete"].items()},
 	}
-	return {"lines": lines, "facts": facts}, missing
+	return {"lines": lines, "hsn": hsn, "facts": facts}, missing
 
 
 def _with_source(values, source) -> dict:
@@ -661,7 +782,9 @@ def _with_source(values, source) -> dict:
 # ── the tables ──────────────────────────────────────────────────────────────
 
 TABLES = ("4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "17", "18")
-COLUMNS_OF = {"4": COLUMNS, "5": ("taxable",), "6": HEADS, "7": HEADS, "8": HEADS, "9": HEADS}
+COLUMNS_OF = {"4": COLUMNS, "5": ("taxable",), "6": HEADS, "7": HEADS, "8": HEADS, "9": HEADS, "10": COLUMNS,
+			  "11": COLUMNS, "12": HEADS, "13": HEADS, "14": HEADS, "17": COLUMNS, "18": COLUMNS}  # fmt: skip
+HSN_TABLES = ("17", "18")
 BASE = "base"
 
 
@@ -769,9 +892,19 @@ LAYOUT = {
 		("9-late-fee-payable", "Late fee payable (GSTR-3B 5.1)", BASE),
 		("9-late-fee-paid", "Late fee paid in cash (GSTR-3B 6.1)", BASE),
 	],
+	"10": [("10", "Supplies / tax declared through amendments (+), net of debit notes: the next year's GSTR-1 up to "
+				  "October, net per section", BASE)],
+	"11": [("11", "Supplies / tax reduced through amendments (−), net of credit notes: the next year's GSTR-1 up to "
+				  "October, net per section", BASE)],
+	"12": [("12", "Reversal of the year's ITC in the next year's returns up to October: the reversal register", BASE)],
+	"13": [("13", "The year's ITC availed in the next year up to October (as 8C)", total("8C"))],
+	"14": [
+		("14-payable", "Differential tax payable on 10 and 11 (10 + 11)", total("10", "11")),
+		("14-paid", "Differential tax paid on 10 and 11 (typed by hand)", MANUAL),
+	],
 }
 # Lines typed by hand: nil until typed, kept when the year is worked out again.
-MANUAL_KEYS = frozenset({"6K", "6L", "6M", "7B", "7F", "7G", "8E", "8F"})
+MANUAL_KEYS = frozenset({"6K", "6L", "6M", "7B", "7F", "7G", "8E", "8F", "14-paid"})
 
 
 def _parse(ref: str) -> tuple[str, int]:
@@ -826,7 +959,10 @@ def assemble(base: dict | None, manual: dict | None) -> tuple[dict, dict]:
 			values[key] = line
 			out.append(shape(key, label, line, columns))
 		tables[table] = out
-	return tables, values
+	hsn = (base or {}).get("hsn") or {}
+	for table in HSN_TABLES:
+		tables[table] = [shape(line["key"], line["label"], line, COLUMNS_OF[table]) for line in hsn.get(table) or []]
+	return {table: tables[table] for table in TABLES}, values
 
 
 def shape(key: str, label: str, line: dict, columns) -> dict:

@@ -370,3 +370,89 @@ class TestCredit(CreditCase):
 		result = self.compute()
 		self.assertEqual(self.values(result, "8", "8A"), dict.fromkeys(("taxable", "igst", "cgst", "sgst", "cess")))
 		self.assertIsNone(self.line(result, "8", "8D")["cgst"])
+
+
+class TestNextYearAndHSN(CreditCase):
+	"""Task 3: Tables 10–14, 17 and 18."""
+
+	def setUp(self):
+		super().setUp()
+		frappe.db.sql("update `tabSales Invoice` set docstatus=2 where company_gstin=%s and docstatus=1", COMPANY_GSTIN)
+
+	def sale(self, posting_date="2026-11-10"):
+		from unittest.mock import patch
+
+		from india_compliance.gst_india.utils.tests import create_sales_invoice
+
+		with patch("frappe.enqueue"):
+			return create_sales_invoice(posting_date=posting_date, set_posting_time=1, is_in_state=1)
+
+	def test_tables_10_and_11_from_the_next_years_gstr1_amendments(self):
+		self.gstr1("052027")
+		result = self.compute()
+		self.assertEqual(self.values(result, "10", "10"), self.heads(75, 0, 4.5, 4.5))
+		self.assertEqual(self.values(result, "11", "11"), self.heads(-20, 0, -1.8, -1.8))
+		self.assertEqual(self.line(result, "10", "10")["source"], "GSTR-1 filed")
+		self.assertEqual(self.values(result, "14", "14-payable"), self.heads(None, 0, 2.7, 2.7))
+		paid = self.line(result, "14", "14-paid")
+		self.assertEqual((paid["source"], paid["manual"]), ("Manual", False))
+		self.assertTrue(any(m.startswith("Tables 8C and 10–14 are not final until 30 Nov 2027") for m in result["missing"]))
+		# amendments in this year's own returns are 4K / 4L, not 10 / 11
+		self.assertEqual(self.line(result, "4", "4K")["taxable"], None)
+
+	def test_10_and_11_none_without_the_next_years_gstr1(self):
+		result = self.compute()
+		self.assertIsNone(self.line(result, "10", "10")["taxable"])
+		self.assertIsNone(self.line(result, "14", "14-payable")["cgst"])
+
+	def test_table_12_is_this_years_credit_reversed_next_year_up_to_october(self):
+		bill = self.bill()  # claimed in Nov 2026
+		later = self.bill(claimed_in="052027")  # next year's credit
+		self.booked("Rule 37", 3, period="052027", reference=bill.name)
+		self.booked("Rule 42", 2, period="062027", due_period="032027")
+		self.booked("Rule 37", 7, period="052027", reference=later.name)
+		self.booked("Rule 43", 1, period="122027", due_period="032027")  # after October
+		result = self.compute()
+		self.assertEqual(self.values(result, "12", "12"), self.heads(None, 0, 5, 5))
+		self.assertEqual(self.line(result, "12", "12")["source"], "Register")
+		self.assertEqual(self.values(result, "7", "7A"), self.heads(None))
+
+	def test_table_13_is_8c(self):
+		self.bill(claimed_in="052027")
+		result = self.compute()
+		self.assertEqual(self.values(result, "13", "13"), self.heads(None, 0, 9, 9))
+
+	def test_table_17_from_the_filed_hsn_summary(self):
+		for month in range(4, 12):
+			self.gstr1(f"{month:02d}2026")
+		result = self.compute()
+		lines = {line["key"]: line for line in result["tables"]["17"]}
+		self.assertEqual(set(lines), {"8471 NOS-NUMBERS @18%", "9983 NA @18%"})
+		self.assertEqual(lines["8471 NOS-NUMBERS @18%"]["taxable"], 24000)
+		self.assertEqual(lines["8471 NOS-NUMBERS @18%"]["cgst"], 2160)
+		self.assertIn("48 NOS-NUMBERS", lines["8471 NOS-NUMBERS @18%"]["label"])
+		self.assertEqual(lines["9983 NA @18%"]["igst"], 432)
+		self.assertEqual({line["source"] for line in lines.values()}, {"GSTR-1 filed"})
+
+	def test_table_17_from_the_books_when_a_filed_return_is_missing(self):
+		self.sale(posting_date="2026-10-10")
+		self.gstr1("112026")  # April to October not here
+		result = self.compute()
+		self.assertEqual(len(result["tables"]["17"]), 1)
+		line = result["tables"]["17"][0]
+		self.assertEqual((line["source"], line["taxable"], line["cgst"]), ("Books", 100, 9))
+
+	def test_table_18_from_the_purchase_bills(self):
+		self.bill(status="Unclaimed")
+		result = self.compute()
+		self.assertEqual(len(result["tables"]["18"]), 1)
+		line = result["tables"]["18"][0]
+		self.assertEqual((line["source"], line["taxable"], line["cgst"], line["sgst"]), ("Books", 100, 9, 9))
+
+	def test_every_table_is_there_in_the_forms_order(self):
+		result = self.compute()
+		self.assertEqual(list(result["tables"]), ["4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "17", "18"])
+		for table, lines in result["tables"].items():
+			for line in lines:
+				self.assertEqual(set(line), LINE_KEYS, f"{table} {line['key']}")
+				self.assertTrue(line["source"], f"{table} {line['key']}")
