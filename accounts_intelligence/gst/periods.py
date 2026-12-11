@@ -61,11 +61,13 @@ def _cache():
 
 def is_quarterly(gstin: str, period: str) -> bool:
 	"""The GSTIN files quarterly in period's financial year, by India Compliance's GST Return Log."""
-	year = fy_periods(period)
+	month, calendar_year = int(period[:2]), int(period[2:])
 	cache = _cache()
-	key = ("quarterly", gstin, year[0])
+	# the year's first period, worked out without its twelve months: the cache is read thousands of times in bulk work
+	key = ("quarterly", gstin, f"04{calendar_year if month >= 4 else calendar_year - 1}")
 	if cache is not None and key in cache:
 		return cache[key]
+	year = fy_periods(period)
 	value = bool(
 		frappe.db.exists(
 			"GST Return Log", {"gstin": gstin, "return_period": ["in", year], "filing_preference": QUARTERLY}

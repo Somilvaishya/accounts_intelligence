@@ -17,7 +17,7 @@ RULES = "As per rules 42 & 43 of CGST Rules"
 FY = "2026-2027"
 
 
-class TestRule42(SalesCase):
+class Rule42Case(SalesCase):
 	def setUp(self):
 		super().setUp()
 		frappe.db.delete(DOCTYPE)
@@ -36,14 +36,16 @@ class TestRule42(SalesCase):
 		if exempt:
 			self.sale(posting_date=posting_date, item_code="_Test Nil Rated Item", rate=exempt, is_in_state=0)
 
-	def common(self, claimed_in="112026", asset=False, posting_date=NOV):
-		bill = self.make_pi(posting_date=posting_date, set_posting_time=1, bill_date=posting_date)
+	def common(self, claimed_in="112026", asset=False, posting_date=NOV, **kwargs):
+		bill = self.make_pi(posting_date=posting_date, set_posting_time=1, bill_date=posting_date, **kwargs)
 		frappe.db.set_value("Purchase Invoice", bill.name, {"ai_itc_status": "Claimed", "ai_itc_claimed_in": claimed_in,
 															"ai_itc_common": 1})  # fmt: skip
 		if asset:
 			frappe.db.set_value("Purchase Invoice Item", {"parent": bill.name}, "is_fixed_asset", 1)
 		return bill
 
+
+class TestRule42(Rule42Case):
 	def month(self, period="112026", fy=FY):
 		return next(m for m in rule42.months(COMPANY_GSTIN, fy)["months"] if m["period"] == period)
 

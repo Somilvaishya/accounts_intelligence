@@ -18,10 +18,16 @@ class TestRule37A(Rule37Case):
 		frappe.db.delete("GST Inward Supply", {"company_gstin": COMPANY_GSTIN})
 		frappe.db.delete("GSTR Import Log", {"gstin": COMPANY_GSTIN})
 
-	def march_bill(self, filed=0, from_2a=1, claimed_in="032026"):
+	def march_bill(self, filed=0, from_2a=1, claimed_in="032026", downloaded_on="2026-10-05 10:00:00"):
 		bill = self.bill(invoice_date=MARCH, claimed_in=claimed_in)
 		self.make_inward(bill, is_downloaded_from_2a=from_2a, gstr_3b_filled=filed, sup_return_period="032026",
 						 return_period_2b="032026", is_downloaded_from_2b=1)  # fmt: skip
+		if from_2a and downloaded_on:
+			frappe.db.delete("GSTR Import Log", {"gstin": COMPANY_GSTIN, "return_type": "GSTR2a", "return_period": "032026"})
+			frappe.get_doc(
+				{"doctype": "GSTR Import Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR2a", "return_period": "032026",
+				 "classification": "B2B", "last_updated_on": downloaded_on}
+			).insert(ignore_permissions=True)  # fmt: skip
 		return bill
 
 	def found(self, bill, today=TODAY):
@@ -48,7 +54,8 @@ class TestRule37A(Rule37Case):
 		self.assertIsNotNone(self.found(bill, today="2026-10-01"))
 
 	def test_year_is_the_year_the_credit_was_availed_in(self):
-		bill = self.march_bill(claimed_in="042026")  # availed in 2026-27: the supplier has until 30 Sep 2027
+		# availed in 2026-27: the supplier has until 30 Sep 2027 (and only a GSTR-2A downloaded after it can say not filed)
+		bill = self.march_bill(claimed_in="042026", downloaded_on="2027-10-01 09:00:00")
 		self.assertIsNone(self.found(bill))
 		self.assertEqual(self.found(bill, today="2027-10-01").period_due, "102027")
 
@@ -80,6 +87,17 @@ class TestRule37A(Rule37Case):
 		self.assertEqual((note["severity"], note["rule"], note["gstin"]), ("amber", "Rule 37A", COMPANY_GSTIN))
 		self.assertIn(bill.name, note["bills"])
 		self.assertIn("GSTR-2A", note["message"])
+
+	def test_not_filed_counts_only_from_a_gstr_2a_downloaded_after_the_deadline(self):
+		bill = self.march_bill(downloaded_on="2026-05-27 12:00:00")
+		self.assertIsNone(self.found(bill))
+		self.assertEqual(self.items(bill), [])
+		unknown = next(b for b in rule37a.work_out([COMPANY_GSTIN], TODAY)[1] if b.name == bill.name)
+		self.assertIn("download it again", rule37a.why(unknown))
+		self.assertIn("downloaded before the 30 September deadline", rule37a.notes([COMPANY_GSTIN], TODAY)[0]["message"])
+		filed = self.march_bill(filed=1, downloaded_on="2026-05-27 12:00:00")
+		self.assertIsNone(self.found(filed))  # filed by then is filed: nothing to reverse
+		self.assertNotIn(filed.name, [b.name for b in rule37a.work_out([COMPANY_GSTIN], TODAY)[1]])
 
 	def test_quarterly_filer_is_due_in_the_july_september_quarter(self):
 		frappe.get_doc(

@@ -44,7 +44,8 @@
   "gst_pull_enabled",
   "gst_ims_interval",
   "gst_download_gstr1",
-  "gst_aato_band"
+  "gst_aato_band",
+  "gst_reversal_account"
  ],
  "fields": [
   {
@@ -308,11 +309,19 @@
    "options": "\nUp to 1.5 Cr\n1.5 Cr to 5 Cr\n5 Cr to 10 Cr\nAbove 10 Cr",
    "depends_on": "gst_enabled",
    "description": "The company's aggregate turnover (all GSTINs of its PAN) in the preceding financial year: the GSTR-3B and GSTR-1 late fee caps follow it. When empty, India Compliance's Turnover Records are used if they cover every GSTIN; otherwise a late fee that depends on it is not worked out."
+  },
+  {
+   "fieldname": "gst_reversal_account",
+   "fieldtype": "Link",
+   "label": "ITC Reversal Account",
+   "options": "Account",
+   "depends_on": "gst_enabled",
+   "description": "The account ITC reversals (Rules 37, 37A, 42 and 43) booked from Accounts Intelligence are charged to, against the Input tax accounts. When empty, the company's Default GST Expense Account is used."
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 13:00:00.000000",
+ "modified": "2026-12-12 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence Settings",

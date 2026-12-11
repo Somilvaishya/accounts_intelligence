@@ -636,3 +636,45 @@ def rule42(gstin: str, fy: str) -> dict:
 	from accounts_intelligence.gst.reversal import rule42 as rules
 
 	return rules.months(gstin, fy)
+
+
+@frappe.whitelist(methods=["GET"])
+def reversals(gstin: str | None = None, rule: str | None = None, state: str | None = "all") -> dict:
+	"""Every reversal due, booked, reclaim due or reclaimed (Rules 37, 37A, 42 / 43) and the 17(5) credit India Compliance
+	books itself: {"rows", "counts", "notes"}."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.reversal import view
+
+	return view.reversals(gstin or None, rule or None, state or "all")
+
+
+def _json_list(value) -> list:
+	value = frappe.parse_json(value) if isinstance(value, str) else value
+	if value is None:
+		return []
+	if not isinstance(value, list):
+		frappe.throw(_("Expected a list."))
+	return value
+
+
+@frappe.whitelist(methods=["POST"])
+def book_reversal(rule: str, gstin: str, items: str | list, period: str) -> dict:
+	"""A draft "Reversal Of ITC" journal entry for the bills (Rules 37 / 37A: [{doctype, name}]) or periods (Rules 42 / 43:
+	[] for every period up to period with more to reverse, or [{period}]), posted on period's last day, tied to new
+	register rows. The user submits it. Returns {"journal_entry", "rows"}."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.reversal import book
+
+	return book.book_reversal(rule, gstin, _json_list(items), period)
+
+
+@frappe.whitelist(methods=["POST"])
+def book_reclaim(register_names: str | list, period: str | None = None) -> dict:
+	"""A draft "Reclaim of ITC Reversal" journal entry for register rows due for reclaim (period: the open return when
+	not given). Returns {"journal_entry"}."""
+	require(ACT_ROLES)
+	from accounts_intelligence.gst.reversal import book
+
+	return book.book_reclaim(_json_list(register_names), period or None)

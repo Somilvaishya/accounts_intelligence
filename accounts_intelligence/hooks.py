@@ -297,6 +297,8 @@ scheduler_events = {
 		"accounts_intelligence.auth.audit.clear_routine_entries",
 		# GST: tie every filed GSTR-3B period out again (gst/tieout.py), so later changes show as drift.
 		"accounts_intelligence.gst.tieout.check_all",
+		# GST reversals: the register's status follows payments (Rule 37) and GSTR-2A (Rule 37A) (gst/reversal/view.py).
+		"accounts_intelligence.gst.reversal.view.scheduled_sync",
 	],
 	# GST: work out GSTR-1 books against the filed return again where needed (gst/sales/gstr1.py), and every table of
 	# each filed GSTR-3B against the books (gst/liability/gstr3b.py).

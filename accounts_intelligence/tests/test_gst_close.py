@@ -78,7 +78,8 @@ class TestClose(GSTTestCase):
 			self.assertIn(s["state"], ("done", "todo", "blocked", "missing", "na"))
 			self.assertIn(
 				s["link"]["page"],
-				("overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger"),
+				("overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger",
+				 "reversals"),
 			)
 			self.assertEqual(s["link"]["params"]["gstin"], COMPANY_GSTIN)
 		self.assertEqual(self.step(result, "tieout")["state"], "na")  # not filed yet

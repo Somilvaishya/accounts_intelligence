@@ -12,7 +12,8 @@ theirs (reversals in 6; every 3B table in 7). A step that returns None is not li
 	                                 documents not in IMS with no bill; each kind links to where it is worked on
 	5 IMS decided and uploaded       documents to decide (No Action / Pending on a bill), actions to upload
 	6 Claims                         bills ready to claim, bills missed in a filed return to claim late (in the
-	                                 period they are claimed late in, not in the filed one)
+	                                 period they are claimed late in, not in the filed one), and reversals to book
+	                                 (V1–V4 of the period: Rules 37, 37A, 42 / 43; linked to the Reversals page)
 	7 GSTR-3B                        done once India Compliance shows it filed (with how late), else its due date and
 	                                 the figures to file (tax payable, credit to use, cash to pay)
 	8 Tie-out                        every table of the filed return: Table 4 tied / explained and every other table
@@ -139,25 +140,44 @@ def ims_step(ctx):
 
 def claims_step(ctx):
 	"""Bills ready for the period, and bills missed in a filed return whose late claim goes into the period. A
-	missed bill counts only there, never in the filed period too: one count everywhere."""
+	missed bill counts only there, never in the filed period too: one count everywhere. Reversals to book are the
+	period's unexplained V1–V4 (each counted in the period it is due in); with nothing to claim, the main link is the
+	Reversals page, else it is in links."""
 	ready = [r for r in ctx.unclaimed if r["ready_kind"] == "open" and r["ready_for"] == ctx.period]
 	missed = [
 		r
 		for r in ctx.unclaimed
 		if r["ready_kind"] == "filed" and r["late_ok"] and r["late_period"] == ctx.period
 	]
-	count = len(ready) + len(missed)
-	if not count:
+	reversals = [i for i in ctx.get("reversals") or [] if i["period"] == ctx.period]
+	claims = len(ready) + len(missed)
+	count = claims + len(reversals)
+	if not claims:
 		detail = "Every bill ready for the period is claimed."
 	else:
 		detail = (
 			f"{_plural(len(ready), 'bill')} ready to claim; "
 			f"{_plural(len(missed), 'bill')} missed in a filed return to claim late."
 		)
+	if reversals:
+		codes = ", ".join(sorted({i["code"] for i in reversals}))
+		detail += f" {_plural(len(reversals), 'reversal')} to book ({codes})."
+	else:
+		detail += " No reversal to book."
+	own = {"gstin": ctx.gstin, "period": ctx.period}
+	reversal_link = {"label": _plural(len(reversals), "reversal") + " to book", "page": "reversals",
+					 "params": {**own, "state": "due"}}  # fmt: skip
+	if reversals and not claims:
+		step = _step(ctx, "claims", 6, _("Claims"), TODO, count, detail, "reversals")
+		step["link"]["params"]["state"] = "due"
+		return step
 	# the tab's range: bills posted up to the period (a bill ready for it may be posted earlier); the page narrows
 	# Ready and Missed to the period itself
-	return _step(ctx, "claims", 6, _("Claims"), TODO if count else DONE, count, detail, "claims",
+	step = _step(ctx, "claims", 6, _("Claims"), TODO if count else DONE, count, detail, "claims",
 				 tab="ready" if ready or not missed else "missed", to=ctx.period)  # fmt: skip
+	if reversals:
+		step["links"] = [reversal_link]
+	return step
 
 
 def due_date(gstin: str, period: str):
@@ -348,6 +368,12 @@ def gstr3b_data(gstin: str) -> dict:
 	return gstr3b._load([gstin])
 
 
+def _reversals(gstin: str) -> list[dict]:
+	from accounts_intelligence.gst.reversal import view
+
+	return view.open_issues(gstin)
+
+
 def _data(gstin: str):
 	"""What every period's steps read, loaded once per GSTIN."""
 	from accounts_intelligence.gst import sales
@@ -361,6 +387,7 @@ def _data(gstin: str):
 		only_2b=_only_2b(gstin),
 		ims=ims.rows(gstin)["rows"],
 		gstr3b=gstr3b_data(gstin),
+		reversals=_reversals(gstin),
 		records={
 			r.period: r
 			for r in frappe.get_all(

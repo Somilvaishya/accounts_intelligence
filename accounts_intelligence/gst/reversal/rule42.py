@@ -31,7 +31,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import add_months, flt, get_last_day, getdate
+from frappe.utils import add_months, flt, get_last_day
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import periods
@@ -45,7 +45,6 @@ from accounts_intelligence.gst.reversal import (
 	RULE_42,
 	RULE_43,
 	add,
-	heads,
 	issue,
 	zero,
 )
@@ -99,20 +98,24 @@ def months_of(gstin: str, period: str) -> list[str]:
 # ── turnover ────────────────────────────────────────────────────────────────
 
 
-def exempt_years(gstin: str) -> set[int]:
-	"""Financial years in which the GSTIN has submitted sales with nil-rated, exempt or non-GST items (one query): only
-	those can need a Rule 42 / 43 reversal."""
-	return {
-		fy_of(periods.period_of(day))
-		for day in frappe.db.sql_list(
+def exempt_months(gstin: str) -> set[str]:
+	"""Months (MMYYYY) in which the GSTIN has submitted sales with nil-rated, exempt or non-GST items (one query; India
+	Compliance builds 3.1(c) and (e) from these alone)."""
+	return set(
+		frappe.db.sql_list(
 			"""
-			select distinct si.posting_date from `tabSales Invoice` si
+			select distinct date_format(si.posting_date, '%%m%%Y') from `tabSales Invoice` si
 			join `tabSales Invoice Item` item on item.parent = si.name and item.parenttype = 'Sales Invoice'
 			where si.company_gstin = %(gstin)s and si.docstatus = 1 and item.gst_treatment in %(treatments)s
 			""",
 			{"gstin": gstin, "treatments": EXEMPT_TREATMENTS},
 		)
-	}
+	)
+
+
+def exempt_years(gstin: str) -> set[int]:
+	"""Financial years with exempt sales: only those can need a Rule 42 / 43 reversal."""
+	return {fy_of(month) for month in exempt_months(gstin)}
 
 
 def turnover(gstin: str, period: str, cache: dict) -> dict:
@@ -235,24 +238,49 @@ def _times(values: dict, factor) -> dict | None:
 	return {h: flt(flt(values.get(h)) * factor, 2) for h in values}
 
 
-def work_out(gstin: str, year: int, cache: dict | None = None) -> dict:
+def _asset_periods(gstin: str, bills) -> set[str]:
+	"""Periods a capital good's 60 months fall in (or are counted in: the claim period)."""
+	found = set()
+	for bill in bills:
+		if not any(bill.assets.values()):
+			continue
+		claim = periods.return_period(gstin, bill.claimed_in)
+		for i in range(LIFE):
+			month = periods.period_of(add_months(periods.to_date(periods.period_of(bill.invoice_date)), i))
+			found.add(max(periods.return_period(gstin, month), claim, key=periods.key))
+	return found
+
+
+NOT_WORKED_OUT = "not worked out: no exempt sales, common credit or rules 42/43 reversal in the period"
+
+
+def work_out(gstin: str, year: int, cache: dict | None = None, lazy: bool = False) -> dict:
 	"""Rules 42 / 43 for the GSTIN's financial year starting in year: every period's figures, the annual true-up, and
-	whether the rules apply (exempt turnover in the year)."""
+	whether the rules apply (exempt turnover in the year). lazy (issues and booking): a period with no exempt sales, no
+	common credit, no capital-good month and nothing booked is not worked out (India Compliance's report is the slow
+	part): nothing can be required or booked in it."""
 	cache = {} if cache is None else cache
 	listed = return_periods(gstin, year)
 	bills = common_bills(gstin)
 	start = periods.to_date(f"04{year}")
 	end = get_last_day(periods.to_date(f"03{year + 1}"))
 	by_hand, by_register = booked(gstin, start, end)
+	exempt = exempt_months(gstin) if lazy else set()
+	assets = _asset_periods(gstin, bills) if lazy else set()
 
 	rows, by_period = [], {}
 	for period in listed:
-		figures = turnover(gstin, period, cache)
-		share, share_from = ratio(gstin, period, cache)
 		common = zero()
 		for bill in bills:
 			if bill.claimed_in == period or periods.return_period(gstin, bill.claimed_in) == period:
 				add(common, bill.inputs)
+		booked_here = add(add(zero(), by_hand.get(period)), by_register.get(period))
+		idle = not (set(months_of(gstin, period)) & exempt) and period not in assets
+		if lazy and idle and not any(common.values()) and not any(booked_here.values()):
+			figures, share, share_from = {"exempt": 0.0, "total": None, "source": NOT_WORKED_OUT}, None, None
+		else:
+			figures = turnover(gstin, period, cache)
+			share, share_from = ratio(gstin, period, cache)
 		required_42 = _times(common, share) if any(common.values()) else zero()
 		row = {
 			"period": period,
@@ -264,7 +292,7 @@ def work_out(gstin: str, year: int, cache: dict | None = None) -> dict:
 			"required_42": required_42,
 			"common_43": zero(),
 			"required_43": zero(),
-			"booked": add(add(zero(), by_hand.get(period)), by_register.get(period)),
+			"booked": booked_here,
 			"turnover_source": figures["source"],
 		}
 		rows.append(row)
@@ -312,8 +340,8 @@ def annual(rows, year, applicable) -> dict:
 	readable = True
 	for row in rows:
 		add(common, row["common"])
-		if row["required_42"] is None or row["exempt_turnover"] is None:
-			readable = False
+		if row["required_42"] is None or row["exempt_turnover"] is None or row["total_turnover"] is None:
+			readable = False  # a figure cannot be read, or was not worked out (lazy): no annual figure
 		else:
 			add(monthly, row["required_42"])
 			exempt += flt(row["exempt_turnover"])
@@ -409,7 +437,7 @@ def issues(gstin: str | None = None, today=None) -> list[dict]:
 		for g in gstins:
 			cache = {}
 			for year in sorted(y for y in exempt_years(g) if y >= first):
-				result = work_out(g, year, cache)
+				result = work_out(g, year, cache, lazy=True)
 				if not result["applicable"]:
 					continue
 				for row in result["rows"]:
