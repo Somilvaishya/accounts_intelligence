@@ -236,7 +236,9 @@ class TestSnapshot(GSTTestCase):
 		self.assertEqual(sent, [])
 
 
-class TestStore(GSTTestCase):
+class ServerCase(GSTTestCase):
+	"""The group server: this site's company (OWN_PAN, sent through the sync) and another group company."""
+
 	def setUp(self):
 		frappe.set_user("Administrator")
 		_reset_settings(row_status="Active", row_key=keys.generate_keypair()[1])
@@ -248,6 +250,8 @@ class TestStore(GSTTestCase):
 	def _sync(self, data):
 		return sync_server.sync_handler(_request({"gst": data}, row_name=_row().name))
 
+
+class TestStore(ServerCase):
 	def test_store_replaces_rows(self):
 		reply = self._sync(
 			{"entity": OWN_PAN, "summary": [SUMMARY_ROW], "chain": [CHAIN_ROW], "truncated": False}
@@ -380,3 +384,106 @@ class TestStore(GSTTestCase):
 		).insert(ignore_permissions=True)  # fmt: skip
 		[row] = group.chain()["rows"]
 		self.assertEqual(row["matched_sale"], "SI090126-0262")
+
+
+OWN_GSTIN, OWN_GSTIN_2, OTHER_GSTIN = "24AAACA1111A1Z5", "27AAACA1111A1Z1", "24AAACB2222B1Z1"
+EMPTY = {"count": 0, "igst": 0, "cgst": 0, "sgst": 0, "cess": 0}
+
+
+def _summary(gstin, period, **values):
+	return {"gstin": gstin, "period": period, "claimed": EMPTY, "ready": EMPTY, "unclaimed": EMPTY, "red": 0,
+			"amber": 0, "explained": 0, "missing": [], "tie": None, "locked": 0, **values}  # fmt: skip
+
+
+class TestGroup(ServerCase):
+	"""M12 Task 3: the group grid by area and the company × area table, on the server fake: two companies, mixed
+	areas, one row of an older site (no area counts)."""
+
+	def setUp(self):
+		super().setUp()
+		self.latest = this_period()
+		self.p1, self.p2, self.old = (periods.shift(self.latest, -n) for n in (1, 2, 12))
+		self._sync(
+			{
+				"entity": OWN_PAN,
+				"summary": [
+					_summary(OWN_GSTIN, self.p1, red=1, missing=["D1"], gstr1="Overdue", gstr3b="Not filed",
+							 areas={"itc": {"red": 1}, "sales": {"red": 2}, "data": {"red": 1}}),
+					_summary(OWN_GSTIN, self.p2, amber=2, areas={"liability": {"amber": 2}}),
+					_summary(OWN_GSTIN_2, self.p1, red=1, areas={"sales": {"red": 1}}),
+					_summary(OWN_GSTIN, self.old, red=9, areas={"sales": {"red": 9}}),  # outside the 12 months
+				],
+				"chain": [],
+				"truncated": False,
+			}
+		)  # fmt: skip
+		gst_sync.store(
+			{
+				"entity": OTHER_PAN,
+				"summary": [
+					_summary(OTHER_GSTIN, self.p1, areas={"reversal": {"red": 1, "explained": 1}}),
+					_summary(OTHER_GSTIN, self.p2, red=1, explained=2),  # an older site: ITC claims' counts only
+				],
+			},
+			{OTHER_PAN},
+		)
+
+	def cell(self, data, pan, gstin, period):
+		[company] = [c for c in data["companies"] if c["pan"] == pan]
+		[row] = [g for g in company["gstins"] if g["gstin"] == gstin]
+		return next(c for c in row["cells"] if c["period"] == period)
+
+	def test_grid_counts_every_area_but_missing_data(self):
+		data = group.grid()
+		cell = self.cell(data, OWN_PAN, OWN_GSTIN, self.p1)
+		self.assertEqual((cell["status"], cell["red"], cell["amber"], cell["missing"]), ("red", 3, 0, 1))
+		self.assertEqual(cell["areas"]["sales"], {"red": 2, "amber": 0, "explained": 0})
+		self.assertEqual((cell["gstr1"], cell["gstr3b"]), ("Overdue", "Not filed"))
+		self.assertEqual(self.cell(data, OWN_PAN, OWN_GSTIN, self.p2)["status"], "amber")
+		other = self.cell(data, OTHER_PAN, OTHER_GSTIN, self.p1)
+		self.assertEqual((other["status"], other["red"]), ("red", 1))
+		old = self.cell(data, OTHER_PAN, OTHER_GSTIN, self.p2)
+		self.assertEqual((old["status"], old["red"], old["gstr1"]), ("red", 1, None))
+		self.assertNotIn("areas", old)
+		none = self.cell(data, OWN_PAN, OWN_GSTIN, periods.shift(self.latest, -3))
+		self.assertEqual((none["status"], none["gstr1"], none["gstr3b"]), ("none", None, None))
+
+	def test_grid_of_one_area(self):
+		sales = group.grid(area="sales")
+		cell = self.cell(sales, OWN_PAN, OWN_GSTIN, self.p1)
+		self.assertEqual((cell["status"], cell["red"], cell["amber"]), ("red", 2, 0))
+		self.assertEqual(self.cell(sales, OWN_PAN, OWN_GSTIN, self.p2)["status"], "ok")  # nothing of sales that month
+		old = self.cell(sales, OTHER_PAN, OTHER_GSTIN, self.p2)
+		self.assertEqual((old["status"], old["red"]), ("none", 0))  # an older site cannot tell sales apart
+		itc = self.cell(group.grid(area="itc"), OTHER_PAN, OTHER_GSTIN, self.p2)
+		self.assertEqual((itc["status"], itc["red"]), ("red", 1))  # its counts are ITC claims'
+		liability = self.cell(group.grid(area="liability"), OWN_PAN, OWN_GSTIN, self.p2)
+		self.assertEqual((liability["status"], liability["amber"]), ("amber", 2))
+		data = self.cell(group.grid(area="data"), OWN_PAN, OWN_GSTIN, self.p1)
+		self.assertEqual((data["status"], data["red"]), ("missing", 1))
+		with self.assertRaises(frappe.ValidationError):
+			group.grid(area="bogus")
+
+	def test_areas_by_company_over_twelve_months(self):
+		data = group.areas()
+		self.assertEqual(data["areas"], list(gst_sync.AREAS))
+		own = next(c for c in data["companies"] if c["pan"] == OWN_PAN)
+		self.assertEqual(own["name"], frappe.db.get_value(ENTITY, OWN_PAN, "company_name"))
+		self.assertEqual(set(own["cells"]), set(gst_sync.AREAS))
+		zero = {"red": 0, "amber": 0, "explained": 0, "periods_red": 0}
+		self.assertEqual(own["cells"]["sales"], {"red": 3, "amber": 0, "explained": 0, "periods_red": 1})  # 2 GSTINs
+		self.assertEqual(own["cells"]["liability"], {**zero, "amber": 2})
+		self.assertEqual(own["cells"]["data"], {**zero, "red": 1, "periods_red": 1})
+		self.assertEqual(own["cells"]["jobwork"], zero)
+		other = next(c for c in data["companies"] if c["pan"] == OTHER_PAN)
+		self.assertEqual((other["name"], other["site_url"]), ("Other Co", "https://other.example.com"))
+		self.assertEqual(other["cells"]["reversal"], {"red": 1, "amber": 0, "explained": 1, "periods_red": 1})
+		self.assertEqual(other["cells"]["itc"], {"red": 1, "amber": 0, "explained": 2, "periods_red": 1})
+
+	def test_areas_need_a_role(self):
+		frappe.set_user("Guest")
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				group.areas()
+		finally:
+			frappe.set_user("Administrator")
