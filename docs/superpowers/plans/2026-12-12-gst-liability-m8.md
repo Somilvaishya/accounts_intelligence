@@ -35,6 +35,12 @@ Same as M6. Plus: amounts in GSTN JSON use keys `txval, iamt, camt, samt, csamt`
 
 New `link.page`: `"gstr3b"`, `"ledger"`.
 
+Exact shapes (pinned 2026-12-12 for the frontend):
+- heads = `{igst, cgst, sgst, cess}` (numbers); heads+taxable adds `taxable`.
+- `interest` and `late_fee` = `{"due": heads | null, "paid": heads | null, "state": "ok" | "short" | "cannot compute" | "na", "why": str | null}` (`na` = not late; `cannot compute` names the missing input in `why`).
+- table `state` words exactly: `"ties"`, `"differs"`, `"unreadable"`, `"na"`.
+- `gstr3b_prepare` = `{"gstin", "period", "3.1": {"a": heads+taxable, "b": …, "c": {"taxable"}, "d": heads+taxable, "e": {"taxable"}}, "3.1.1": {"i": heads+taxable, "ii": heads+taxable}, "3.2": {"unreg": [{pos, taxable, igst}], "comp": […], "uin": […]}, "4": {"A": {"IMPG": heads, "IMPS", "ISRC", "ISD", "OTH"}, "B": {"RUL": heads, "OTH": heads}, "C": heads, "D": {"RUL": heads, "OTH": heads}}, "5": {"gst": {"inter", "intra"}, "nongst": {"inter", "intra"}}, "6.1": {"liability": {"other": heads, "rcm": heads}, "itc_available": heads, "itc_use": {"igst": heads, "cgst": heads, "sgst": heads, "cess": heads}, "cash": {"other": heads, "rcm": heads}}, "notes": [str]}` — `itc_use[credit_head]` = amounts of that credit used against each liability head.
+
 ## Review Focus
 
 1. A RETSUM with Table 4 but no 6.1 → status "Partly unreadable", 6.1 table `unreadable`, D3 for 6.1 only; interest shows "cannot be computed (6.1 not available)", never ₹0.
