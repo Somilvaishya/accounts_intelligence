@@ -97,10 +97,10 @@ export default function Sales() {
 
       {dialog?.kind === "explain" && <ExplainDialog shell={shell} item={dialog.item} onClose={() => setDialog(null)} />}
       {dialog?.kind === "reopen" && (
-        <ConfirmDialog title={`Reopen ${dialog.item.code} · ${dialog.item.reference_name}`} confirm="Reopen" danger onClose={() => setDialog(null)}
+        <ConfirmDialog title={`Reopen ${dialog.item.code} · ${dialog.item.reference_name ?? dialog.item.period ?? dialog.item.gstin}`} confirm="Reopen" danger onClose={() => setDialog(null)}
           run={async () => {
             await reopenReview(dialog.item.review!);
-            shell.notify({ tone: "good", text: `${dialog.item.code} on ${dialog.item.reference_name} is reopened: it counts again.` });
+            shell.notify({ tone: "good", text: `${dialog.item.code} on ${dialog.item.reference_name ?? dialog.item.period ?? dialog.item.gstin} is reopened: it counts again.` });
             shell.refresh();
           }}>
           <p>Take the explanation back? The issue counts again.</p>

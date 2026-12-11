@@ -169,10 +169,10 @@ export default function Issues() {
 
       {dialog?.kind === "explain" && <ExplainDialog shell={shell} item={dialog.item} onClose={() => setDialog(null)} />}
       {dialog?.kind === "reopen" && (
-        <ConfirmDialog title={`Reopen ${dialog.item.code} · ${dialog.item.reference_name}`} confirm="Reopen" danger onClose={() => setDialog(null)}
+        <ConfirmDialog title={`Reopen ${dialog.item.code} · ${dialog.item.reference_name ?? dialog.item.period ?? dialog.item.gstin}`} confirm="Reopen" danger onClose={() => setDialog(null)}
           run={async () => {
             await reopenReview(dialog.item.review!);
-            shell.notify({ tone: "good", text: `${dialog.item.code} on ${dialog.item.reference_name} is reopened: it counts as red again.` });
+            shell.notify({ tone: "good", text: `${dialog.item.code} on ${dialog.item.reference_name ?? dialog.item.period ?? dialog.item.gstin} is reopened: it counts as red again.` });
             shell.refresh();
           }}>
           <p>Take the explanation back? The item counts as red again.</p>
@@ -249,7 +249,7 @@ function Group({ code, items, gross, shell, onDialog }: { code: string; items: R
         <HeadSummary net={net} gross={grossHeads} />
       </div>
       <ul className="divide-y divide-line">
-        {list.map((item) => <Item key={`${item.code}|${item.reference_doctype}|${item.reference_name}|${item.period}`} item={item} shell={shell} onDialog={onDialog} />)}
+        {list.map((item) => <Item key={`${item.code}|${item.reference_doctype}|${item.reference_name ?? item.period ?? item.gstin}|${item.period}`} item={item} shell={shell} onDialog={onDialog} />)}
       </ul>
       {items.length > PER_GROUP && (
         <button className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken" onClick={() => setAll(!all)}>
@@ -373,7 +373,7 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
           {periodRule && item.code !== EXPLAINED_ON_PERIOD && (
             <Link className={linkClass} to={shell.link("/gst/gstr3b", { gstin: item.gstin, period: item.period ?? undefined, tab: "4" })}>GSTR-3B →</Link>
           )}
-          {!bill && !periodRule && !isBill(item.reference_doctype) && item.reference_doctype !== "GST Inward Supply" && (
+          {!bill && !periodRule && item.reference_doctype && item.reference_name && !isBill(item.reference_doctype) && item.reference_doctype !== "GST Inward Supply" && (
             <a className={linkClass} href={deskUrl(item.reference_doctype, item.reference_name)} target="_blank" rel="noreferrer">
               {item.reference_name}<Icon name="external" className="h-3 w-3" />
             </a>

@@ -221,8 +221,9 @@ export interface RedItem {
   section: "current" | "earlier";
   gstin: string;
   period: string | null;
-  reference_doctype: string;
-  reference_name: string;
+  /** Null for an issue of a period or a GSTIN as a whole. */
+  reference_doctype: string | null;
+  reference_name: string | null;
   bill: string | null;
   /** Purchase Invoice, Bill of Entry or ISD Recipient Invoice: the bill's doctype, when there is a bill. */
   bill_doctype: string | null;
@@ -596,24 +597,56 @@ export interface ReversalRow extends Heads {
   journal_entry: string | null;
   reclaim_journal_entry: string | null;
   why: string | null;
-  /** The reversal register row, when one exists: what a reclaim reverses. */
-  name?: string | null;
+  /** The reversal register row (null for a due row with nothing booked): what a reclaim reverses. */
+  register: string | null;
+  register_status: string | null;
+  severity: "red" | "amber" | null;
+  /** The period the reversal was booked in, and the reclaim's. */
+  period: string | null;
+  reclaim_period: string | null;
+  supplier_name: string | null;
+  bill_no: string | null;
+  /** Rule 37: unpaid now (unpaid is at day 180). */
+  unpaid_today?: number | null;
+  /** Rule 37A: whether the supplier filed GSTR-3B for the bill's period; null when not known. */
+  supplier_filed?: boolean | null;
+  /** 17(5): what the filed GSTR-3B shows in 4B(1); null when not filed. */
+  filed_4b1?: Heads | null;
+}
+
+/** A bill the rules cannot judge yet, such as one with no payment ledger entry. */
+export interface ReversalNote {
+  rule: string;
+  gstin: string;
+  severity: "red" | "amber";
+  count: number;
+  bills: string[];
+  message: string;
 }
 
 export interface Reversals {
   rows: ReversalRow[];
-  counts: Record<string, number>;
+  /** Every row whatever the state asked: due, booked, reclaim due, reclaimed, and per rule. */
+  counts: Record<string, number> & { rules?: Record<string, number> };
+  notes: ReversalNote[];
 }
 
 export interface Rule42Month {
   period: string;
   common: Heads;
-  exempt_turnover: number;
-  total_turnover: number;
-  ratio: number;
-  required: Heads;
+  exempt_turnover: number | null;
+  total_turnover: number | null;
+  ratio: number | null;
+  /** The period the ratio is taken from, when not this one. */
+  ratio_from: string | null;
+  required: Heads | null;
+  required_42: Heads | null;
+  required_43: Heads | null;
+  common_43: Heads | null;
   booked: Heads;
-  difference: Heads;
+  difference: Heads | null;
+  /** na, unreadable, due, over, no common credit, booked, ties. */
+  state: string;
 }
 
 export interface Rule42 {
@@ -694,7 +727,7 @@ export const explainItem = (item: RedItem, reason: string, note: string) =>
   call<string>(
     m("explain"),
     {
-      rule: item.code, reference_doctype: item.reference_doctype, reference_name: item.reference_name, reason, note,
+      rule: item.code, reference_doctype: item.reference_doctype ?? undefined, reference_name: item.reference_name ?? undefined, reason, note,
       gstin: item.gstin, period: item.period ?? undefined,
     },
     true,
@@ -735,11 +768,11 @@ export const setFiledTables = (gstin: string, period: string, tables: HandTables
 
 export const getReversals = (gstin?: string, rule?: string, state = "all") => call<Reversals>(m("reversals"), { gstin, rule, state });
 /** Creates a DRAFT "Reversal Of ITC" journal entry for the period; someone checks and submits it in Desk. */
-export const bookReversal = (rule: string, gstin: string, items: { doctype: string; name: string }[], period: string) =>
+export const bookReversal = (rule: string, gstin: string, items: ({ doctype: string; name: string } | { period: string })[], period: string) =>
   call<{ journal_entry: string; rows: string[] }>(m("book_reversal"), { rule, gstin, items: JSON.stringify(items), period }, true);
 /** Creates a DRAFT "Reclaim of ITC Reversal" journal entry for the register rows. */
-export const bookReclaim = (registerNames: string[]) =>
-  call<{ journal_entry: string }>(m("book_reclaim"), { register_names: JSON.stringify(registerNames) }, true);
+export const bookReclaim = (registerNames: string[], period?: string) =>
+  call<{ journal_entry: string }>(m("book_reclaim"), { register_names: JSON.stringify(registerNames), period }, true);
 export const getRule42 = (gstin: string, fy: string) => call<Rule42>(m("rule42"), { gstin, fy });
 
 export const getCloseSteps = (gstin: string, period: string) => call<CloseSteps>(m("close_steps"), { gstin, period });

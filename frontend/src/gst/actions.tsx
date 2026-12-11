@@ -154,7 +154,7 @@ export function ExplainDialog({ shell, item, onClose }: { shell: GstShell; item:
     setError("");
     try {
       await explainItem(item, reason, note.trim());
-      shell.notify({ tone: "good", text: `${item.code} on ${item.reference_name} is explained. It stays listed under Explained.` });
+      shell.notify({ tone: "good", text: `${item.code} on ${item.reference_name ?? item.period ?? item.gstin} is explained. It stays listed under Explained.` });
       shell.refresh();
       onClose();
     } catch (e) {
@@ -163,7 +163,7 @@ export function ExplainDialog({ shell, item, onClose }: { shell: GstShell; item:
     }
   };
   return (
-    <Dialog title={`Explain ${item.code} · ${item.reference_name}`} onClose={onClose} busy={busy} footer={
+    <Dialog title={`Explain ${item.code} · ${item.reference_name ?? item.period ?? item.gstin}`} onClose={onClose} busy={busy} footer={
       <>
         <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button className="btn-primary" onClick={save} disabled={busy || !reason || !note.trim()}>{busy ? "Saving…" : "Explain"}</button>

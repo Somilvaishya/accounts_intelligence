@@ -99,8 +99,8 @@ export function parseJson<T>(text: string | null | undefined): T | null {
 }
 
 /** A document in Desk, on this site. */
-export const deskUrl = (doctype: string, name: string) =>
-  `/app/${doctype.toLowerCase().replace(/ /g, "-")}/${encodeURIComponent(name)}`;
+export const deskUrl = (doctype: string | null | undefined, name: string | null | undefined) =>
+  `/app/${(doctype ?? "").toLowerCase().replace(/ /g, "-")}/${encodeURIComponent(name ?? "")}`;
 
 /** Where each page of the GST section lives. The overview is `home` (it differs on the group server). */
 export function pagePath(page: PageName, home: string) {
@@ -140,7 +140,7 @@ export const STATE_TONE: Record<StepState, Tone> = {
   na: "muted",
 };
 
-export const isBill = (doctype: string) => ["Purchase Invoice", "Bill of Entry", "ISD Recipient Invoice"].includes(doctype);
+export const isBill = (doctype: string | null | undefined) => !!doctype && ["Purchase Invoice", "Bill of Entry", "ISD Recipient Invoice"].includes(doctype);
 
 export const STEP_LABEL: Record<number, string> = {
   1: "Matched",
