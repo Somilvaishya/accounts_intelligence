@@ -779,6 +779,8 @@ export interface Annual {
   complete: boolean;
   /** What the year is missing, in words: months or returns not filed or not downloaded. */
   missing: string[];
+  /** Below this an unreconciled figure is not flagged. */
+  tolerance?: number;
 }
 
 // Register correction of a filed period ------------------------------------------------------------------------

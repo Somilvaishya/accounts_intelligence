@@ -39,6 +39,8 @@ const GSTR9C: [string, string][] = [
   ["9", "9 Tax paid against payable"],
   ["12", "12 ITC: books against GSTR-9"],
 ];
+/** GSTR-9C adjustment lines typed with their sign. */
+const SIGNED = new Set(["5M", "5N", "5O"]);
 /** GSTR-9C lines that hold what is left unreconciled: turnover (5R), taxable turnover (7G), tax (9R), ITC (12F). */
 const UNRECONCILED = new Set(["5R", "7G", "9R", "12F"]);
 
@@ -136,11 +138,11 @@ export default function Annual() {
               {d.computed_on && <>
               <h2 className="pt-1 text-lg font-semibold tracking-tight">GSTR-9</h2>
               {GSTR9.map(([key, title], i) => (
-                <Table key={`9-${key}`} title={title} lines={d.tables[key]} openFirst={i === 0} canEdit={!!boot.can_explain} onEdit={(line, cols) => setDialog({ kind: "edit", line, cols })} />
+                <Table key={`9-${key}`} title={title} lines={d.tables[key]} openFirst={i === 0} tolerance={d.tolerance ?? 1} canEdit={!!boot.can_explain} onEdit={(line, cols) => setDialog({ kind: "edit", line, cols })} />
               ))}
               <h2 className="pt-2 text-lg font-semibold tracking-tight">GSTR-9C</h2>
               {GSTR9C.map(([key, title]) => (
-                <Table key={`9c-${key}`} title={title} lines={d.gstr9c[key]} openFirst canEdit={!!boot.can_explain} onEdit={(line, cols) => setDialog({ kind: "edit", line, cols })} />
+                <Table key={`9c-${key}`} title={title} lines={d.gstr9c[key]} openFirst tolerance={d.tolerance ?? 1} canEdit={!!boot.can_explain} onEdit={(line, cols) => setDialog({ kind: "edit", line, cols })} />
               ))}
               </>}
             </div>
@@ -201,13 +203,14 @@ function Checks({ items, boot, onDialog }: { items: RedItem[]; boot: ReadyBoot; 
   );
 }
 
-function Table({ title, lines, openFirst, canEdit, onEdit }: {
+function Table({ title, lines, openFirst, canEdit, onEdit, tolerance }: {
   title: string; lines: AnnualLine[] | undefined; openFirst?: boolean; canEdit: boolean; onEdit: (line: AnnualLine, cols: readonly Col[]) => void;
+  /** The server's tolerance: an unreconciled line within it is not flagged. */
+  tolerance: number;
 }) {
   const list = lines ?? [];
-  const flagged = list.some((l) => UNRECONCILED.has(l.key) && COLS.some((c) => Math.abs(l[c] ?? 0) >= 1));
+  const flagged = list.some((l) => UNRECONCILED.has(l.key) && COLS.some((c) => Math.abs(l[c] ?? 0) > tolerance));
   const [open, setOpen] = useState((!!openFirst && list.length > 0) || flagged);
-  const tax = list.reduce((t, l) => t + taxOf({ igst: l.igst ?? 0, cgst: l.cgst ?? 0, sgst: l.sgst ?? 0, cess: l.cess ?? 0 }), 0);
   // A column no line of the table has is left out.
   const cols = COLS.filter((c) => list.some((l) => l[c] != null));
   const shown = cols.length ? cols : COLS;
@@ -221,7 +224,6 @@ function Table({ title, lines, openFirst, canEdit, onEdit }: {
           {flagged && <span className="ml-2"><Badge tone="bad">unreconciled</Badge></span>}
         </span>
         <span className="flex items-center gap-2 text-xs tabular-nums text-ink-3">
-          {list.length > 0 && `tax ${rupees(tax)}`}
           <Icon name="chevronDown" className={`h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`} />
         </span>
       </button>
@@ -238,7 +240,7 @@ function Table({ title, lines, openFirst, canEdit, onEdit }: {
             </thead>
             <tbody className="divide-y divide-line">
               {list.map((l) => {
-                const off = UNRECONCILED.has(l.key) && COLS.some((c) => Math.abs(l[c] ?? 0) >= 1);
+                const off = UNRECONCILED.has(l.key) && COLS.some((c) => Math.abs(l[c] ?? 0) > tolerance);
                 const editable = canEdit && l.source === "Manual";
                 return (
                   <tr key={l.key} className={`align-top ${off ? "bg-rose-50/70 dark:bg-rose-500/10" : ""}`}>
@@ -247,7 +249,7 @@ function Table({ title, lines, openFirst, canEdit, onEdit }: {
                       <span className="text-ink-2">{l.label}</span>
                     </td>
                     {shown.map((c) => (
-                      <td key={c} className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${l[c] == null ? "text-ink-3" : off && Math.abs(l[c] ?? 0) >= 1 ? "font-semibold text-rose-700 dark:text-rose-400" : l[c] ? "" : "text-ink-3"}`}>
+                      <td key={c} className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${l[c] == null ? "text-ink-3" : off && Math.abs(l[c] ?? 0) > tolerance ? "font-semibold text-rose-700 dark:text-rose-400" : l[c] ? "" : "text-ink-3"}`}>
                         {amount(l[c])}
                       </td>
                     ))}
@@ -275,9 +277,11 @@ function EditDialog({ shell, gstin, fy, line, onClose, cols }: {
     Object.fromEntries(COLS.map((c) => [c, line[c] == null ? "" : String(line[c])])) as Record<Col, string>);
   const [clear, setClear] = useState(false);
   const valueOf = (text: string) => (text.trim() === "" ? 0 : Number(text.replace(/,/g, "")));
-  const invalid = !clear && cols.some((c) => Number.isNaN(valueOf(values[c])) || valueOf(values[c]) < 0);
-  // A line marked (−) is subtracted by the return: its figures are typed positive.
-  const subtracted = /\((−|-)\)/.test(line.label);
+  // 9C 5M, 5N, 5O ("+/−: type with the sign") take a sign; every other line is typed positive.
+  const signed = SIGNED.has(line.key) || /\(\s*\+\s*\/\s*(−|-)/.test(line.label);
+  const invalid = !clear && cols.some((c) => Number.isNaN(valueOf(values[c])) || (!signed && valueOf(values[c]) < 0));
+  // A line marked "(−" is subtracted by the return: its figures are typed positive.
+  const subtracted = !signed && /\(\s*(−|-)/.test(line.label);
   return (
     <ConfirmDialog title={`${line.key} ${line.label}`} confirm={clear ? "Clear the line" : "Save the line"} danger={clear} disabled={invalid} onClose={onClose}
       run={async () => {
@@ -289,6 +293,7 @@ function EditDialog({ shell, gstin, fy, line, onClose, cols }: {
       }}>
       <p className="text-ink-2">Type the figures for this line, in rupees. Empty means zero. They are kept when the year is worked out again.</p>
       {subtracted && <p className="mt-2 text-amber-700 dark:text-amber-400">This line is subtracted in the return: type it as a positive figure.</p>}
+      {signed && <p className="mt-2 text-ink-2">This line adds or takes away: type it with its sign (a minus for an amount taken away).</p>}
       <div className={`mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 ${clear ? "opacity-40" : ""}`}>
         {cols.map((c) => (
           <label key={c} className="block space-y-1">
@@ -302,7 +307,7 @@ function EditDialog({ shell, gstin, fy, line, onClose, cols }: {
         <input type="checkbox" className="h-4 w-4 accent-[rgb(var(--accent))]" checked={clear} onChange={(e) => setClear(e.target.checked)} />
         Clear this line (no figure typed)
       </label>
-      <ErrorText>{invalid ? "Every figure must be a number, typed positive." : ""}</ErrorText>
+      <ErrorText>{invalid ? (signed ? "Every figure must be a number." : "Every figure must be a number, typed positive.") : ""}</ErrorText>
     </ConfirmDialog>
   );
 }
