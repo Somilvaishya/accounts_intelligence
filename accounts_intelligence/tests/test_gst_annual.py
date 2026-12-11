@@ -38,6 +38,7 @@ class AnnualCase(GSTTestCase):
 		frappe.db.delete(tieout.DOCTYPE)
 		frappe.db.delete("Accounts Intelligence GST Return")
 		frappe.db.delete(DOCTYPE)
+		frappe.db.delete("Accounts Intelligence GST Review", {"reference_doctype": DOCTYPE})
 
 	def tearDown(self):
 		# update_json_for writes files to disk: delete them (the rows go with the rollback)
@@ -379,13 +380,13 @@ class SalesCreditCase(CreditCase):
 		frappe.db.sql("update `tabJournal Entry` set docstatus=2 where company_gstin=%s and docstatus=1", COMPANY_GSTIN)
 		frappe.db.sql("update `tabGL Entry` set is_cancelled=1 where company=%s", COMPANY)
 
-	def sale(self, posting_date="2026-11-10"):
+	def sale(self, posting_date="2026-11-10", **kwargs):
 		from unittest.mock import patch
 
 		from india_compliance.gst_india.utils.tests import create_sales_invoice
 
 		with patch("frappe.enqueue"):
-			return create_sales_invoice(posting_date=posting_date, set_posting_time=1, is_in_state=1)
+			return create_sales_invoice(posting_date=posting_date, set_posting_time=1, is_in_state=1, **kwargs)
 
 
 class TestNextYearAndHSN(SalesCreditCase):
@@ -521,6 +522,16 @@ class TestGSTR9C(SalesCreditCase):
 		self.assertEqual(self.values(result, "9", "9Q", "gstr9c"), self.heads(None, 180, 900, 900))
 		self.assertEqual(self.values(result, "9", "9R", "gstr9c"), self.heads(None, -180, -882, -882))
 
+	def test_one_line_per_rate_whatever_the_price(self):
+		"""GGIL smoke: rows grouped by a column named like the item's price ("rate") split one tax rate in many."""
+		self.sale(posting_date="2026-10-10")
+		self.sale(posting_date="2026-10-11", rate=250)
+		result = self.compute()
+		self.assertEqual([line["key"] for line in result["gstr9c"]["9"]], ["9E", "9P", "9Q", "9R"])
+		self.assertEqual(self.values(result, "9", "9E", "gstr9c"), self.heads(350, 0, 31.5, 31.5))
+		self.assertEqual(len(result["tables"]["17"]), 1)
+		self.assertEqual(result["tables"]["17"][0]["taxable"], 350)
+
 	def test_table_12_itc_per_books_against_gstr9(self):
 		from accounts_intelligence.tests.test_gst_reversal_register import journal
 
@@ -561,3 +572,151 @@ class TestGSTR9C(SalesCreditCase):
 		result = year.set_manual(COMPANY_GSTIN, FY, "6M", {"igst": 3})
 		self.assertTrue(result["computed_on"])
 		self.assertEqual(self.line(result, "6", "6M")["igst"], 3)
+
+
+def year_months():
+	return [f"{m:02d}2026" for m in range(4, 13)] + [f"{m:02d}2027" for m in range(1, 4)]
+
+
+class TestChecksAndAPI(SalesCreditCase):
+	"""Task 5: Y1 / Y2, the issues registry, the endpoints, the CSV, the March close step, the daily job."""
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		super().tearDown()
+
+	def file_year(self, gstr1=True, gstr3b=GSTR3B, gstr2b=False):
+		for period in year_months():
+			if gstr1:
+				self.gstr1(period)
+			if gstr3b is not None:
+				self.gstr3b(period, data=gstr3b)
+			if gstr2b:
+				self.gstr2b(period)
+
+	def checks(self, result, code=None):
+		return {i["document"]: i for i in result["checks"] if not code or i["code"] == code}
+
+	def test_y1_6j_when_every_gstr3b_table_4_is_here(self):
+		self.file_year(gstr1=False)
+		found = self.checks(self.compute())
+		self.assertEqual(set(found), {"6J"})
+		item = found["6J"]
+		self.assertEqual((item["code"], item["area"], item["severity"], item["section"], item["period"]),
+						 ("Y1", "annual", "red", "current", "032027"))  # fmt: skip
+		self.assertEqual((item["reference_doctype"], item["reference_name"]), (DOCTYPE, f"{COMPANY_GSTIN}-{FY}"))
+		self.assertEqual(item["amounts"], {"igst": -1200, "cgst": -7080, "sgst": -7080, "cess": 0})
+		self.assertFalse(item["explained"])
+
+	def test_no_y1_while_a_return_is_missing(self):
+		self.gstr3b("112026")
+		self.assertEqual(self.compute()["checks"], [])
+
+	def test_y1_gstr1_tax_against_table_9(self):
+		self.file_year()
+		found = self.checks(self.compute(), "Y1")
+		self.assertIn("4N-9", found)
+		# 4N: 12 × (54023.4, 376.2, 376.2); Table 9 payable: 12 × (180, 900, 900)
+		self.assertEqual(found["4N-9"]["amounts"], {"igst": 646120.8, "cgst": -6285.6, "sgst": -6285.6, "cess": 0})
+
+	def test_y1_8d_claimed_more_than_gstr2b(self):
+		self.file_year(gstr1=False, gstr2b=True)
+		self.bill()
+		found = self.checks(self.compute(), "Y1")
+		self.assertEqual(found["8D"]["amounts"], {"igst": 0, "cgst": -9, "sgst": -9, "cess": 0})
+
+	def test_y1_9_payable_not_paid(self):
+		short = copy.deepcopy(GSTR3B)
+		short["data"]["tx_pmt"]["pdcash"][0]["cpd"] = 200  # 20 of CGST not paid
+		self.file_year(gstr1=False, gstr3b=short)
+		found = self.checks(self.compute(), "Y1")
+		self.assertEqual(found["9"]["amounts"], {"igst": 0, "cgst": 240, "sgst": 0, "cess": 0})
+
+	def test_y2_turnover_and_itc_once_the_year_is_over(self):
+		self.file_year()
+		self.bill(status="Unclaimed")  # input tax booked, not claimed: 12A 9 / 9, 12E nil
+		self.assertEqual(self.checks(self.compute(), "Y2"), {})  # the year is not over
+		found = self.checks(self.compute(today="2027-12-31"), "Y2")
+		self.assertEqual(set(found), {"5R", "12F"})
+		self.assertIn("5R", found["5R"]["message"])
+		self.assertEqual(found["12F"]["amounts"], {"igst": 0, "cgst": -9, "sgst": -9, "cess": 0})
+		self.assertEqual(found["12F"]["section"], "current")
+
+	def test_checks_reach_the_issues_list_and_can_be_explained(self):
+		from accounts_intelligence.gst import api, issues
+
+		self.file_year(gstr1=False)
+		self.compute()
+		listed = [i for i in issues.items(COMPANY_GSTIN) if i["area"] == "annual"]
+		self.assertEqual([(i["code"], i["document"]) for i in listed], [("Y1", "6J")])
+		api.explain("Y1", DOCTYPE, f"{COMPANY_GSTIN}-{FY}", "Other", "4(A) filed at the full GSTR-2B")
+		self.assertTrue(self.checks(api.annual(COMPANY_GSTIN, FY))["6J"]["explained"])
+
+	def test_endpoints_and_roles(self):
+		from accounts_intelligence.gst import api
+		from accounts_intelligence.tests.test_gst_api import _user
+
+		self.gstr1("112026")
+		frappe.set_user(_user("ai-gst-clerk@example.com", ["Accounts User"]))
+		self.assertIsNone(api.annual(COMPANY_GSTIN, FY)["computed_on"])  # a read never works the year out
+		with self.assertRaises(frappe.PermissionError):
+			api.annual_recompute(COMPANY_GSTIN, FY)
+		with self.assertRaises(frappe.PermissionError):
+			api.annual_manual(COMPANY_GSTIN, FY, "8E", json.dumps({"cgst": 1}))
+		frappe.set_user("Administrator")
+		frappe.set_user(_user("ai-gst-ai-manager@example.com", ["Accounts Intelligence Manager"]))
+		with self.assertRaises(frappe.PermissionError):
+			api.annual_recompute(COMPANY_GSTIN, FY)
+		result = api.annual_manual(COMPANY_GSTIN, FY, "8E", json.dumps({"cgst": 1}))
+		self.assertEqual(self.line(result, "8", "8E")["cgst"], 1)
+		frappe.set_user("Administrator")
+		frappe.set_user(_user("ai-gst-manager@example.com", ["Accounts Manager"]))
+		result = api.annual_recompute(COMPANY_GSTIN, FY)
+		self.assertEqual(self.line(result, "4", "4B")["taxable"], 1000)
+		self.assertEqual(self.line(result, "8", "8E")["cgst"], 1)
+		with self.assertRaises(frappe.ValidationError):
+			api.annual(COMPANY_GSTIN, "2026")
+		with self.assertRaises(frappe.ValidationError):
+			api.annual("27AAAAA0000A1Z5", FY)
+
+	def test_csv_download(self):
+		from accounts_intelligence.gst import api
+
+		self.gstr1("112026")
+		self.compute()
+		api.annual_csv(COMPANY_GSTIN, FY)
+		self.assertEqual(frappe.response["type"], "download")
+		self.assertEqual(frappe.response["filename"], f"GSTR-9 {COMPANY_GSTIN} {FY}.csv")
+		content = frappe.response["filecontent"]
+		self.assertIn("GSTR-9,4,4B,", content)
+		self.assertIn("GSTR-9C,12,12F,", content)
+		self.assertIn("Missing,,,The year is not over", content)
+
+	def test_march_close_step(self):
+		from accounts_intelligence.gst import close
+
+		keys = [s["key"] for s in close.steps(COMPANY_GSTIN, "112026")["steps"]]
+		self.assertNotIn("annual", keys)
+		step = next(s for s in close.steps(COMPANY_GSTIN, "032027")["steps"] if s["key"] == "annual")
+		self.assertEqual((step["state"], step["count"]), ("todo", 1))  # not worked out yet
+		self.assertEqual(step["link"], {"page": "annual", "params": {"gstin": COMPANY_GSTIN, "period": "032027",
+																	 "fy": FY}})  # fmt: skip
+		self.assertIn("due 31 Dec 2027", step["detail"])
+		self.file_year(gstr1=False)
+		self.compute()
+		step = next(s for s in close.steps(COMPANY_GSTIN, "032027")["steps"] if s["key"] == "annual")
+		self.assertEqual((step["state"], step["count"]), ("todo", 1))
+		self.assertIn("Y1 6J", step["detail"])
+		from accounts_intelligence.gst import api
+
+		api.explain("Y1", DOCTYPE, f"{COMPANY_GSTIN}-{FY}", "Other", "x")
+		step = next(s for s in close.steps(COMPANY_GSTIN, "032027")["steps"] if s["key"] == "annual")
+		self.assertEqual(step["state"], "na")  # not complete: the year is not over
+		self.assertIn("Not final yet", step["detail"])
+
+	def test_years_the_daily_job_works_out(self):
+		self.assertEqual(year.years_due("2026-12-12"), [2026])
+		frappe.db.set_single_value(gst.SETTINGS, "gst_start_period", "042025")
+		self.assertEqual(year.years_due("2026-12-12"), [2025, 2026])
+		self.assertEqual(year.years_due("2027-01-05"), [2026])
+		self.assertEqual(year.years_due("2027-04-01"), [2026, 2027])

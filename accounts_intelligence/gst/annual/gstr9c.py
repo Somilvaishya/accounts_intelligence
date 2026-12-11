@@ -18,7 +18,7 @@ from frappe.utils import flt
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import periods
-from accounts_intelligence.gst.annual import BOOKS, COLUMNS, HEADS, MANUAL, figures, year_end
+from accounts_intelligence.gst.annual import BOOKS, COLUMNS, HEADS, MANUAL, add, figures, year_end
 from accounts_intelligence.gst.annual.gstr9 import BASE, resolve, shape, total
 
 COLUMNS_OF = {"5": ("taxable",), "7": ("taxable",), "9": COLUMNS, "12": HEADS}
@@ -117,7 +117,7 @@ def rate_lines(gstin: str, year: int) -> list[dict]:
 	for doctype, rcm in (("Sales Invoice", 0), ("Purchase Invoice", 1)):
 		rows = frappe.db.sql(
 			f"""
-			select ifnull(item.igst_rate, 0) + ifnull(item.cgst_rate, 0) + ifnull(item.sgst_rate, 0) as rate,
+			select round(ifnull(item.igst_rate, 0) + ifnull(item.cgst_rate, 0) + ifnull(item.sgst_rate, 0), 3) as ai_rate,
 				sum(item.taxable_value) as taxable, sum(item.igst_amount) as igst, sum(item.cgst_amount) as cgst,
 				sum(item.sgst_amount) as sgst,
 				sum(ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0)) as cess
@@ -127,21 +127,22 @@ def rate_lines(gstin: str, year: int) -> list[dict]:
 				and doc.posting_date between %(start)s and %(end)s and ifnull(doc.is_reverse_charge, 0) = %(rcm)s
 				and (item.igst_amount != 0 or item.cgst_amount != 0 or item.sgst_amount != 0
 					 or ifnull(item.cess_amount, 0) != 0 or ifnull(item.cess_non_advol_amount, 0) != 0)
-			group by rate
-			order by rate
+			group by ai_rate
 			""",
 			{"doctype": doctype, "gstin": gstin, "rcm": rcm, **_range(year)},
 			as_dict=True,
 		)  # fmt: skip
-		for row in rows:
-			rate = flt(row.rate, 3)
+		merged = {}
+		for row in rows:  # aliases are ai_*: a plain "rate" would group by the item's price column
+			add(merged.setdefault(flt(row.ai_rate, 3), figures(0)), figures(row.taxable, row))
+		for rate, values in merged.items():
 			key = (RCM_KEYS if rcm else RATE_KEYS).get(rate) or f"9 @{rate:g}%{' (RCM)' if rcm else ''}"
 			label = (
 				f"{rate:g}% (reverse charge): the books' bills under reverse charge at this rate"
 				if rcm
 				else f"{rate:g}%: the books' sales at this rate"
 			)
-			found.append({"key": key, "label": label, **figures(row.taxable, row), "source": BOOKS})
+			found.append({"key": key, "label": label, **values, "source": BOOKS})
 	return sorted(found, key=lambda line: line["key"])
 
 

@@ -386,7 +386,34 @@ def gstr1_step(ctx):
 	return _step(ctx, "gstr1", 3, title, TODO, 1, detail, "gstr1")
 
 
-STEPS = [portal_step, matched_step, ims_step, claims_step, others_step, filed_step, tieout_step, sales_step, gstr1_step]
+def annual_step(ctx):
+	"""March's GSTR-3B period (the year's last; a quarterly filer's Jan–Mar): the year's annual return, GSTR-9 / 9C, due
+	31 December after the year. To do while it is not worked out or a check (Y1 / Y2) is open; n/a while the year is
+	not complete (its returns, and the next year's up to October, are not all here); done when complete with no check
+	open. Read as stored: nothing is worked out here."""
+	if ctx.period[:2] != "03":
+		return None
+	from accounts_intelligence.gst.annual import year as annual
+
+	state = annual.state(ctx.gstin, int(ctx.period[2:]) - 1)
+	title = _("Annual return (GSTR-9 / 9C)")
+	fy = state["fy"]
+	head = f"GSTR-9 / 9C for FY {fy} due {state['due'].strftime('%d %b %Y')}."
+	if state["open"]:
+		codes = ", ".join(sorted({f"{i['code']} {i['document']}" for i in state["open"]}))
+		detail = f"{head} {_plural(len(state['open']), 'check')} open: {codes}."
+		return _step(ctx, "annual", 9, title, TODO, len(state["open"]), detail, "annual", fy=fy)
+	if not state["computed"]:
+		return _step(ctx, "annual", 9, title, TODO, 1, f"{head} Not worked out yet: Recompute it on the Annual page.",
+					 "annual", fy=fy)  # fmt: skip
+	if not state["complete"]:
+		first = state["missing"][0] if state["missing"] else ""
+		return _step(ctx, "annual", 9, title, NA, 0, f"{head} Not final yet: {first}", "annual", fy=fy)
+	return _step(ctx, "annual", 9, title, DONE, 0, f"{head} Complete, no check open.", "annual", fy=fy)
+
+
+STEPS = [portal_step, matched_step, ims_step, claims_step, others_step, filed_step, tieout_step, sales_step, gstr1_step,
+		 annual_step]  # fmt: skip
 
 
 def selectable(gstin: str) -> list[str]:

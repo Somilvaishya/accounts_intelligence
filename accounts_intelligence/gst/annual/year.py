@@ -13,8 +13,20 @@ import frappe
 from frappe import _
 from frappe.utils import flt, getdate, now_datetime
 
+from accounts_intelligence import gst
 from accounts_intelligence.gst import periods
-from accounts_intelligence.gst.annual import COLUMNS, DOCTYPE, fy_label, gstr9, gstr9c, name_of, parse_fy
+from accounts_intelligence.gst.annual import (
+	COLUMNS,
+	DOCTYPE,
+	HEADS,
+	due_date,
+	fy_label,
+	gstr9,
+	gstr9c,
+	issue,
+	name_of,
+	parse_fy,
+)
 
 NEVER = "The year is not worked out yet: Recompute works it out from the returns, the register and the books."
 
@@ -81,17 +93,209 @@ def _view(gstin: str, year: int, doc) -> dict:
 	}
 	if not doc or not doc.get("computed_on"):
 		return result
-	stored = _json(doc.tables) or {}
-	manual = _json(doc.manual) or {}
-	tables, values = gstr9.assemble(stored.get("gstr9"), manual)
+	from accounts_intelligence.gst import issues as registry
+
+	tables, gstr9c_tables, found = _assembled(gstin, year, doc)
 	result.update(
 		computed_on=str(doc.computed_on),
 		tables=tables,
-		gstr9c=gstr9c.assemble(stored.get("gstr9c"), values, manual),
+		gstr9c=gstr9c_tables,
+		checks=registry.with_reviews([registry.normalise(item) for item in found]),
 		complete=bool(doc.complete),
 		missing=_json(doc.missing) or [],
 	)
 	return result
+
+
+def _assembled(gstin: str, year: int, doc) -> tuple[dict, dict, list[dict]]:
+	"""(GSTR-9 tables, GSTR-9C tables, the year's checks) of a stored year."""
+	stored = _json(doc.tables) or {}
+	manual = _json(doc.manual) or {}
+	tables, values = gstr9.assemble(stored.get("gstr9"), manual)
+	gstr9c_tables = gstr9c.assemble(stored.get("gstr9c"), values, manual)
+	facts = (stored.get("gstr9") or {}).get("facts") or {}
+	return tables, gstr9c_tables, checks(gstin, year, doc.name, values, gstr9c_tables, facts)
+
+
+# ── checks Y1, Y2 ───────────────────────────────────────────────────────────
+
+
+def _heads_text(values: dict, columns=HEADS) -> str:
+	from accounts_intelligence.gst.red import HEAD_LABEL
+
+	label = {"taxable": "taxable value", **HEAD_LABEL}
+	return ", ".join(f"{label[c]} {flt(values.get(c)):,.2f}" for c in columns if flt(values.get(c))) or "nil"
+
+
+def _minus(a: dict, b: dict) -> dict:
+	return {h: flt(flt(a.get(h)) - flt(b.get(h)), 2) for h in HEADS}
+
+
+def _off(values: dict | None, tolerance: float, columns=HEADS) -> bool:
+	return bool(values) and any(
+		values.get(c) is not None and abs(flt(values.get(c))) >= tolerance for c in columns
+	)
+
+
+def _known(values: dict | None, columns=HEADS) -> bool:
+	return bool(values) and all(values.get(c) is not None for c in columns)
+
+
+def checks(gstin: str, year: int, name: str, values: dict, gstr9c_tables: dict, facts: dict) -> list[dict]:
+	"""Y1: GSTR-9 tables that disagree with the year's returns (6J; 4N against Table 9's tax payable; 8D below nil;
+	Table 9 payable not paid) and Y2: GSTR-9C unreconciled turnover (5R) or ITC (12F), each judged only when every
+	return its figures come from is here (else the year's missing list says what is not). Explaining one covers the
+	year's issues of its code (reference: the year's record)."""
+	tolerance = gst.tolerance()
+	fy = fy_label(year)
+	label = f"GSTR-9 {fy} of {gstin}"
+	section = "earlier" if periods.today() > due_date(year) else "current"
+	common = {"section": section, "reference_doctype": DOCTYPE, "reference_name": name}
+	period = f"03{year + 1}"
+	found = []
+
+	def add(code, key, message, action, amounts):
+		found.append(issue(code, gstin, period, message, action, document=key, amounts=amounts, **common))
+
+	gap = values.get("6J")
+	if facts.get("3b:4") and _known(gap) and _off(gap, tolerance):
+		add("Y1", "6J", f"{label}: 6J — the year's ITC by the register and 4(D)(1) (6I) differs from ITC availed in its "
+			f"GSTR-3B returns (6A2): {_heads_text(gap)}.",
+			"Find the periods whose claims differ (the GSTR-3B tie-out), and items blocked under 17(5) filed net in 4(A); "
+			"report the figures the returns show, or explain.", gap)  # fmt: skip
+	outward, payable = values.get("4N"), values.get("9-payable")
+	if facts.get("gstr1") and facts.get("3b:6.1") and facts.get("3b:3.1d") and _known(outward) and _known(payable):
+		diff = _minus(outward, payable)
+		if _off(diff, tolerance):
+			add("Y1", "4N-9", f"{label}: tax on the year's supplies in GSTR-1 (4N) differs from tax payable in its "
+				f"GSTR-3B returns (Table 9), 4N − 9: {_heads_text(diff)}.",
+				"Pay tax declared in GSTR-1 above GSTR-3B through DRC-03 (with interest), or explain the difference.",
+				diff)  # fmt: skip
+	short = values.get("8D")
+	if facts.get("2b") and facts.get("3b:4") and _known(short):
+		over = {h: min(flt(short.get(h)), 0.0) for h in HEADS}
+		if _off(over, tolerance):
+			add("Y1", "8D", f"{label}: ITC availed (8B + 8C) is more than GSTR-2B shows (8A), 8D: {_heads_text(over)}.",
+				"Check each claim against GSTR-2B: reverse credit with no supplier document (DRC-03), or explain.",
+				over)  # fmt: skip
+	unpaid = values.get("9-unpaid")
+	if facts.get("3b:6.1") and _known(unpaid) and _off(unpaid, tolerance):
+		add("Y1", "9", f"{label}: Table 9 tax payable differs from what was paid in cash and through ITC, payable − paid: "
+			f"{_heads_text(unpaid)}.",
+			"Pay what is short through DRC-03 (with interest), or explain.", unpaid)  # fmt: skip
+	turnover_side = facts.get("over") and facts.get("gstr1") and facts.get("3b:3.1d")
+	five = {line["key"]: line for line in gstr9c_tables.get("5") or []}.get("5R")
+	if turnover_side and five and five["taxable"] is not None and abs(flt(five["taxable"])) >= tolerance:
+		add("Y2", "5R", f"GSTR-9C {fy} of {gstin}: turnover per books after adjustments (5P) differs from GSTR-9 (5Q) by "
+			f"{flt(five['taxable']):,.2f} (5R).",
+			"Type the adjustments that explain it (5B–5O), or explain the rest.", {})  # fmt: skip
+	twelve = {line["key"]: line for line in gstr9c_tables.get("12") or []}.get("12F")
+	if facts.get("over") and facts.get("3b:4") and _known(twelve) and _off(twelve, tolerance):
+		add("Y2", "12F", f"GSTR-9C {fy} of {gstin}: ITC per books (12D) differs from ITC claimed in GSTR-9 (12E): "
+			f"{_heads_text(twelve)} (12F).",
+			"Type ITC booked in other years (12B, 12C), or explain the rest.", {h: twelve[h] for h in HEADS})  # fmt: skip
+	return found
+
+
+def issues(gstin: str | None = None) -> list[dict]:
+	"""Y1 and Y2 of every stored year of the company's GSTINs (or one), from what is stored (nothing worked out)."""
+	if not gst.enabled():
+		return []
+	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
+	if not gstins:
+		return []
+	found = []
+	for doc in frappe.get_all(
+		DOCTYPE,
+		filters={"gstin": ["in", gstins], "computed_on": ["is", "set"]},
+		fields=["name", "gstin", "fy", "tables", "manual", "computed_on", "complete"],
+		order_by="fy",
+	):
+		try:
+			year = parse_fy(doc.fy)
+		except frappe.ValidationError:
+			frappe.clear_last_message()
+			continue
+		found += _assembled(doc.gstin, year, doc)[2]
+	return found
+
+
+def state(gstin: str, year: int) -> dict:
+	"""What the month close says of the year's annual return: {"fy", "due", "computed", "complete", "missing", "open":
+	unexplained checks}."""
+	from accounts_intelligence.gst import issues as registry
+
+	name = name_of(gstin, year)
+	doc = frappe.get_doc(DOCTYPE, name) if frappe.db.exists(DOCTYPE, name) else None
+	result = {"fy": fy_label(year), "due": due_date(year), "computed": False, "complete": False, "missing": [],
+			  "open": []}  # fmt: skip
+	if not doc or not doc.computed_on:
+		return result
+	found = registry.with_reviews([registry.normalise(i) for i in _assembled(gstin, year, doc)[2]])
+	result.update(
+		computed=True, complete=bool(doc.complete), missing=_json(doc.missing) or [],
+		open=[i for i in found if not i["explained"]],
+	)  # fmt: skip
+	return result
+
+
+# ── CSV ─────────────────────────────────────────────────────────────────────
+
+
+def csv_content(gstin: str, fy: str) -> str:
+	"""The year as stored, as CSV: every line of GSTR-9 and 9C (form, table, line, label, taxable value and tax per head,
+	source, typed by hand), then what the year is missing and its checks."""
+	import csv
+	import io
+
+	result = view(gstin, fy)
+	out = io.StringIO()
+	writer = csv.writer(out)
+	writer.writerow([f"GSTR-9 / 9C {result['fy']} of {gstin}", f"worked out {result['computed_on'] or 'never'}",
+					 "complete" if result["complete"] else "not complete"])  # fmt: skip
+	writer.writerow(["Form", "Table", "Line", "Label", "Taxable", "IGST", "CGST", "SGST", "Cess", "Source",
+					 "Typed by hand"])  # fmt: skip
+	for form, tables in (("GSTR-9", result["tables"]), ("GSTR-9C", result["gstr9c"])):
+		for table, lines in tables.items():
+			for line in lines:
+				writer.writerow([form, table, line["key"], line["label"],
+								 *("" if line[c] is None else line[c] for c in COLUMNS), line["source"] or "",
+								 "yes" if line["manual"] else ""])  # fmt: skip
+	for text in result["missing"]:
+		writer.writerow(["Missing", "", "", text])
+	for item in result["checks"]:
+		writer.writerow(["Check", item["code"], item["document"] or "", item["message"],
+						 "", *(item["amounts"].get(h) for h in HEADS), "explained" if item["explained"] else "", ""])  # fmt: skip
+	return out.getvalue()
+
+
+# ── daily ───────────────────────────────────────────────────────────────────
+
+
+def years_due(today=None) -> list[int]:
+	"""The years the daily job works out: the current one, and the one before until its GSTR-9 due date, from the
+	start period's year."""
+	from accounts_intelligence.gst.reversal import rule42
+
+	day = getdate(today) if today else _today()
+	current = day.year if day.month >= 4 else day.year - 1
+	first = rule42.fy_of(gst.start_period())
+	wanted = [current - 1] if day <= due_date(current - 1) else []
+	return [y for y in [*wanted, current] if y >= first]
+
+
+def scheduled_compute():
+	"""Daily: every GSTIN's years due, each on its own (one that fails is logged, the others go on)."""
+	if not gst.enabled():
+		return
+	for gstin in gst.company_gstins(gst.site_company()):
+		for year in years_due():
+			try:
+				compute(gstin, fy_label(year))
+				frappe.db.commit()
+			except Exception:
+				frappe.db.rollback()
+				frappe.log_error(title=f"Accounts Intelligence: GSTR-9 {fy_label(year)} of {gstin} could not be worked out")
 
 
 # ── lines typed by hand ─────────────────────────────────────────────────────

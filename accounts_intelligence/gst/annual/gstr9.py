@@ -51,15 +51,11 @@ QUARTERLY = "Quarterly"
 
 def logs_of(gstin: str, ic_type: str, wanted: list[str]) -> dict:
 	"""{period: India Compliance's GST Return Log} of the GSTIN's returns of the type (GSTR1, GSTR3B) for the periods."""
-	return {
-		log.return_period: log
-		for log in frappe.get_all(
-			IC_LOG,
-			filters={"gstin": gstin, "return_type": ic_type, "return_period": ["in", wanted]},
-			fields=["name", "gstin", "return_period", "filing_status", "filing_date", "filing_preference", "filed",
-					"modified"],
-		)  # fmt: skip
-	}
+	fields = ["name", "gstin", "return_period", "filing_status", "filing_date", "filing_preference", "filed", "modified"]
+	rows = frappe.get_all(
+		IC_LOG, filters={"gstin": gstin, "return_type": ic_type, "return_period": ["in", wanted]}, fields=fields
+	)
+	return {log.return_period: log for log in rows}
 
 
 def return_periods(gstin: str, wanted: list[str], logs: dict) -> tuple[list[str], set[str], list[str]]:
@@ -316,12 +312,13 @@ def hsn_outward(gstr1_data: dict, complete_enough: bool, gstin: str, year: int) 
 
 
 def _hsn_books(doctype: str, gstin: str, year: int) -> list[dict]:
-	"""HSN summary of the year's submitted documents of the GSTIN from the books (India Compliance's item tax fields)."""
+	"""HSN summary of the year's submitted documents of the GSTIN from the books (India Compliance's item tax fields).
+	Aliases are ai_*: a plain "rate" would group by the item's price column."""
 	table = f"{doctype} Item"
 	rows = frappe.db.sql(
 		f"""
-		select item.gst_hsn_code as hsn, item.stock_uom as uqc,
-			ifnull(item.igst_rate, 0) + ifnull(item.cgst_rate, 0) + ifnull(item.sgst_rate, 0) as rate,
+		select item.gst_hsn_code as ai_hsn, item.stock_uom as ai_uqc,
+			round(ifnull(item.igst_rate, 0) + ifnull(item.cgst_rate, 0) + ifnull(item.sgst_rate, 0), 3) as ai_rate,
 			sum(item.stock_qty) as quantity, sum(item.taxable_value) as taxable, sum(item.igst_amount) as igst,
 			sum(item.cgst_amount) as cgst, sum(item.sgst_amount) as sgst,
 			sum(ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0)) as cess,
@@ -330,16 +327,18 @@ def _hsn_books(doctype: str, gstin: str, year: int) -> list[dict]:
 		join `tab{table}` item on item.parent = doc.name and item.parenttype = %(doctype)s
 		where doc.company_gstin = %(gstin)s and doc.docstatus = 1 and ifnull(doc.is_opening, 'No') = 'No'
 			and doc.posting_date between %(start)s and %(end)s
-		group by hsn, uqc, rate
-		order by hsn, uqc, rate
+		group by ai_hsn, ai_uqc, ai_rate
 		""",
 		{"doctype": doctype, "gstin": gstin, "start": periods.to_date(f"04{year}"), "end": year_end(year)},
 		as_dict=True,
 	)  # fmt: skip
-	return [
-		_hsn_line(_hsn_key(r.hsn, r.uqc, r.rate), figures(r.taxable, r), r.description, r.quantity, BOOKS)
-		for r in rows
-	]
+	found = {}
+	for row in rows:
+		key = _hsn_key(row.ai_hsn, row.ai_uqc, row.ai_rate)
+		entry = found.setdefault(key, {"values": zero(), "quantity": 0.0, "description": row.description})
+		add(entry["values"], figures(row.taxable, row))
+		entry["quantity"] += flt(row.quantity)
+	return [_hsn_line(k, e["values"], e["description"], e["quantity"], BOOKS) for k, e in sorted(found.items())]
 
 
 def hsn_inward(gstin: str, year: int) -> list[dict]:
@@ -497,18 +496,18 @@ def _kinds_sql(doctype: str, names: list[str]) -> dict:
 		f"""
 		select item.parent,
 			case when {asset} = 1 then 'capital' when ifnull(item.gst_hsn_code, '') like '99%%' then 'services'
-				else 'inputs' end as kind,
+				else 'inputs' end as ai_kind,
 			{", ".join(heads)}
 		from `tab{table}` item {join}
 		where item.parenttype = %(doctype)s and item.parent in %(names)s
-		group by item.parent, kind
+		group by item.parent, ai_kind
 		""",
 		{"doctype": doctype, "names": names},
 		as_dict=True,
 	)  # fmt: skip
 	found = {}
 	for row in rows:
-		found.setdefault(row.parent, {})[row.kind] = {
+		found.setdefault(row.parent, {})[row.ai_kind] = {
 			"itc": {h: flt(row[f"itc_{h}"], 2) for h in HEADS},
 			"blocked": {h: flt(row[f"blocked_{h}"], 2) for h in HEADS},
 		}
@@ -585,7 +584,7 @@ def register_lines(gstin: str, year: int) -> dict:
 					add(lines[later], figures(None, parts["itc"]))
 	# blocked credit on bills the register does not control (nothing eligible on them): India Compliance's 4(A) and
 	# 4(B)(1) of their posting month
-	for row in frappe.db.sql(
+	uncontrolled = frappe.db.sql_list(
 		"""
 		select pi.name from `tabPurchase Invoice` pi
 		where pi.company_gstin = %(gstin)s and pi.docstatus = 1 and ifnull(pi.is_opening, 'No') = 'No'
@@ -593,9 +592,9 @@ def register_lines(gstin: str, year: int) -> dict:
 			and ifnull(pi.ai_itc_status, '') not in ('Claimed', 'Unclaimed')
 		""",
 		{"gstin": gstin, "reason": SECTION_17_5, "start": start, "end": year_end(year)},
-		as_dict=True,
-	):  # fmt: skip
-		for kind, parts in _kinds_sql("Purchase Invoice", [row.name]).get(row.name, {}).items():
+	)  # fmt: skip
+	for split in _kinds_sql("Purchase Invoice", uncontrolled).values():
+		for kind, parts in split.items():
 			add(lines[_target("6B", kind)], figures(None, parts["blocked"]))
 			add(lines["7E"], figures(None, parts["blocked"]))
 	return lines

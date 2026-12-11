@@ -739,3 +739,58 @@ def mark_itc04_filed(gstin: str, period: str, filed: str | int = 1) -> dict:
 	doc = itc04.mark_filed(gstin, period, bool(done))
 	register.log("Tie-out", doc.doctype, [doc.name], message=f"ITC-04 {period} of {gstin} marked {'filed' if done else 'not filed'}")
 	return {"ok": True, "filed": bool(done)}
+
+
+# ── annual: GSTR-9 and GSTR-9C (gst/annual/) ─────────────────────────────────
+
+
+@frappe.whitelist(methods=["GET"])
+def annual(gstin: str, fy: str) -> dict:
+	"""GSTR-9 and GSTR-9C of the GSTIN's financial year ("2026-2027") as stored: every line with its source, the
+	checks (Y1, Y2), whether the year is complete and what it is missing. Never worked out here (annual_recompute)."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.annual import year
+
+	return year.view(gstin, fy)
+
+
+@frappe.whitelist(methods=["POST"])
+def annual_recompute(gstin: str, fy: str) -> dict:
+	"""Work the year out again from the filed returns, the register, GSTR-2B and the books (lines typed by hand stay);
+	stores the result: the claim roles."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.annual import DOCTYPE, name_of, parse_fy, year
+
+	result = year.compute(gstin, fy)
+	register.log("Tie-out", DOCTYPE, [name_of(gstin, parse_fy(fy))], message=f"GSTR-9 / 9C {fy} of {gstin} worked out")
+	return result
+
+
+@frappe.whitelist(methods=["POST"])
+def annual_manual(gstin: str, fy: str, key: str, values: str | dict | None = None) -> dict:
+	"""Type a line the returns cannot give (values: {taxable, igst, cgst, sgst, cess}; {} takes it back)."""
+	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.annual import DOCTYPE, name_of, parse_fy, year
+
+	parsed = frappe.parse_json(values) if isinstance(values, str) else values
+	result = year.set_manual(gstin, fy, key, parsed)
+	register.log(
+		"Tie-out", DOCTYPE, [name_of(gstin, parse_fy(fy))], message=f"GSTR-9 / 9C {fy} of {gstin}: line {key} typed by hand"
+	)
+	return result
+
+
+@frappe.whitelist(methods=["GET"])
+def annual_csv(gstin: str, fy: str):
+	"""The year as stored, as a CSV file download."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.annual import fy_label, parse_fy, year
+
+	content = year.csv_content(gstin, fy)
+	frappe.response["filename"] = f"GSTR-9 {gstin} {fy_label(parse_fy(fy))}.csv"
+	frappe.response["filecontent"] = content
+	frappe.response["type"] = "download"

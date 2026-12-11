@@ -300,11 +300,14 @@ scheduler_events = {
 		# GST reversals: the register's status follows payments (Rule 37) and GSTR-2A (Rule 37A) (gst/reversal/view.py).
 		"accounts_intelligence.gst.reversal.view.scheduled_sync",
 	],
-	# GST: work out GSTR-1 books against the filed return again where needed (gst/sales/gstr1.py), and every table of
-	# each filed GSTR-3B against the books (gst/liability/gstr3b.py).
+	# GST: work out GSTR-1 books against the filed return again where needed (gst/sales/gstr1.py), every table of
+	# each filed GSTR-3B against the books (gst/liability/gstr3b.py), and the annual return.
 	"daily_long": [
 		"accounts_intelligence.gst.sales.gstr1.scheduled_compute",
 		"accounts_intelligence.gst.liability.gstr3b.scheduled_compute",
+		# GST: each GSTIN's annual return (GSTR-9 / 9C) of the current year and, until its due date, the year before
+		# (gst/annual/year.py).
+		"accounts_intelligence.gst.annual.year.scheduled_compute",
 	],
 }
 
