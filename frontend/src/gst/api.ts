@@ -908,6 +908,7 @@ export const getSuppliers = (gstin?: string) => call<Suppliers>(m("suppliers"), 
 
 export const getAnnual = (gstin: string, fy: string) => call<Annual>(m("annual"), { gstin, fy });
 export const recomputeAnnual = (gstin: string, fy: string) => call<Annual>(m("annual_recompute"), { gstin, fy }, true);
+/** Empty values clear the line. */
 export const setAnnualManual = (gstin: string, fy: string, key: string, values: Partial<Record<"taxable" | Head, number>>) =>
   call<Annual>(m("annual_manual"), { gstin, fy, key, values: JSON.stringify(values) }, true);
 /** The year as CSV: a file download, not JSON. */

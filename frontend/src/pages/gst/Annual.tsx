@@ -39,8 +39,8 @@ const GSTR9C: [string, string][] = [
   ["9", "9 Tax paid against payable"],
   ["12", "12 ITC: books against GSTR-9"],
 ];
-/** GSTR-9C lines that hold what is left unreconciled. */
-const UNRECONCILED = new Set(["5Q", "12F"]);
+/** GSTR-9C lines that hold what is left unreconciled: turnover (5R), taxable turnover (7G), tax (9R), ITC (12F). */
+const UNRECONCILED = new Set(["5R", "7G", "9R", "12F"]);
 
 const SOURCE_TONE: Record<string, Tone> = { Manual: "explained", Books: "muted", Register: "muted", "GSTR-2B": "muted", "GSTR-1 filed": "muted", "GSTR-3B filed": "muted" };
 const COLS = ["taxable", ...HEADS] as const;
@@ -53,7 +53,7 @@ const fyOf = (period: string) => {
   return { key: `${y.from.slice(2)}-${y.to.slice(2)}`, label: y.label };
 };
 
-type Dialog = { kind: "edit"; line: AnnualLine } | { kind: "explain"; item: RedItem } | { kind: "reopen"; item: RedItem };
+type Dialog = { kind: "edit"; line: AnnualLine; cols: readonly Col[] } | { kind: "explain"; item: RedItem } | { kind: "reopen"; item: RedItem };
 
 export default function Annual() {
   const shell = useGst();
@@ -120,7 +120,10 @@ export default function Annual() {
             <div className={`space-y-4 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
               {!d.complete && (
                 <section className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
-                  <p className="font-semibold">The year is not complete: the figures below are not final</p>
+                  <p className="font-semibold">
+                    {d.computed_on ? "The year is not complete: the figures below are not final" : "The year is not worked out yet"}
+                  </p>
+
                   {d.missing.length > 0 && (
                     <ul className="mt-1 list-disc space-y-0.5 pl-5">
                       {d.missing.map((m, i) => <li key={i}>{humanize(m)}</li>)}
@@ -128,21 +131,24 @@ export default function Annual() {
                   )}
                 </section>
               )}
-              <Checks items={d.checks} boot={boot} onDialog={setDialog} />
+              {/* Nothing to check or show until the year is built: no green "agree" on an empty year. */}
+              {d.computed_on && <Checks items={d.checks} boot={boot} onDialog={setDialog} />}
+              {d.computed_on && <>
               <h2 className="pt-1 text-lg font-semibold tracking-tight">GSTR-9</h2>
               {GSTR9.map(([key, title], i) => (
-                <Table key={`9-${key}`} title={title} lines={d.tables[key]} openFirst={i === 0} canEdit={!!boot.can_explain} onEdit={(line) => setDialog({ kind: "edit", line })} />
+                <Table key={`9-${key}`} title={title} lines={d.tables[key]} openFirst={i === 0} canEdit={!!boot.can_explain} onEdit={(line, cols) => setDialog({ kind: "edit", line, cols })} />
               ))}
               <h2 className="pt-2 text-lg font-semibold tracking-tight">GSTR-9C</h2>
               {GSTR9C.map(([key, title]) => (
-                <Table key={`9c-${key}`} title={title} lines={d.gstr9c[key]} openFirst canEdit={!!boot.can_explain} onEdit={(line) => setDialog({ kind: "edit", line })} />
+                <Table key={`9c-${key}`} title={title} lines={d.gstr9c[key]} openFirst canEdit={!!boot.can_explain} onEdit={(line, cols) => setDialog({ kind: "edit", line, cols })} />
               ))}
+              </>}
             </div>
           )}
         </>
       )}
 
-      {dialog?.kind === "edit" && <EditDialog shell={shell} gstin={gstin} fy={fy} line={dialog.line} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "edit" && <EditDialog shell={shell} gstin={gstin} fy={fy} line={dialog.line} cols={dialog.cols} onClose={() => setDialog(null)} />}
       {dialog?.kind === "explain" && <ExplainDialog shell={shell} item={dialog.item} onClose={() => setDialog(null)} />}
       {dialog?.kind === "reopen" && (
         <ConfirmDialog title={`Reopen ${dialog.item.code}`} confirm="Reopen" danger onClose={() => setDialog(null)}
@@ -196,13 +202,16 @@ function Checks({ items, boot, onDialog }: { items: RedItem[]; boot: ReadyBoot; 
 }
 
 function Table({ title, lines, openFirst, canEdit, onEdit }: {
-  title: string; lines: AnnualLine[] | undefined; openFirst?: boolean; canEdit: boolean; onEdit: (line: AnnualLine) => void;
+  title: string; lines: AnnualLine[] | undefined; openFirst?: boolean; canEdit: boolean; onEdit: (line: AnnualLine, cols: readonly Col[]) => void;
 }) {
   const list = lines ?? [];
   const flagged = list.some((l) => UNRECONCILED.has(l.key) && COLS.some((c) => Math.abs(l[c] ?? 0) >= 1));
   const [open, setOpen] = useState((!!openFirst && list.length > 0) || flagged);
   const tax = list.reduce((t, l) => t + taxOf({ igst: l.igst ?? 0, cgst: l.cgst ?? 0, sgst: l.sgst ?? 0, cess: l.cess ?? 0 }), 0);
-  const manual = list.filter((l) => l.manual || l.source === "Manual").length;
+  // A column no line of the table has is left out.
+  const cols = COLS.filter((c) => list.some((l) => l[c] != null));
+  const shown = cols.length ? cols : COLS;
+  const manual = list.filter((l) => l.source === "Manual").length;
   return (
     <section className="card overflow-hidden">
       <button type="button" className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-3 text-left hover:bg-sunken/40" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -218,11 +227,11 @@ function Table({ title, lines, openFirst, canEdit, onEdit }: {
       </button>
       {open && (
         <div className="overflow-x-auto border-t border-line">
-          <table className="w-full min-w-[860px] text-sm">
+          <table className="w-full text-sm" style={{ minWidth: `${420 + shown.length * 110}px` }}>
             <thead className="bg-sunken/60">
               <tr className="caps">
                 <th className="px-4 py-2 text-left font-semibold">Line</th>
-                {COLS.map((c) => <th key={c} className="px-3 py-2 text-right font-semibold">{COL_LABEL[c]}</th>)}
+                {shown.map((c) => <th key={c} className="px-3 py-2 text-right font-semibold">{COL_LABEL[c]}</th>)}
                 <th className="px-3 py-2 text-left font-semibold">From</th>
                 <th className="px-3 py-2" />
               </tr>
@@ -230,26 +239,26 @@ function Table({ title, lines, openFirst, canEdit, onEdit }: {
             <tbody className="divide-y divide-line">
               {list.map((l) => {
                 const off = UNRECONCILED.has(l.key) && COLS.some((c) => Math.abs(l[c] ?? 0) >= 1);
-                const editable = canEdit && (l.manual || l.source === "Manual");
+                const editable = canEdit && l.source === "Manual";
                 return (
                   <tr key={l.key} className={`align-top ${off ? "bg-rose-50/70 dark:bg-rose-500/10" : ""}`}>
                     <td className="px-4 py-2">
                       <span className={`mr-1.5 font-semibold tabular-nums ${off ? "text-rose-700 dark:text-rose-400" : ""}`}>{l.key}</span>
                       <span className="text-ink-2">{l.label}</span>
                     </td>
-                    {COLS.map((c) => (
+                    {shown.map((c) => (
                       <td key={c} className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${l[c] == null ? "text-ink-3" : off && Math.abs(l[c] ?? 0) >= 1 ? "font-semibold text-rose-700 dark:text-rose-400" : l[c] ? "" : "text-ink-3"}`}>
                         {amount(l[c])}
                       </td>
                     ))}
                     <td className="px-3 py-2">{l.source ? <Badge tone={SOURCE_TONE[l.source] ?? "muted"}>{l.source}</Badge> : <span className="text-ink-3">—</span>}</td>
                     <td className="px-3 py-2 text-right">
-                      {editable && <button className="btn h-7 px-2 text-xs" onClick={() => onEdit(l)}>Edit</button>}
+                      {editable && <button className="btn h-7 px-2 text-xs" onClick={() => onEdit(l, shown)}>Edit</button>}
                     </td>
                   </tr>
                 );
               })}
-              {!list.length && <tr><td colSpan={8} className="px-4 py-6 text-center text-ink-3">Nothing in this table for the year.</td></tr>}
+              {!list.length && <tr><td colSpan={shown.length + 3} className="px-4 py-6 text-center text-ink-3">Nothing in this table for the year.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -259,29 +268,41 @@ function Table({ title, lines, openFirst, canEdit, onEdit }: {
 }
 
 /** A line the returns cannot give, typed by hand: kept when the year is worked out again. */
-function EditDialog({ shell, gstin, fy, line, onClose }: { shell: GstShell; gstin: string; fy: string; line: AnnualLine; onClose: () => void }) {
+function EditDialog({ shell, gstin, fy, line, onClose, cols }: {
+  shell: GstShell; gstin: string; fy: string; line: AnnualLine; onClose: () => void; cols: readonly Col[];
+}) {
   const [values, setValues] = useState<Record<Col, string>>(() =>
     Object.fromEntries(COLS.map((c) => [c, line[c] == null ? "" : String(line[c])])) as Record<Col, string>);
+  const [clear, setClear] = useState(false);
   const valueOf = (text: string) => (text.trim() === "" ? 0 : Number(text.replace(/,/g, "")));
-  const invalid = COLS.some((c) => Number.isNaN(valueOf(values[c])));
+  const invalid = !clear && cols.some((c) => Number.isNaN(valueOf(values[c])) || valueOf(values[c]) < 0);
+  // A line marked (−) is subtracted by the return: its figures are typed positive.
+  const subtracted = /\((−|-)\)/.test(line.label);
   return (
-    <ConfirmDialog title={`${line.key} ${line.label}`} confirm="Save the line" disabled={invalid} onClose={onClose}
+    <ConfirmDialog title={`${line.key} ${line.label}`} confirm={clear ? "Clear the line" : "Save the line"} danger={clear} disabled={invalid} onClose={onClose}
       run={async () => {
-        await setAnnualManual(gstin, fy, line.key, Object.fromEntries(COLS.map((c) => [c, valueOf(values[c])])));
-        shell.notify({ tone: "good", text: `Line ${line.key} of FY ${fy} (${gstin}) saved by hand: it stays when the year is worked out again.` });
+        await setAnnualManual(gstin, fy, line.key, clear ? {} : Object.fromEntries(cols.map((c) => [c, valueOf(values[c])])));
+        shell.notify({ tone: "good", text: clear
+          ? `Line ${line.key} of FY ${fy} (${gstin}) is cleared.`
+          : `Line ${line.key} of FY ${fy} (${gstin}) saved by hand: it stays when the year is worked out again.` });
         shell.refresh();
       }}>
       <p className="text-ink-2">Type the figures for this line, in rupees. Empty means zero. They are kept when the year is worked out again.</p>
-      <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
-        {COLS.map((c) => (
+      {subtracted && <p className="mt-2 text-amber-700 dark:text-amber-400">This line is subtracted in the return: type it as a positive figure.</p>}
+      <div className={`mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 ${clear ? "opacity-40" : ""}`}>
+        {cols.map((c) => (
           <label key={c} className="block space-y-1">
             <span className="caps">{COL_LABEL[c]}</span>
             <input className={`field w-full text-right tabular-nums ${Number.isNaN(valueOf(values[c])) ? "border-rose-400" : ""}`} inputMode="decimal"
-              value={values[c]} onChange={(e) => setValues((v) => ({ ...v, [c]: e.target.value }))} />
+              value={values[c]} disabled={clear} onChange={(e) => setValues((v) => ({ ...v, [c]: e.target.value }))} />
           </label>
         ))}
       </div>
-      <ErrorText>{invalid ? "Every figure must be a number." : ""}</ErrorText>
+      <label className="mt-3 flex items-center gap-2 text-sm">
+        <input type="checkbox" className="h-4 w-4 accent-[rgb(var(--accent))]" checked={clear} onChange={(e) => setClear(e.target.checked)} />
+        Clear this line (no figure typed)
+      </label>
+      <ErrorText>{invalid ? "Every figure must be a number, typed positive." : ""}</ErrorText>
     </ConfirmDialog>
   );
 }
