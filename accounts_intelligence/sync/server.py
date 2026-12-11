@@ -166,6 +166,10 @@ def sync_handler(request) -> dict:
 	}
 	if "internal" in request.data:
 		reply["internal"] = internal_transfers.store(request.data["internal"], own)
+	if "gst" in request.data:
+		from accounts_intelligence.gst import gst_sync
+
+		reply["gst"] = gst_sync.store(request.data["gst"], own)
 	if "check" in request.data:
 		reply["differences"], values["last_check"] = _check(
 			request.data["check"], own, site_rules(request.row.name)["sync_from"]
