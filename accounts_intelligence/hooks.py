@@ -315,4 +315,6 @@ doc_events = {
 	"Purchase Invoice": _GST_BILL_EVENTS,
 	"Bill of Entry": _GST_BILL_EVENTS,
 	"ISD Recipient Invoice": _GST_BILL_EVENTS,
+	# When IMS rows last arrived for each GSTIN (gst/stamps.py): India Compliance keeps no such time.
+	"GST Inward Supply": {"on_update": "accounts_intelligence.gst.stamps.on_inward_update"},
 }

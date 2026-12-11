@@ -81,3 +81,20 @@ def start_period() -> str:
 def tolerance() -> float:
 	"""Largest difference per tax head treated as equal, in rupees. Default ₹1."""
 	return flt(frappe.db.get_single_value(SETTINGS, "gst_tolerance")) or 1.0
+
+
+def company_gstins(company: str) -> list[str]:
+	"""The company's GSTINs, from its addresses (read directly: no user permission applies)."""
+	if not company:
+		return []
+	return frappe.db.sql_list(
+		"""
+		select distinct address.gstin
+		from `tabAddress` address
+		join `tabDynamic Link` link on link.parent = address.name and link.parenttype = 'Address'
+		where link.link_doctype = 'Company' and link.link_name = %s
+			and ifnull(address.gstin, '') != '' and address.disabled = 0
+		order by address.gstin
+		""",
+		company,
+	)

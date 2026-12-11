@@ -27,7 +27,7 @@ from india_compliance.gst_india.doctype.purchase_reconciliation_tool.purchase_re
 )
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import periods, register
+from accounts_intelligence.gst import periods, register, stamps
 
 IC_IMS = "india_compliance.gst_india.doctype.gst_invoice_management_system.gst_invoice_management_system"
 GUARDED_CLASSIFICATIONS = frozenset({"B2B", "CDNR"})
@@ -217,16 +217,22 @@ def _ic():
 	return importlib.import_module(IC_IMS)
 
 
+def _uploaded(company_gstin, result):
+	if gst.enabled():
+		stamps.stamp(company_gstin, "last_ims_upload")
+	return result
+
+
 @frappe.whitelist()
 def save_invoices(company_gstin: str, *args, **kwargs):
 	_guard_upload(company_gstin)
-	return _ic().save_invoices(company_gstin, *args, **kwargs)
+	return _uploaded(company_gstin, _ic().save_invoices(company_gstin, *args, **kwargs))
 
 
 @frappe.whitelist()
 def reset_invoices(company_gstin: str, *args, **kwargs):
 	_guard_upload(company_gstin)
-	return _ic().reset_invoices(company_gstin, *args, **kwargs)
+	return _uploaded(company_gstin, _ic().reset_invoices(company_gstin, *args, **kwargs))
 
 
 @frappe.whitelist()
