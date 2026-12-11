@@ -7,6 +7,7 @@
 	D5  an open period's GSTR-2B is older than the last IMS upload (regenerate and download it again)
 	D6  no valid portal session for the GSTIN: pulls stop
 	D7  a queued download still waiting after 24 hours
+	D8  a GSTIN of another PAN on a company address: not counted as the company's (company-wide list only)
 D3 (filed GSTR-3B figures not downloaded) comes with the filed-period record. Any D item on a period means
 that period cannot show as fine.
 """
@@ -28,8 +29,9 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 		return []
 	company = gst.site_company()
 	gstins = [gstin] if gstin else gst.company_gstins(company)
+	setup = [] if gstin else _foreign_items(company)
 	if not gstins:
-		return []
+		return setup
 	today = getdate(today) if today else getdate()
 	now = now_datetime()
 	start = gst.start_period()
@@ -67,7 +69,7 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 	):
 		credentials.setdefault(c.gstin, c)
 
-	out = []
+	out = setup
 	with periods.cached():
 		for g in gstins:
 			for p in months:
@@ -87,6 +89,20 @@ def _item(code, gstin, period, message, action, severity="red"):
 		"message": message,
 		"action": action,
 	}
+
+
+def _foreign_items(company) -> list[dict]:
+	"""D8: GSTINs on the company's addresses that belong to another PAN (gst.foreign_gstins)."""
+	pan = gst.company_pan(company)
+	return [
+		_item(
+			"D8", row["gstin"], None,
+			f"GSTIN {row['gstin']} on address(es) {', '.join(row['addresses'])} belongs to PAN {row['pan']}, not "
+			f"the company's PAN {pan}: it is not counted as the company's.",
+			"Remove the GSTIN from the address, or unlink the address from the company.",
+		)
+		for row in gst.foreign_gstins(company)
+	]  # fmt: skip
 
 
 def _following(period, day) -> datetime.date:

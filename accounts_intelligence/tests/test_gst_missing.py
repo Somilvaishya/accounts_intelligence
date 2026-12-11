@@ -130,6 +130,31 @@ class TestMissing(GSTTestCase):
 		frappe.db.set_value("GSTR Import Log", {"request_id": "R1"}, "request_time", now_datetime())
 		self.assertEqual(self.codes("D7", "102026", today=None), [])
 
+	def test_d8_lists_foreign_gstin(self):
+		"""A GSTIN of another PAN on a company address is a setup warning in the company-wide list only."""
+		from accounts_intelligence.tests.gst_helpers import SUPPLIER_GSTIN
+		from accounts_intelligence.tests.test_gst_company import _company_address
+
+		address = _company_address(SUPPLIER_GSTIN)
+		try:
+			found = [i for i in missing.items(today="2026-12-21") if i["code"] == "D8"]
+			self.assertEqual(len(found), 1)
+			item = found[0]
+			self.assertEqual((item["gstin"], item["period"], item["severity"]), (SUPPLIER_GSTIN, None, "red"))
+			pan = frappe.db.get_value("Company", COMPANY, "pan").upper()
+			self.assertEqual(
+				item["message"],
+				f"GSTIN {SUPPLIER_GSTIN} on address(es) {address} belongs to PAN {SUPPLIER_GSTIN[2:12]}, not the "
+				f"company's PAN {pan}: it is not counted as the company's.",
+			)
+			self.assertEqual(
+				item["action"], "Remove the GSTIN from the address, or unlink the address from the company."
+			)
+			self.assertEqual(set(item), set(self.codes("D1")[0]))  # same keys as every D item
+			self.assertEqual(self.codes("D8"), [])  # not in one GSTIN's list
+		finally:
+			frappe.delete_doc("Address", address, force=True, ignore_permissions=True)
+
 	def test_disabled_returns_nothing(self):
 		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)
 		self.assertEqual(missing.items(gstin=COMPANY_GSTIN), [])

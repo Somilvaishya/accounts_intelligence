@@ -97,6 +97,32 @@ class TestViews(GSTTestCase):
 		self.assertIn("missing", overview)
 		self.assertIn("red", overview["gstins"][0])
 
+	def test_overview_setup_lists_foreign_gstins(self):
+		from accounts_intelligence.tests.gst_helpers import SUPPLIER_GSTIN
+		from accounts_intelligence.tests.test_gst_company import _company_address
+
+		self.assertEqual(views.overview()["setup"], [])
+		address = _company_address(SUPPLIER_GSTIN)
+		try:
+			self.assertEqual(
+				views.overview()["setup"],
+				[{"gstin": SUPPLIER_GSTIN, "pan": SUPPLIER_GSTIN[2:12], "addresses": [address]}],
+			)
+			# a GSTIN of another PAN is not the company's: endpoints taking a GSTIN refuse it
+			for call in (
+				lambda: api.overview(SUPPLIER_GSTIN),
+				lambda: api.claims("Unclaimed", SUPPLIER_GSTIN),
+				lambda: api.red_list(SUPPLIER_GSTIN),
+				lambda: api.missing_data(SUPPLIER_GSTIN),
+				lambda: api.filed_periods(SUPPLIER_GSTIN),
+				lambda: api.portal_status(SUPPLIER_GSTIN),
+				lambda: api.table4(SUPPLIER_GSTIN, this_period()),
+			):
+				with self.assertRaisesRegex(frappe.ValidationError, "is not a GSTIN of this company"):
+					call()
+		finally:
+			frappe.delete_doc("Address", address, force=True, ignore_permissions=True)
+
 	def test_bill_detail(self):
 		bill = self.ready()
 		detail = views.bill("Purchase Invoice", bill.name)

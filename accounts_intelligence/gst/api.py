@@ -151,6 +151,12 @@ def _own_gstin(gstin: str):
 		frappe.throw(_("{0} is not a GSTIN of this company.").format(gstin))
 
 
+def _gstin_arg(gstin: str | None):
+	"""An optional GSTIN filter must be one of the company's own (a GSTIN of another PAN is refused)."""
+	if gstin:
+		_own_gstin(gstin)
+
+
 def _pulls_on():
 	"""Nothing reaches the GST portal unless "Pull from GST Portal" is on (spec section 10)."""
 	from accounts_intelligence import gst
@@ -221,6 +227,7 @@ def dashboard_boot() -> dict:
 @frappe.whitelist(methods=["GET"])
 def overview(gstin: str | None = None, from_period: str | None = None, to_period: str | None = None) -> dict:
 	require(VIEW_ROLES)
+	_gstin_arg(gstin)
 	from accounts_intelligence.gst import views
 
 	return views.overview(gstin, from_period, to_period)
@@ -231,6 +238,7 @@ def claims(
 	tab: str, gstin: str | None = None, from_period: str | None = None, to_period: str | None = None
 ) -> dict:
 	require(VIEW_ROLES)
+	_gstin_arg(gstin)
 	from accounts_intelligence.gst import views
 
 	return views.claims(tab, gstin, from_period, to_period)
@@ -256,6 +264,7 @@ def table4(gstin: str, period: str) -> dict:
 @frappe.whitelist(methods=["GET"])
 def red_list(gstin: str | None = None) -> dict:
 	require(VIEW_ROLES)
+	_gstin_arg(gstin)
 	from accounts_intelligence.gst import red
 
 	items = red.items(gstin)
@@ -265,6 +274,7 @@ def red_list(gstin: str | None = None) -> dict:
 @frappe.whitelist(methods=["GET"])
 def missing_data(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
+	_gstin_arg(gstin)
 	from accounts_intelligence.gst import missing
 
 	return missing.items(gstin)
@@ -273,6 +283,7 @@ def missing_data(gstin: str | None = None) -> list:
 @frappe.whitelist(methods=["GET"])
 def filed_periods(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
+	_gstin_arg(gstin)
 	from accounts_intelligence.gst import views
 
 	return views.periods_list(gstin)
@@ -281,6 +292,7 @@ def filed_periods(gstin: str | None = None) -> list:
 @frappe.whitelist(methods=["GET"])
 def portal_status(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
+	_gstin_arg(gstin)
 	from accounts_intelligence.gst import views
 
 	return views.portal(gstin)

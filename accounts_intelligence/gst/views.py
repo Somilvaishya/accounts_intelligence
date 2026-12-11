@@ -267,6 +267,8 @@ def overview(gstin=None, from_period=None, to_period=None) -> dict:
 		"gstins": result,
 		"overall": {"tiles": tiles(lambda r: True), "red": red_counts(reds), "missing": len(gaps)},
 		"missing": gaps,
+		# GSTINs of another PAN on the company's addresses (setup warning D8): not counted anywhere else.
+		"setup": gst.foreign_gstins(gst.site_company()) if gst.enabled() else [],
 	}
 
 
