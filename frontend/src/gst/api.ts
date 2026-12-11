@@ -280,7 +280,7 @@ export interface PortalStatus extends GstinRef {
 }
 
 // Month close, next actions ---------------------------------------------------------------------------------
-export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal"] as const;
+export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales"] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** A screen and its query string: gstin, period, tab, view, rule. */
@@ -377,6 +377,85 @@ export interface MatchCandidate extends Heads {
   why: string | null;
 }
 
+// Sales: GSTR-1, e-invoice, e-way bill, HSN --------------------------------------------------------------------
+export const GSTR1_STATUSES = ["Not due", "Due", "Overdue", "Filed – no data", "Ties", "Differs", "Not computed"] as const;
+export type Gstr1Status = (typeof GSTR1_STATUSES)[number];
+
+/** Tax per head and the taxable value. */
+export interface TaxableHeads extends Heads {
+  taxable: number;
+}
+
+export interface Gstr1Period {
+  gstin: string;
+  /** The GSTIN's state, such as "Haryana". */
+  state: string;
+  period: string;
+  status: Gstr1Status;
+  due_date: string | null;
+  filing_date: string | null;
+  books: TaxableHeads;
+  /** null until the filed GSTR-1 data is here. */
+  filed: TaxableHeads | null;
+  /** Books − filed per head; null without filed data. */
+  difference: (Heads & { taxable?: number }) | null;
+  counts: { mismatch: number; missing_in_gstr1: number; missing_in_books: number };
+  checked_on: string | null;
+}
+
+/** A row of India Compliance's GSTR-1 summary: a section (indent 0) or one of its parts (indent 1). */
+export interface Gstr1SummaryRow {
+  description: string;
+  indent: number;
+  no_of_records?: number | string | null;
+  total_taxable_value?: number;
+  total_igst_amount?: number;
+  total_cgst_amount?: number;
+  total_sgst_amount?: number;
+  total_cess_amount?: number;
+}
+
+export interface Gstr1Row {
+  /** The GSTR-1 section, such as "B2B, SEZ, DE". */
+  subcategory: string;
+  document_number: string | null;
+  document_date: string | null;
+  customer_gstin: string | null;
+  customer_name: string | null;
+  match_status: "Mismatch" | "Missing in GSTR-1" | "Missing in Books" | string;
+  /** The fields that differ, as words: "Taxable Value, Igst Amount". */
+  differences: string | null;
+  books: Partial<TaxableHeads>;
+  filed: Partial<TaxableHeads>;
+  /** The Sales Invoice behind the row, when it is one. */
+  doctype: string | null;
+  name: string | null;
+}
+
+export interface Gstr1Detail {
+  summary_books: Gstr1SummaryRow[];
+  summary_filed: Gstr1SummaryRow[] | null;
+  rows: Gstr1Row[];
+  /** More differing documents than were kept. */
+  truncated?: boolean;
+}
+
+export const SALES_CODES = ["E1", "E2", "E3", "E4", "E5", "H1", "H2", "H3"] as const;
+export type SalesCode = (typeof SALES_CODES)[number];
+
+/** An issue of the sales area: the common issue, and what a sales document adds when the server sends it. */
+export interface SalesIssue extends RedItem {
+  posting_date?: string | null;
+  customer?: string | null;
+  customer_name?: string | null;
+  grand_total?: number | null;
+}
+
+export interface SalesChecks {
+  counts: Partial<Record<SalesCode, number>>;
+  rows: SalesIssue[];
+}
+
 // Register correction of a filed period ------------------------------------------------------------------------
 export interface FixRow extends Heads {
   doctype: string;
@@ -469,6 +548,12 @@ export const claimLate = (doctype: string, names: string[]) =>
 export const getFixSuggestion = (gstin: string, period: string) => call<FixSuggestion>(m("fix_suggestion"), { gstin, period });
 export const applyFix = (gstin: string, period: string, unclaim: { doctype: string; name: string }[], claim: { doctype: string; name: string }[]) =>
   call<FixResult>(m("apply_fix"), { gstin, period, unclaim: JSON.stringify(unclaim), claim: JSON.stringify(claim) }, true);
+
+export const getGstr1Periods = (gstin?: string) => call<Gstr1Period[]>(m("gstr1_periods"), { gstin });
+export const getGstr1Detail = (gstin: string, period: string) => call<Gstr1Detail>(m("gstr1_detail"), { gstin, period });
+/** Work the period's books against the filed GSTR-1 again. Reads the books; writes only the stored result. */
+export const recomputeGstr1 = (gstin: string, period: string) => call<Gstr1Period>(m("gstr1_recompute"), { gstin, period }, true);
+export const getSalesChecks = (gstin?: string, code?: string) => call<SalesChecks>(m("sales_checks"), { gstin, code });
 
 export const getCloseSteps = (gstin: string, period: string) => call<CloseSteps>(m("close_steps"), { gstin, period });
 export const getNextActions = (gstin?: string) => call<NextAction[]>(m("next_actions"), { gstin });

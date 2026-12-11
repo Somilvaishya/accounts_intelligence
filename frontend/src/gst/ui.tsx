@@ -245,8 +245,10 @@ export interface TabItem<T extends string> {
 
 /** A row of real tabs: one is selected, its panel is what the page shows. Left and right arrows move between
  * them. On a phone the strip scrolls sideways by itself; the page does not. */
-export function Tabs<T extends string>({ tabs, value, onChange, label }: {
+export function Tabs<T extends string>({ tabs, value, onChange, label, wrap = false }: {
   tabs: TabItem<T>[]; value: T; onChange: (key: T) => void; label: string;
+  /** Many tabs: on a wide screen they wrap onto a second row instead of scrolling. */
+  wrap?: boolean;
 }) {
   const strip = useRef<HTMLDivElement>(null);
   // The selected tab stays in view inside the strip on a phone; only the strip scrolls, never the page.
@@ -272,7 +274,8 @@ export function Tabs<T extends string>({ tabs, value, onChange, label }: {
   };
   return (
     <div className="-mx-4 overflow-x-auto px-4 lg:mx-0 lg:px-0">
-      <div ref={strip} role="tablist" aria-label={label} className="flex min-w-max gap-1 border-b border-line">
+      <div ref={strip} role="tablist" aria-label={label}
+        className={`flex min-w-max gap-1 border-b border-line ${wrap ? "lg:min-w-0 lg:flex-wrap lg:gap-y-0" : ""}`}>
         {tabs.map((tab, i) => {
           const active = tab.key === value;
           return (

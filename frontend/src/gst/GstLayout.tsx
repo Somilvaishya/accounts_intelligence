@@ -269,6 +269,9 @@ function Sidebar({ boot, query, home, open, onClose }: { boot?: Boot; query: str
               {group("Purchases")}
               {nav("/gst/ims", "inbox", "IMS & matching")}
               {nav("/gst/claims", "receipt", "Claims")}
+              {group("Sales")}
+              {nav("/gst/gstr1", "upload", "GSTR-1")}
+              {nav("/gst/sales", "truck", "Invoices & HSN")}
               {group("Returns")}
               {nav("/gst/periods", "calendar", "Filed periods")}
               <div className="mt-3" />

@@ -1,0 +1,336 @@
+// GSTR-1: sales as filed against the books, period by period, per GSTIN. Each period has a status, the books and
+// filed totals per head, the difference and how many documents differ. Opening a period shows India Compliance's
+// summary for the books and for the filed return side by side, then the documents that differ.
+import { Fragment, useCallback, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { useLoad } from "../../api";
+import Icon from "../../components/Icon";
+import { ago, date } from "../../format";
+import { Message } from "../../Layout";
+import {
+  GSTR1_STATUSES, HEADS, getGstr1Detail, getGstr1Periods, recomputeGstr1, type Gstr1Period, type Gstr1Row,
+  type Gstr1SummaryRow, type Heads, type TaxableHeads,
+} from "../../gst/api";
+import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
+import DataTable, { Amount, type Column } from "../../gst/DataTable";
+import { GSTR1_TONE, HEAD_LABEL, amount, byPeriod, count, deskUrl, humanize, periodLabel, rupees, taxOf } from "../../gst/format";
+import { useGst, type GstShell } from "../../gst/GstLayout";
+import { Badge, GstinPicker, PageHead } from "../../gst/ui";
+
+const NO_DATA = "Filed – no data";
+
+export default function Gstr1() {
+  const shell = useGst();
+  const { gstin } = shell;
+  const boot = readyBoot(shell);
+  const [params] = useSearchParams();
+  const wanted = params.get("period");
+  const [openRow, setOpenRow] = useState<string | null>(null);
+  const loaded = useLoad(() => whenBoot(shell, () => getGstr1Periods(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
+
+  const gate = bootGate(shell);
+  if (gate || !boot) return <>{gate}</>;
+  const list = loaded.data ?? [];
+  const byGstin = new Map<string, Gstr1Period[]>();
+  for (const p of list) byGstin.set(p.gstin, [...(byGstin.get(p.gstin) ?? []), p]);
+  const expanded = openRow ?? (wanted && gstin ? `${gstin}|${wanted}` : null);
+  const noData = list.some((p) => p.status === NO_DATA);
+
+  return (
+    <div className="space-y-5">
+      <PageHead title="GSTR-1" caption="Sales as filed against the books, period by period. Open a period to see India Compliance's summary of both and the documents that differ.">
+        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+      </PageHead>
+
+      <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
+        {GSTR1_STATUSES.map((s) => <Badge key={s} tone={GSTR1_TONE[s]}>{s}</Badge>)}
+      </div>
+      {noData && (
+        <section className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+          <p className="font-semibold">“Filed – no data”: the GSTR-1 is filed, but what was filed is not here yet</p>
+          <p className="mt-1">
+            So the books cannot be compared with it, and the period cannot show as fine. To bring the filed data in, turn
+            on India Compliance's GSTR-1 API (GST Settings) and “Download GSTR-1 filed data” in Accounts Intelligence
+            Settings; or download it in India Compliance's GSTR-1 tool. Then recompute the period.
+          </p>
+        </section>
+      )}
+
+      {loaded.error && <Message tone="error">{loaded.error}</Message>}
+      {!loaded.error && !loaded.data && <Message>Loading…</Message>}
+      {loaded.data && list.length === 0 && <Message>No GSTR-1 period from {periodLabel(boot.start_period)} yet.</Message>}
+      {loaded.data && list.length > 0 && (
+        <div className={`space-y-5 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
+          {[...byGstin.entries()].map(([g, periods]) => (
+            <section key={g} className="card overflow-hidden">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line px-4 py-3">
+                <h2 className="font-semibold tracking-tight">
+                  {periods[0]?.state || boot.gstins.find((x) => x.gstin === g)?.state || g}{" "}
+                  <span className="text-sm font-normal tabular-nums text-ink-3">{g}</span>
+                </h2>
+                <span className="text-xs text-ink-3">
+                  {count(periods.filter((p) => p.status === "Ties").length)} tie · {count(periods.filter((p) => p.status === "Differs").length)} differ ·{" "}
+                  {count(periods.filter((p) => p.status === NO_DATA).length)} filed with no data · {count(periods.filter((p) => p.status === "Overdue").length)} overdue
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[1100px] text-sm">
+                  <thead className="bg-sunken/60 text-left">
+                    <tr className="caps">
+                      <th className="px-4 py-2.5 font-semibold">Period</th>
+                      <th className="px-4 py-2.5 font-semibold">Status</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Books tax</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Filed tax</th>
+                      {HEADS.map((h) => <th key={h} className="px-3 py-2.5 text-right font-semibold">{HEAD_LABEL[h]} books − filed</th>)}
+                      <th className="px-3 py-2.5 font-semibold">Documents differing</th>
+                      <th className="px-4 py-2.5 font-semibold">Checked</th>
+                      <th className="px-4 py-2.5" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {[...periods].sort((a, b) => byPeriod(b.period, a.period)).map((p) => {
+                      const key = `${p.gstin}|${p.period}`;
+                      const isOpen = expanded === key;
+                      return (
+                        <Fragment key={key}>
+                          <PeriodRow period={p} open={isOpen} onToggle={() => setOpenRow(isOpen ? "" : key)} />
+                          {isOpen && (
+                            <tr>
+                              <td colSpan={11} className="bg-sunken/30 p-0">
+                                <Detail period={p} shell={shell} />
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PeriodRow({ period: p, open, onToggle }: { period: Gstr1Period; open: boolean; onToggle: () => void }) {
+  const diff = p.difference;
+  const differing = p.counts.mismatch + p.counts.missing_in_gstr1 + p.counts.missing_in_books;
+  return (
+    <tr className="cursor-pointer align-top hover:bg-sunken/40" onClick={onToggle}>
+      <td className="whitespace-nowrap px-4 py-3 font-medium">
+        <button type="button" aria-expanded={open} className="inline-flex items-center gap-1.5 hover:text-accent"
+          onClick={(e) => { e.stopPropagation(); onToggle(); }}>
+          {periodLabel(p.period)}
+          <span className="sr-only">{open ? "Hide" : "Show"} its documents</span>
+        </button>
+      </td>
+      <td className="px-4 py-3">
+        <Badge tone={GSTR1_TONE[p.status] ?? "muted"}>{p.status}</Badge>
+        <div className="mt-0.5 whitespace-nowrap text-[11px] text-ink-3">
+          {p.filing_date ? `filed ${date(p.filing_date)}` : p.due_date ? `due ${date(p.due_date)}` : ""}
+        </div>
+      </td>
+      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums" title={`Taxable ${rupees(p.books.taxable)}`}>
+        {amount(taxOf(p.books))}
+        <div className="text-[11px] text-ink-3">taxable {amount(p.books.taxable)}</div>
+      </td>
+      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums" title={p.filed ? `Taxable ${rupees(p.filed.taxable)}` : undefined}>
+        {p.filed ? <>{amount(taxOf(p.filed))}<div className="text-[11px] text-ink-3">taxable {amount(p.filed.taxable)}</div></> : <span className="text-ink-3">—</span>}
+      </td>
+      {HEADS.map((h) => (
+        <td key={h} className={`whitespace-nowrap px-3 py-3 text-right tabular-nums ${diff && Math.abs(diff[h] ?? 0) >= 1 ? "font-semibold text-rose-700 dark:text-rose-400" : "text-ink-3"}`}>
+          {diff ? amount(diff[h]) : "—"}
+        </td>
+      ))}
+      <td className="px-3 py-3 text-xs">
+        {differing ? (
+          <div className="space-y-0.5">
+            {p.counts.mismatch > 0 && <div>{count(p.counts.mismatch)} differ</div>}
+            {p.counts.missing_in_gstr1 > 0 && <div>{count(p.counts.missing_in_gstr1)} not in GSTR-1</div>}
+            {p.counts.missing_in_books > 0 && <div>{count(p.counts.missing_in_books)} not in the books</div>}
+          </div>
+        ) : <span className="text-ink-3">{p.filed ? "none" : "—"}</span>}
+      </td>
+      <td className="whitespace-nowrap px-4 py-3 text-xs text-ink-3">{p.checked_on ? ago(p.checked_on) : "never"}</td>
+      <td className="px-4 py-3 text-right">
+        <span aria-hidden="true"><Icon name="chevronDown" className={`ml-auto block h-4 w-4 text-ink-3 transition-transform ${open ? "rotate-180" : ""}`} /></span>
+      </td>
+    </tr>
+  );
+}
+
+/** One period: Recompute, the two summaries side by side, then the documents that differ. */
+function Detail({ period: p, shell }: { period: Gstr1Period; shell: GstShell }) {
+  const loaded = useLoad(() => getGstr1Detail(p.gstin, p.period), `${p.gstin}|${p.period}|${shell.version}`);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const d = loaded.data;
+  const recompute = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const row = await recomputeGstr1(p.gstin, p.period);
+      shell.notify({ tone: row?.status === "Differs" || row?.status === "Overdue" ? "bad" : "good",
+        text: `GSTR-1 ${periodLabel(p.period)} of ${p.gstin} is worked out again: ${row?.status ?? "done"}.` });
+      shell.refresh();
+    } catch (e) {
+      setError((e as Error).message || "The server refused it.");
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="space-y-4 p-4" onClick={(e) => e.stopPropagation()}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="min-w-0 text-sm text-ink-2">{explain(p)}</p>
+        {shell.boot?.can_act && (
+          <button className="btn" disabled={busy} onClick={recompute} title="Work the books out against the filed GSTR-1 again">
+            <Icon name="refresh" /> {busy ? "Working…" : "Recompute"}
+          </button>
+        )}
+      </div>
+      {error && <p className="text-sm text-rose-700 dark:text-rose-400" role="alert">{humanize(error)}</p>}
+      {loaded.error && <p className="text-sm text-rose-700 dark:text-rose-400">{humanize(loaded.error)}</p>}
+      {!d && !loaded.error && <p className="text-sm text-ink-3">Loading…</p>}
+      {d && (
+        <>
+          <div className="grid gap-4 xl:grid-cols-2">
+            <Summary title="Books" rows={d.summary_books} />
+            {d.summary_filed
+              ? <Summary title="Filed GSTR-1" rows={d.summary_filed} />
+              : (
+                <section className="card flex items-center p-4 text-sm text-ink-3">
+                  {p.status === NO_DATA
+                    ? "The GSTR-1 is filed, but its filed data is not here: download it, then recompute."
+                    : "Not filed yet: only the books' figures are here."}
+                </section>
+              )}
+          </div>
+          <Differing rows={d.rows} truncated={!!d.truncated} period={p} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function explain(p: Gstr1Period) {
+  switch (p.status) {
+    case "Ties": return "Books and the filed GSTR-1 agree on every head.";
+    case "Differs": return "Books and the filed GSTR-1 differ: the documents below are why. Correct the books, or amend in the next GSTR-1.";
+    case NO_DATA: return "Filed, but the filed data is not here, so it cannot be compared yet.";
+    case "Overdue": return `Not filed, and its due date${p.due_date ? ` (${date(p.due_date)})` : ""} has passed: a late fee runs until it is filed.`;
+    case "Due": return `Not filed yet${p.due_date ? `: due ${date(p.due_date)}` : ""}. These are the figures to file.`;
+    case "Not due": return "Not due yet. These are the books' figures so far.";
+    default: return "Not worked out yet: recompute it.";
+  }
+}
+
+const SUMMARY_HEADS: [keyof Gstr1SummaryRow, string][] = [
+  ["total_taxable_value", "Taxable"], ["total_igst_amount", "IGST"], ["total_cgst_amount", "CGST"], ["total_sgst_amount", "SGST"],
+  ["total_cess_amount", "Cess"],
+];
+
+/** India Compliance's summary: each section, and its parts indented under it. */
+function Summary({ title, rows }: { title: string; rows: Gstr1SummaryRow[] }) {
+  return (
+    <section className="card overflow-hidden">
+      <h3 className="border-b border-line px-4 py-2.5 font-semibold tracking-tight">{title}</h3>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[500px] text-xs">
+          <thead className="bg-sunken/60">
+            <tr className="caps">
+              <th className="px-3 py-2 text-left font-semibold">Section</th>
+              {SUMMARY_HEADS.map(([, label]) => <th key={label} className="px-2 py-2 text-right font-semibold">{label}</th>)}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {rows.map((r, i) => {
+              const part = (r.indent ?? 0) > 0;
+              return (
+                <tr key={`${r.description}|${i}`} className={part ? "text-ink-2" : "font-medium"}>
+                  <td className={`min-w-[8.5rem] py-1.5 pr-2 ${part ? "pl-7" : "pl-3"}`}>
+                    {r.description}
+                    {r.no_of_records ? <span className="ml-1.5 font-normal tabular-nums text-ink-3">· {r.no_of_records}</span> : null}
+                  </td>
+                  {SUMMARY_HEADS.map(([key, label]) => {
+                    const value = Number(r[key] ?? 0);
+                    return <td key={label} className={`whitespace-nowrap px-2 py-1.5 text-right tabular-nums ${value ? "" : "text-ink-3"}`}>{amount(value)}</td>;
+                  })}
+                </tr>
+              );
+            })}
+            {!rows.length && <tr><td colSpan={6} className="px-3 py-6 text-center text-ink-3">Nothing in this period.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+const STATUS_TONE: Record<string, "warn" | "bad"> = { Mismatch: "warn", "Missing in GSTR-1": "bad", "Missing in Books": "bad" };
+const tax = (h: Partial<TaxableHeads> | null | undefined) => taxOf(h as Partial<Heads>);
+
+function Differing({ rows, truncated, period: p }: { rows: Gstr1Row[]; truncated: boolean; period: Gstr1Period }) {
+  const columns = useMemo(() => differingColumns(), []);
+  const search = useCallback((r: Gstr1Row) => [r.document_number, r.name, r.customer_name, r.customer_gstin, r.subcategory, r.match_status, r.differences].join(" "), []);
+  return (
+    <section className="card overflow-hidden">
+      <div className="border-b border-line px-4 py-2.5">
+        <h3 className="font-semibold tracking-tight">Documents that differ <span className="font-normal tabular-nums text-ink-3">{count(rows.length)}</span></h3>
+        <p className="text-xs text-ink-3">
+          Not in GSTR-1: in the books, missing from the filed return. Not in the books: filed, with no document in the
+          books. Differs: in both, with other figures.{truncated ? " Only the first part of a long list is kept here." : ""}
+        </p>
+      </div>
+      <DataTable rows={rows} columns={columns} rowKey={(r) => `${r.subcategory}|${r.document_number}|${r.match_status}`} search={search}
+        searchPlaceholder="Document, customer, section" csvName={`gstr1-${p.gstin}-${p.period}.csv`} resetKey={`${p.gstin}|${p.period}`}
+        empty={p.filed ? "No document differs." : "Nothing to compare until the filed data is here."} minWidth="1100px" />
+    </section>
+  );
+}
+
+function differingColumns(): Column<Gstr1Row>[] {
+  return [
+    {
+      key: "doc", label: "Document", value: (r) => `${r.document_number ?? ""} ${r.name ?? ""}`, csv: (r) => r.document_number, className: "whitespace-nowrap",
+      render: (r) => (
+        <>
+          {r.name && r.doctype
+            ? <a className="inline-flex items-center gap-1 font-medium text-accent hover:underline" href={deskUrl(r.doctype, r.name)} target="_blank" rel="noreferrer">
+                {r.document_number ?? r.name}<Icon name="external" className="h-3 w-3" />
+              </a>
+            : <span className="font-medium">{r.document_number ?? "—"}</span>}
+          <div className="text-xs text-ink-3">{r.subcategory}</div>
+        </>
+      ),
+    },
+    { key: "subcategory", label: "Section", value: (r) => r.subcategory, hidden: true },
+    { key: "date", label: "Date", value: (r) => r.document_date, render: (r) => <span className="whitespace-nowrap">{date(r.document_date)}</span> },
+    {
+      key: "customer", label: "Customer", value: (r) => `${r.customer_name ?? ""} ${r.customer_gstin ?? ""}`, csv: (r) => r.customer_name,
+      render: (r) => <><div className="max-w-[12rem] truncate" title={r.customer_name ?? ""}>{r.customer_name ?? "—"}</div><div className="text-xs tabular-nums text-ink-3">{r.customer_gstin}</div></>,
+    },
+    { key: "customer_gstin", label: "Customer GSTIN", value: (r) => r.customer_gstin, hidden: true },
+    {
+      key: "status", label: "Status", value: (r) => r.match_status,
+      render: (r) => <Badge tone={STATUS_TONE[r.match_status] ?? "warn"}>{r.match_status === "Mismatch" ? "Differs" : r.match_status}</Badge>,
+    },
+    {
+      key: "differences", label: "What differs", value: (r) => r.differences, className: "min-w-[12rem]",
+      render: (r) => <span className="text-xs text-ink-2">{r.differences || (r.match_status === "Mismatch" ? "—" : "the whole document")}</span>,
+    },
+    { key: "books", label: "Books tax", amount: true, value: (r) => tax(r.books) },
+    { key: "filed", label: "Filed tax", amount: true, value: (r) => tax(r.filed) },
+    {
+      key: "diff", label: "Books − filed", amount: true, value: (r) => Math.round((tax(r.books) - tax(r.filed)) * 100) / 100,
+      render: (r) => {
+        const v = Math.round((tax(r.books) - tax(r.filed)) * 100) / 100;
+        return <span className={Math.abs(v) >= 1 ? "font-semibold text-rose-700 dark:text-rose-400" : ""}><Amount value={v} /></span>;
+      },
+    },
+    { key: "books_taxable", label: "Books taxable", amount: true, value: (r) => r.books?.taxable ?? 0, hidden: true },
+    { key: "filed_taxable", label: "Filed taxable", amount: true, value: (r) => r.filed?.taxable ?? 0, hidden: true },
+  ];
+}

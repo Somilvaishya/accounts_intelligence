@@ -1,5 +1,5 @@
-// Issues: what is wrong, by area (ITC claims, missing data; more areas come later) and by rule, in two blocks for
-// the claims: current (open) periods and earlier (filed) periods. Explained items stay listed, marked, and never
+// Issues: what is wrong, by area (ITC claims, sales, missing data; more areas come later) and by rule, each area in
+// two blocks: current (open) periods and earlier (filed) periods. Explained items stay listed, marked, and never
 // turn green. Gap totals are gross: a plus month and a minus month are both shown, never netted to nothing.
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -11,7 +11,7 @@ import {
 } from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  AREAS, HEAD_LABEL, MISSING, RULES, addHeads, amount, byPeriod, codeOrder, count, deskUrl, humanize, isBill, periodLabel,
+  AREAS, AREA_LABEL, HEAD_LABEL, MISSING, RULES, addHeads, amount, byPeriod, codeOrder, count, deskUrl, humanize, isBill, periodLabel,
   rupees, taxOf, zeroHeads,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
@@ -70,6 +70,7 @@ export default function Issues() {
     return [i.code, MISSING[i.code], i.gstin, humanize(i.message), periodLabel(i.period)].some((v) => v?.toLowerCase().includes(text));
   }), [dataItems, rule, text]);
 
+  const inArea = area && area !== "data" ? shown.filter((i) => areaOf(i) === area) : shown;
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
   const open = (section: "current" | "earlier") => items.filter((i) => i.section === section && !i.explained && i.severity === "red").length;
@@ -82,11 +83,13 @@ export default function Issues() {
   };
   const areaCount: Record<string, number | undefined> = {
     "": loaded.data && missing.data ? items.length + dataItems.length : undefined,
-    itc: loaded.data ? items.length : undefined,
     data: missing.data ? dataItems.length : undefined,
   };
+  for (const [a] of AREAS) if (a !== "data") areaCount[a] = loaded.data ? items.filter((i) => areaOf(i) === a).length : undefined;
+  // Areas other than missing data come from the issue list; an area the server adds later shows under its code.
+  const listAreas = [...new Set([...AREAS.map(([a]) => a).filter((a) => a !== "data"), ...items.map(areaOf)])];
   const showItc = area !== "data";
-  const showData = area !== "itc";
+  const showData = area === "" || area === "data";
   // The server's per-rule totals hold for the whole list; once filtered, the rows on screen are summed instead.
   const summary = !text && !show && !rule ? loaded.data?.summary : undefined;
   const chip = (active: boolean) =>
@@ -127,8 +130,8 @@ export default function Issues() {
             <Icon name="search" className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-ink-3" />
             <input className="field w-full pl-8" placeholder="Rule, bill, document, period" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search" />
           </div>
-          <button className="btn ml-auto" disabled={!(showItc && shown.length) && !(showData && shownData.length)}
-            onClick={() => download(showItc ? shown : [], showData ? shownData : [])}>
+          <button className="btn ml-auto" disabled={!(showItc && inArea.length) && !(showData && shownData.length)}
+            onClick={() => download(showItc ? inArea : [], showData ? shownData : [])}>
             <Icon name="download" /> CSV
           </button>
         </div>
@@ -138,15 +141,17 @@ export default function Issues() {
         <>
           {loaded.error && <Message tone="error">{loaded.error}</Message>}
           {!loaded.error && !loaded.data && <Message>Loading…</Message>}
-          {loaded.data && items.length === 0 && area === "itc" && <Message>No ITC claim issue.</Message>}
-          {loaded.data && items.length > 0 && shown.length === 0 && <Message>No ITC claim issue matches.</Message>}
-          {loaded.data && shown.length > 0 && (
+          {loaded.data && area && inArea.length === 0 && (
+            <Message>{areaCount[area] ? `No ${(AREA_LABEL[area] ?? area).toLowerCase()} issue matches.` : `No ${(AREA_LABEL[area] ?? area).toLowerCase()} issue.`}</Message>
+          )}
+          {loaded.data && !area && items.length > 0 && inArea.length === 0 && <Message>No issue matches.</Message>}
+          {loaded.data && inArea.length > 0 && (
             <div className={`space-y-6 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
-              {(["current", "earlier"] as const).map((section) => {
-                const list = shown.filter((i) => i.section === section);
+              {listAreas.filter((a) => !area || a === area).flatMap((a) => (["current", "earlier"] as const).map((section) => {
+                const list = inArea.filter((i) => areaOf(i) === a && i.section === section);
                 if (!list.length) return null;
-                return <Block key={section} section={section} items={list} summary={summary} shell={shell} onDialog={setDialog} />;
-              })}
+                return <Block key={`${a}|${section}`} area={a} section={section} items={list} summary={summary} shell={shell} onDialog={setDialog} />;
+              }))}
             </div>
           )}
         </>
@@ -176,8 +181,15 @@ export default function Issues() {
   );
 }
 
-function Block({ section, items, summary, shell, onDialog }: {
-  section: "current" | "earlier"; items: RedItem[]; summary?: RedSummary; shell: GstShell; onDialog: (d: Dialog) => void;
+const BLOCK_CAPTION: Record<string, [string, string]> = {
+  itc: ["Open GSTR-3B periods: fix these before filing",
+    "Periods whose GSTR-3B is filed: fixing these needs a register correction, a late claim, a reversal, or an explanation"],
+  sales: ["Open periods: fix these before filing GSTR-1, or before the portal's time limit runs out",
+    "Periods whose return is filed: correct them in a later GSTR-1 (an amendment), or explain"],
+};
+
+function Block({ area, section, items, summary, shell, onDialog }: {
+  area: string; section: "current" | "earlier"; items: RedItem[]; summary?: RedSummary; shell: GstShell; onDialog: (d: Dialog) => void;
 }) {
   const codes = [...new Set(items.map((i) => i.code))].sort(codeOrder);
   const earlier = section === "earlier";
@@ -185,10 +197,10 @@ function Block({ section, items, summary, shell, onDialog }: {
     <section className={earlier ? "space-y-3 rounded-2xl border border-rose-200 bg-rose-50/40 p-3 dark:border-rose-500/30 dark:bg-rose-500/5 sm:p-4" : "space-y-3"}>
       <div>
         <h2 className={`text-lg font-semibold tracking-tight ${earlier ? "text-rose-800 dark:text-rose-300" : ""}`}>
-          ITC claims · {earlier ? "filed periods" : "open periods"} <span className="text-sm font-normal tabular-nums text-ink-3">{count(items.length)}</span>
+          {AREA_LABEL[area] ?? area} · {earlier ? "filed periods" : "open periods"} <span className="text-sm font-normal tabular-nums text-ink-3">{count(items.length)}</span>
         </h2>
         <p className="text-xs text-ink-3">
-          {earlier ? "Periods whose GSTR-3B is filed: fixing these needs a register correction, a late claim, a reversal, or an explanation" : "Open GSTR-3B periods: fix these before filing"}
+          {(BLOCK_CAPTION[area] ?? ["Open periods: fix these before filing", "Filed periods: correct them in a later return, or explain"])[earlier ? 1 : 0]}
         </p>
       </div>
       {codes.map((code) => (
@@ -301,6 +313,16 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
               {imsView === "upload" ? "Upload in IMS & matching →" : imsView === "unmatched" ? "Match in IMS & matching →" : "Decide in IMS & matching →"}
             </Link>
           )}
+          {item.code.startsWith("S") && (
+            <Link className="text-xs font-medium text-accent hover:underline" to={shell.link("/gst/gstr1", { gstin: item.gstin, period: item.period ?? undefined })}>
+              Open in GSTR-1 →
+            </Link>
+          )}
+          {/^[EH]\d/.test(item.code) && (
+            <Link className="text-xs font-medium text-accent hover:underline" to={shell.link("/gst/sales", { gstin: item.gstin, tab: item.code })}>
+              Open in Invoices & HSN →
+            </Link>
+          )}
           {item.code === EXPLAINED_ON_PERIOD && (
             <Link className="text-xs font-medium text-accent hover:underline" to={shell.link("/gst/periods", { gstin: item.gstin, period: item.period ?? undefined })}>
               Fix register in Filed periods →
@@ -400,7 +422,7 @@ function download(items: RedItem[], data: MissingItem[]) {
     ["Area", "Section", "Rule", "Severity", "Explained", "GSTIN", "Period", "Reference type", "Reference", "Bill", "Supplier document",
       "IGST", "CGST", "SGST", "Cess", "Message", "Action"],
     ...items.map((i) => [
-      "ITC claims", i.section, i.code, i.severity, i.explained ? "Yes" : "No", i.gstin, i.period ? periodLabel(i.period) : "", i.reference_doctype,
+      AREA_LABEL[areaOf(i)] ?? areaOf(i), i.section, i.code, i.severity, i.explained ? "Yes" : "No", i.gstin, i.period ? periodLabel(i.period) : "", i.reference_doctype,
       i.reference_name, i.bill, i.document, i.amounts.igst, i.amounts.cgst, i.amounts.sgst, i.amounts.cess, humanize(i.message), humanize(i.action),
     ]),
     ...data.map((i) => [

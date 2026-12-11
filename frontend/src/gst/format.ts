@@ -115,6 +115,8 @@ export const PAGE_LABEL: Record<PageName, string> = {
   claims: "Claims",
   periods: "Filed periods",
   portal: "Portal data",
+  gstr1: "GSTR-1",
+  sales: "Invoices & HSN",
 };
 
 export const STATE_LABEL: Record<StepState, string> = {
@@ -159,6 +161,18 @@ export const RULES: Record<string, string> = {
   R14: "Books changed after the period locked",
   R15: "Unclaimed near or past the Section 16(4) date",
   R16: "ITC claim period changed outside the register",
+  S1: "Invoice differs between books and filed GSTR-1",
+  S2: "Sales books changed after GSTR-1 was filed",
+  S3: "GSTR-1 tax differs from GSTR-3B 3.1",
+  S4: "GSTR-1 not filed by its due date",
+  E1: "E-invoice (IRN) missing",
+  E2: "E-invoice failed or cancellation pending",
+  E3: "Cancelled invoice with a live IRN",
+  E4: "E-way bill missing",
+  E5: "Cancelled invoice with a live e-way bill",
+  H1: "HSN code missing or too short",
+  H2: "HSN code not in the HSN master",
+  H3: "HSN summary filed differs from the books",
 };
 
 export const MISSING: Record<string, string> = {
@@ -170,10 +184,12 @@ export const MISSING: Record<string, string> = {
   D6: "Portal session expired",
   D7: "Download queued for over 24 hours",
   D8: "GSTIN of another PAN on a company address",
+  D9: "GSTR-1 filed figures not downloaded",
 };
 
 /** Issue areas: what the Issues page filters on. More come with later milestones. */
-export const AREAS: [string, string][] = [["itc", "ITC claims"], ["data", "Missing data"]];
+export const AREAS: [string, string][] = [["itc", "ITC claims"], ["sales", "Sales"], ["data", "Missing data"]];
+export const AREA_LABEL: Record<string, string> = Object.fromEntries(AREAS);
 
 export const codeOrder = (a: string, b: string) =>
   a.charAt(0).localeCompare(b.charAt(0)) || Number(a.slice(1)) - Number(b.slice(1));
@@ -195,6 +211,16 @@ export const PERIOD_TONE: Record<string, Tone> = {
   "Awaiting filed data": "warn",
   Unreadable: "bad",
   Reopened: "warn",
+};
+
+export const GSTR1_TONE: Record<string, Tone> = {
+  "Not due": "muted",
+  Due: "warn",
+  Overdue: "bad",
+  "Filed – no data": "warn",
+  Ties: "good",
+  Differs: "bad",
+  "Not computed": "warn",
 };
 
 export function imsTone(action: string | null | undefined): Tone {
