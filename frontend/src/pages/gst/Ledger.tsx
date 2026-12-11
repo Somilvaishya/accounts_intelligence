@@ -1,0 +1,159 @@
+// Credit ledger: the electronic credit ledger rebuilt from the filed returns, per GSTIN and period. ITC in is the
+// filed Table 4C, used is what 6.1 paid with credit, closing carries forward from the opening. Against it, the input
+// tax balance of the books at each period end: judged only when the books record the GST set-off.
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { useLoad } from "../../api";
+import { Message } from "../../Layout";
+import { HEADS, getCreditLedger, setLedgerOpening, type CreditLedger, type Heads, type LedgerRow } from "../../gst/api";
+import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
+import { HEAD_LABEL, amount, humanize, periodLabel, byPeriod, rupees, stateTone, taxOf } from "../../gst/format";
+import { useGst, type GstShell } from "../../gst/GstLayout";
+import { Badge, ErrorText, GstinChooser, OneGstinPicker, PageHead, oneGstin } from "../../gst/ui";
+
+type Show = "total" | (typeof HEADS)[number];
+
+export default function Ledger() {
+  const shell = useGst();
+  const boot = readyBoot(shell);
+  const gstin = boot ? oneGstin(boot, shell.gstin) : "";
+  const [show, setShow] = useState<Show>("total");
+  const [editing, setEditing] = useState(false);
+  const loaded = useLoad(
+    () => (gstin ? whenBoot(shell, () => getCreditLedger(gstin)) : new Promise<CreditLedger>(() => {})),
+    `${gstin}|${shell.version}|${!!boot}`,
+  );
+  const gate = bootGate(shell);
+  if (gate || !boot) return <>{gate}</>;
+  const data = loaded.data;
+  const pick = (h: Heads | null | undefined) => (!h ? 0 : show === "total" ? taxOf(h) : h[show] ?? 0);
+
+  return (
+    <div className="space-y-5">
+      <PageHead title="Credit ledger" caption="The electronic credit ledger rebuilt from the filed GSTR-3B returns, against the input tax balance in the books.">
+        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+      </PageHead>
+
+      {!gstin && <GstinChooser boot={boot} title="Pick a GSTIN: the credit ledger is kept per GSTIN" onPick={shell.setGstin} />}
+      {gstin && loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
+      {gstin && !loaded.error && !data && <Message>Loading…</Message>}
+      {gstin && data && (
+        <div className={`space-y-4 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
+          {!data.setoff_in_books && (
+            <section className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+              <p className="font-semibold">The books do not record the GST set-off</p>
+              <p className="mt-1">
+                No journal entry moves output tax against input tax, so the input tax accounts keep growing and cannot match
+                the portal's ledger. The comparison is shown, but not judged. Book the monthly set-off (output tax against
+                input tax, the rest to cash) to have it checked.
+              </p>
+            </section>
+          )}
+
+          <section className="card flex flex-wrap items-center justify-between gap-3 p-4">
+            <div className="min-w-0">
+              <h2 className="font-semibold tracking-tight">Opening balance</h2>
+              <p className="text-xs text-ink-3">The credit ledger's balance before the first period under control, entered once.</p>
+              <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm">
+                {HEADS.map((h) => (
+                  <div key={h}><dt className="caps inline">{HEAD_LABEL[h]}</dt> <dd className="inline font-semibold tabular-nums">{amount(data.opening?.[h] ?? 0)}</dd></div>
+                ))}
+              </dl>
+            </div>
+            {boot.can_explain && <button className="btn" onClick={() => setEditing(true)}>Edit opening…</button>}
+          </section>
+
+          <section className="card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
+              <p className="min-w-0 text-xs text-ink-3">
+                In: filed Table 4C. Used: credit used in filed 6.1. Closing: the period before, plus in, less used. Books: the
+                input tax accounts' balance at the period's end.
+              </p>
+              <div className="flex rounded-lg bg-sunken p-0.5 text-xs" role="group" aria-label="Head">
+                {(["total", ...HEADS] as Show[]).map((h) => (
+                  <button key={h} aria-pressed={show === h} onClick={() => setShow(h)}
+                    className={`rounded-md px-2.5 py-1 transition-colors ${show === h ? "bg-surface font-medium shadow-card" : "text-ink-2 hover:text-ink"}`}>
+                    {h === "total" ? "All heads" : HEAD_LABEL[h]}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[820px] text-sm">
+                <thead className="bg-sunken/60">
+                  <tr className="caps">
+                    <th className="px-4 py-2.5 text-left font-semibold">Period</th>
+                    {["ITC in", "Used", "Closing", "Books input", "Closing − books"].map((c) => <th key={c} className="px-3 py-2.5 text-right font-semibold">{c}</th>)}
+                    <th className="px-4 py-2.5 text-left font-semibold">State</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {[...data.rows].sort((a, b) => byPeriod(b.period, a.period)).map((r) => (
+                    <Row key={r.period} row={r} pick={pick} judged={data.setoff_in_books} shell={shell} gstin={gstin} />
+                  ))}
+                  {!data.rows.length && <tr><td colSpan={7} className="px-4 py-8 text-center text-ink-3">No filed period yet.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {editing && data && <OpeningDialog shell={shell} gstin={gstin} opening={data.opening} onClose={() => setEditing(false)} />}
+    </div>
+  );
+}
+
+function Row({ row: r, pick, judged, shell, gstin }: { row: LedgerRow; pick: (h: Heads | null | undefined) => number; judged: boolean; shell: GstShell; gstin: string }) {
+  const diff = pick(r.difference);
+  const off = Math.abs(diff) >= 1;
+  const heads = (h: Heads | null | undefined) => (h ? HEADS.map((x) => `${HEAD_LABEL[x]} ${amount(h[x])}`).join(" · ") : "");
+  const cell = (h: Heads | null | undefined, extra = "") => (
+    <td className={`whitespace-nowrap px-3 py-2.5 text-right tabular-nums ${extra}`} title={heads(h)}>{amount(pick(h))}</td>
+  );
+  return (
+    <tr className="align-top hover:bg-sunken/40">
+      <td className="whitespace-nowrap px-4 py-2.5 font-medium">
+        <Link className="hover:text-accent" to={shell.link("/gst/gstr3b", { gstin, period: r.period, tab: "6.1" })}>{periodLabel(r.period)}</Link>
+      </td>
+      {cell(r.itc_in)}
+      {cell(r.itc_used)}
+      {cell(r.closing, "font-semibold")}
+      {cell(r.books_input)}
+      {cell(r.difference, off ? (judged ? "font-semibold text-rose-700 dark:text-rose-400" : "text-amber-700 dark:text-amber-400") : "text-ink-3")}
+      <td className="px-4 py-2.5">
+        {judged ? <Badge tone={stateTone(r.state)}>{humanize(r.state) || "—"}</Badge> : <Badge tone="muted" >not judged</Badge>}
+      </td>
+    </tr>
+  );
+}
+
+function OpeningDialog({ shell, gstin, opening, onClose }: { shell: GstShell; gstin: string; opening: Heads; onClose: () => void }) {
+  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(HEADS.map((h) => [h, opening?.[h] ? String(opening[h]) : ""])));
+  const valueOf = (text: string) => (text.trim() === "" ? 0 : Number(text.replace(/,/g, "")));
+  const invalid = HEADS.some((h) => Number.isNaN(valueOf(values[h])));
+  const heads = Object.fromEntries(HEADS.map((h) => [h, valueOf(values[h])])) as Heads;
+  return (
+    <ConfirmDialog title={`Opening credit · ${gstin}`} confirm="Save the opening" disabled={invalid} onClose={onClose}
+      run={async () => {
+        await setLedgerOpening(gstin, heads);
+        shell.notify({ tone: "good", text: `The credit ledger's opening of ${gstin} is ${rupees(taxOf(heads))}: every closing balance follows it.` });
+        shell.refresh();
+      }}>
+      <p className="text-ink-2">
+        The electronic credit ledger's balance on the portal at the start of the first period under control. Every
+        closing balance after it changes with it.
+      </p>
+      <div className="mt-3 grid grid-cols-2 gap-3">
+        {HEADS.map((h) => (
+          <label key={h} className="block space-y-1">
+            <span className="caps">{HEAD_LABEL[h]}</span>
+            <input className={`field w-full text-right tabular-nums ${Number.isNaN(valueOf(values[h])) ? "border-rose-400" : ""}`} inputMode="decimal"
+              value={values[h]} onChange={(e) => setValues((v) => ({ ...v, [h]: e.target.value }))} />
+          </label>
+        ))}
+      </div>
+      <ErrorText>{invalid ? "Every figure must be a number." : ""}</ErrorText>
+    </ConfirmDialog>
+  );
+}

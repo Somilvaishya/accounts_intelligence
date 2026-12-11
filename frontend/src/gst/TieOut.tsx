@@ -1,23 +1,21 @@
-// Filed periods: each filed GSTR-3B's tie-out (filed Table 4 against the register's books), its status and lock,
-// drift after the lock, and the actions on it: fix the register (the suggested claims and unclaims that close a
-// gap), explain a gap, reopen, or enter the filed Table 4 by hand.
-import { Fragment, useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
-import Icon from "../../components/Icon";
-import { ago, date } from "../../format";
-import { Message } from "../../Layout";
+// The Table 4 tie-out of a filed GSTR-3B: filed Table 4 against the register's books, its status and lock, and the
+// actions on it: fix the register (the suggested claims and unclaims that close a gap), explain a gap, reopen, lock
+// again, or enter the filed Table 4 by hand. The GSTR-3B page shows it as the period's "Table 4 (ITC)" tab.
+import { useState } from "react";
+import { useLoad } from "../api";
+import Icon from "../components/Icon";
+import { ago, date } from "../format";
 import {
-  HEADS, ROWS_4A, ROWS_4B, applyFix, explainPeriod, getFiledPeriods, getFixSuggestion, getTable4, lockPeriod, reopenPeriod,
+  HEADS, ROWS_4A, ROWS_4B, applyFix, explainPeriod, getFixSuggestion, getTable4, lockPeriod, reopenPeriod,
   setFiledFigures, type FiledPeriod, type FiledTable, type FixRow, type Heads, type Row4A, type Row4B, type Table4,
-} from "../../gst/api";
-import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
+} from "./api";
+import { ConfirmDialog, readyBoot } from "./actions";
 import {
-  HEAD_LABEL, PERIOD_TONE, addHeads, amount, bills, byPeriod, count, humanize, parseJson, periodLabel, rupees, taxOf, zeroHeads,
-} from "../../gst/format";
-import { useGst, type GstShell } from "../../gst/GstLayout";
-import { HeadsTable, LABEL_4A, LABEL_4B, type Line } from "../../gst/Table4";
-import { Badge, Dialog, ErrorText, GstinPicker, PageHead } from "../../gst/ui";
+  HEAD_LABEL, PERIOD_TONE, addHeads, amount, bills, count, humanize, parseJson, periodLabel, rupees, taxOf, zeroHeads,
+} from "./format";
+import type { GstShell } from "./GstLayout";
+import { HeadsTable, LABEL_4A, LABEL_4B, type Line } from "./Table4";
+import { Badge, Dialog, ErrorText } from "./ui";
 
 type Dialogs =
   | { kind: "explain"; period: FiledPeriod }
@@ -26,89 +24,27 @@ type Dialogs =
   | { kind: "enter"; period: FiledPeriod; filed: FiledTable | null }
   | { kind: "fix"; period: FiledPeriod; unclaim: FixRow[]; claim: FixRow[] };
 
-export default function Periods() {
-  const shell = useGst();
-  const { gstin } = shell;
-  const boot = readyBoot(shell);
-  const [params] = useSearchParams();
-  const wanted = params.get("period");
-  const [openRow, setOpenRow] = useState<string | null>(null);
+/** The tie-out of one filed period, with its own dialogs. */
+export default function TieOut({ period: p, shell }: { period: FiledPeriod; shell: GstShell }) {
   const [dialog, setDialog] = useState<Dialogs | null>(null);
-  const loaded = useLoad(() => whenBoot(shell, () => getFiledPeriods(gstin)), `${gstin}|${shell.version}|${!!boot}`);
-
-  const gate = bootGate(shell);
-  if (gate || !boot) return <>{gate}</>;
-  const list = loaded.data ?? [];
-  const byGstin = new Map<string, FiledPeriod[]>();
-  for (const p of list) byGstin.set(p.gstin, [...(byGstin.get(p.gstin) ?? []), p]);
-  const expanded = openRow ?? (wanted && gstin ? `${gstin}-${wanted}` : null);
-
+  const diff = parseJson<Heads>(p.difference);
+  const drift = parseJson<Heads>(p.drift);
   return (
-    <div className="space-y-5">
-      <PageHead title="Filed periods" caption="Each filed GSTR-3B's net ITC (Table 4C) against the claim register. A period with a gap: open it, fix the register or explain the gap. A period that ties, or whose gap is explained, locks.">
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
-      </PageHead>
-
-      {loaded.error && <Message tone="error">{loaded.error}</Message>}
-      {!loaded.error && !loaded.data && <Message>Loading…</Message>}
-      {loaded.data && list.length === 0 && (
-        <Message>No filed period yet. A period appears here once India Compliance shows its GSTR-3B as filed.</Message>
-      )}
-      {loaded.data && list.length > 0 && (
-        <div className={`space-y-5 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
-          <Legend />
-          {[...byGstin.entries()].map(([g, periods]) => (
-            <section key={g} className="card overflow-hidden">
-              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line px-4 py-3">
-                <h2 className="font-semibold tracking-tight">
-                  {boot.gstins.find((x) => x.gstin === g)?.state ?? g} <span className="text-sm font-normal tabular-nums text-ink-3">{g}</span>
-                </h2>
-                <span className="text-xs text-ink-3">
-                  {count(periods.filter((p) => p.status === "Tied").length)} tied · {count(periods.filter((p) => p.status === "Gap").length)} with a gap ·{" "}
-                  {count(periods.filter((p) => p.status === "Awaiting filed data").length)} awaiting filed data
-                  {grossGap(periods) > 0 && (
-                    <span className="font-medium text-rose-700 dark:text-rose-400" title="Every period's difference counted, plus and minus alike: not netted">
-                      {" "}· gross gap {rupees(grossGap(periods))}
-                    </span>
-                  )}
-                </span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[1000px] text-sm">
-                  <thead className="bg-sunken/60 text-left">
-                    <tr className="caps">
-                      <th className="px-4 py-2.5 font-semibold">Period</th>
-                      <th className="px-4 py-2.5 font-semibold">Status</th>
-                      {HEADS.map((h) => <th key={h} className="px-3 py-2.5 text-right font-semibold">{HEAD_LABEL[h]} filed − books</th>)}
-                      <th className="px-4 py-2.5 font-semibold">Drift</th>
-                      <th className="px-4 py-2.5 font-semibold">Checked</th>
-                      <th className="px-4 py-2.5" />
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line">
-                    {[...periods].sort((a, b) => byPeriod(b.period, a.period)).map((p) => {
-                      const isOpen = expanded === p.name;
-                      return (
-                        <Fragment key={p.name}>
-                          <PeriodRow period={p} open={isOpen} onToggle={() => setOpenRow(isOpen ? "" : p.name)} />
-                          {isOpen && (
-                            <tr>
-                              <td colSpan={9} className="bg-sunken/30 p-0">
-                                <PeriodDetail period={p} shell={shell} onDialog={setDialog} />
-                              </td>
-                            </tr>
-                          )}
-                        </Fragment>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          ))}
-        </div>
-      )}
-
+    <div>
+      <div className="flex flex-wrap items-center gap-2 px-4 pt-4 text-xs text-ink-3">
+        <Badge tone={PERIOD_TONE[p.status] ?? "muted"}>Table 4: {p.status}</Badge>
+        {!!p.locked && <span className="inline-flex items-center gap-1"><Icon name="lock" className="h-3.5 w-3.5" /> locked: no claim moves into or out of it</span>}
+        {p.source && <span>filed figures: {p.source === "Manual" ? "entered by hand" : p.source}</span>}
+        {diff && p.status !== "Tied" && (
+          <span className="tabular-nums" title={HEADS.map((h) => `${HEAD_LABEL[h]} ${amount(diff[h])}`).join(" · ")}>
+            gap (filed − books) gross {rupees(HEADS.reduce((t, h) => t + Math.abs(diff[h] ?? 0), 0))}
+          </span>
+        )}
+        {drift && <Badge tone="bad">drift after lock {rupees(taxOf(drift))}</Badge>}
+        {p.explanation && <span className="max-w-md truncate text-ink-2" title={p.explanation}>“{p.explanation}”</span>}
+        {p.last_checked && <span>checked {ago(p.last_checked)}</span>}
+      </div>
+      <PeriodDetail period={p} shell={shell} onDialog={setDialog} />
       {dialog?.kind === "explain" && <ExplainPeriodDialog shell={shell} period={dialog.period} onClose={() => setDialog(null)} />}
       {dialog?.kind === "reopen" && (
         <ConfirmDialog title={`Reopen GSTR-3B ${periodLabel(dialog.period.period)}`} confirm="Reopen" danger onClose={() => setDialog(null)}
@@ -145,63 +81,6 @@ export default function Periods() {
       {dialog?.kind === "enter" && <EnterFiledDialog shell={shell} period={dialog.period} filed={dialog.filed} onClose={() => setDialog(null)} />}
       {dialog?.kind === "fix" && <ApplyFixDialog shell={shell} period={dialog.period} unclaim={dialog.unclaim} claim={dialog.claim} onClose={() => setDialog(null)} />}
     </div>
-  );
-}
-
-/** The gaps of the GSTIN's periods with a gap, every head and period counted as it is: a plus month and a minus
- * month add up, they do not cancel. */
-function grossGap(periods: FiledPeriod[]) {
-  let total = 0;
-  for (const p of periods) {
-    if (p.status !== "Gap") continue;
-    const diff = parseJson<Heads>(p.difference);
-    for (const h of HEADS) total += Math.abs(diff?.[h] ?? 0);
-  }
-  return Math.round(total * 100) / 100;
-}
-
-function Legend() {
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
-      {Object.entries(PERIOD_TONE).map(([status, tone]) => <Badge key={status} tone={tone}>{status}</Badge>)}
-      <span className="flex items-center gap-1"><Icon name="lock" className="h-3.5 w-3.5" /> locked: no claim moves into or out of it</span>
-    </div>
-  );
-}
-
-function PeriodRow({ period: p, open, onToggle }: { period: FiledPeriod; open: boolean; onToggle: () => void }) {
-  const diff = parseJson<Heads>(p.difference);
-  const drift = parseJson<Heads>(p.drift);
-  return (
-    <tr className="cursor-pointer align-top hover:bg-sunken/40" onClick={onToggle}>
-      <td className="whitespace-nowrap px-4 py-3 font-medium">
-        <button type="button" aria-expanded={open} className="inline-flex items-center gap-1.5 hover:text-accent"
-          onClick={(e) => { e.stopPropagation(); onToggle(); }}>
-          {periodLabel(p.period)}
-          <span className="sr-only">{open ? "Hide" : "Show"} its tie-out</span>
-        </button>
-      </td>
-      <td className="px-4 py-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge tone={PERIOD_TONE[p.status] ?? "muted"}>{p.status}</Badge>
-          {!!p.locked && <span title="Locked"><Icon name="lock" className="h-3.5 w-3.5 text-ink-3" /></span>}
-        </div>
-        {p.source && <div className="mt-0.5 text-[11px] text-ink-3">filed figures: {p.source === "Manual" ? "entered by hand" : p.source}</div>}
-        {p.explanation && <div className="mt-0.5 max-w-xs truncate text-[11px] text-ink-2" title={p.explanation}>“{p.explanation}”</div>}
-      </td>
-      {HEADS.map((h) => (
-        <td key={h} className={`whitespace-nowrap px-3 py-3 text-right tabular-nums ${diff && Math.abs(diff[h] ?? 0) >= 1 ? "font-semibold text-rose-700 dark:text-rose-400" : "text-ink-3"}`}>
-          {diff ? amount(diff[h]) : "—"}
-        </td>
-      ))}
-      <td className="px-4 py-3">
-        {drift ? <span title={HEADS.map((h) => `${HEAD_LABEL[h]} ${amount(drift[h])}`).join(" · ")}><Badge tone="bad">{rupees(taxOf(drift))}</Badge></span> : <span className="text-ink-3">—</span>}
-      </td>
-      <td className="whitespace-nowrap px-4 py-3 text-xs text-ink-3">{ago(p.last_checked)}</td>
-      <td className="px-4 py-3 text-right">
-        <span aria-hidden="true"><Icon name="chevronDown" className={`ml-auto block h-4 w-4 text-ink-3 transition-transform ${open ? "rotate-180" : ""}`} /></span>
-      </td>
-    </tr>
   );
 }
 

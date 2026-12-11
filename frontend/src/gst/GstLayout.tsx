@@ -273,7 +273,8 @@ function Sidebar({ boot, query, home, open, onClose }: { boot?: Boot; query: str
               {nav("/gst/gstr1", "upload", "GSTR-1")}
               {nav("/gst/sales", "truck", "Invoices & HSN")}
               {group("Returns")}
-              {nav("/gst/periods", "calendar", "Filed periods")}
+              {nav("/gst/gstr3b", "calendar", "GSTR-3B")}
+              {nav("/gst/ledger", "wallet", "Credit ledger")}
               <div className="mt-3" />
               {nav("/gst/portal", "cloud", "Portal data")}
             </>

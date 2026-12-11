@@ -1,0 +1,660 @@
+// GSTR-3B: per GSTIN the periods, each with its status, how late it was filed, every table's state against the
+// books, and interest and late fee due against paid. A filed period opens into tabs: Table 4 (the ITC tie-out with
+// Fix register), outward and reverse-charge supplies, exempt supplies, interest and late fee, and payment. An open
+// period opens into the figures to file.
+import { Fragment, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { useLoad } from "../../api";
+import Icon from "../../components/Icon";
+import { date } from "../../format";
+import { Message } from "../../Layout";
+import {
+  GSTR3B_STATUSES, GSTR3B_TABLES, HEADS, getFiledPeriods, getGstr3bPeriods, getGstr3bPrepare, setDueDate, setFiledTables,
+  type DueVsPaid, type FiledPeriod, type Gstr3bPeriod, type Gstr3bPrepare, type Gstr3bTable, type HandTables, type Heads,
+  type Table4, type TaxableHeads,
+} from "../../gst/api";
+import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
+import {
+  BADGE, GSTR3B_TONE, HEAD_LABEL, TABLE_LABEL, TABLE_STATE_LABEL, TABLE_TONE, amount, byPeriod, count, humanize, periodLabel,
+  rupees, stateTone, taxOf, zeroHeads,
+} from "../../gst/format";
+import { useGst, type GstShell } from "../../gst/GstLayout";
+import { HeadsTable, table4Lines } from "../../gst/Table4";
+import TieOut from "../../gst/TieOut";
+import { Badge, Dialog, ErrorText, GstinPicker, PageHead, Tabs } from "../../gst/ui";
+
+type DetailTab = "4" | "3.1" | "5" | "5.1" | "6.1";
+const DETAIL_TABS: [DetailTab, string, Gstr3bTable[]][] = [
+  ["4", "Table 4 (ITC)", ["4C"]],
+  ["3.1", "Outward & RCM (3.1, 3.1.1, 3.2)", ["3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2"]],
+  ["5", "Exempt (5)", ["5"]],
+  ["5.1", "Interest & late fee (5.1)", ["5.1"]],
+  ["6.1", "Payment (6.1)", ["6.1"]],
+];
+
+type Dialogs = { kind: "due"; period: Gstr3bPeriod } | { kind: "hand"; period: Gstr3bPeriod; table: "5.1" | "6.1" };
+
+export default function Gstr3b() {
+  const shell = useGst();
+  const { gstin } = shell;
+  const boot = readyBoot(shell);
+  const [params] = useSearchParams();
+  const wanted = params.get("period");
+  const [openRow, setOpenRow] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<Dialogs | null>(null);
+  const loaded = useLoad(() => whenBoot(shell, () => getGstr3bPeriods(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
+  // The Table 4 tie-out records (round 1): the Table 4 tab of a filed period.
+  const tieouts = useLoad(() => whenBoot(shell, () => getFiledPeriods(gstin)), `${gstin}|${shell.version}|${!!boot}`);
+  const byKey = useMemo(() => new Map((tieouts.data ?? []).map((t) => [`${t.gstin}|${t.period}`, t])), [tieouts.data]);
+
+  const gate = bootGate(shell);
+  if (gate || !boot) return <>{gate}</>;
+  const list = loaded.data ?? [];
+  const byGstin = new Map<string, Gstr3bPeriod[]>();
+  for (const p of list) byGstin.set(p.gstin, [...(byGstin.get(p.gstin) ?? []), p]);
+  const expanded = openRow ?? (wanted && gstin ? `${gstin}|${wanted}` : null);
+
+  return (
+    <div className="space-y-5">
+      <PageHead title="GSTR-3B" caption="Every table of each GSTR-3B against the books, how late it was filed, and interest and late fee due against paid. Open a period for its tables, or for an open one, the figures to file.">
+        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+      </PageHead>
+
+      <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
+        {GSTR3B_STATUSES.map((s) => <Badge key={s} tone={GSTR3B_TONE[s]}>{s}</Badge>)}
+        <span className="ml-1">Tables:</span>
+        {Object.entries(TABLE_STATE_LABEL).map(([state, label]) => <TableChip key={state} label={label} state={state} />)}
+      </div>
+
+      {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
+      {!loaded.error && !loaded.data && <Message>Loading…</Message>}
+      {loaded.data && list.length === 0 && <Message>No GSTR-3B period from {periodLabel(boot.start_period)} yet.</Message>}
+      {loaded.data && list.length > 0 && (
+        <div className={`space-y-5 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
+          {[...byGstin.entries()].map(([g, periods]) => (
+            <section key={g} className="card overflow-hidden">
+              <GstinHead gstin={g} periods={periods} state={periods[0]?.state || boot.gstins.find((x) => x.gstin === g)?.state || g} />
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[1040px] text-sm">
+                  <thead className="bg-sunken/60 text-left">
+                    <tr className="caps">
+                      <th className="px-4 py-2.5 font-semibold">Period</th>
+                      <th className="px-4 py-2.5 font-semibold">Status</th>
+                      <th className="px-3 py-2.5 font-semibold">Tables, books against filed</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Interest due · paid</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Late fee due · paid</th>
+                      <th className="px-4 py-2.5" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {[...periods].sort((a, b) => byPeriod(b.period, a.period)).map((p) => {
+                      const key = `${p.gstin}|${p.period}`;
+                      const isOpen = expanded === key;
+                      return (
+                        <Fragment key={key}>
+                          <PeriodRow period={p} open={isOpen} onToggle={() => setOpenRow(isOpen ? "" : key)} />
+                          {isOpen && (
+                            <tr>
+                              <td colSpan={6} className="bg-sunken/30 p-0">
+                                {p.filed
+                                  ? <Detail period={p} tieout={byKey.get(key)} tieoutsLoading={!tieouts.data && !tieouts.error} shell={shell} onDialog={setDialog} />
+                                  : <OpenPeriod period={p} shell={shell} onDialog={setDialog} />}
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+
+      {dialog?.kind === "due" && <DueDateDialog shell={shell} period={dialog.period} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "hand" && <HandDialog shell={shell} period={dialog.period} table={dialog.table} onClose={() => setDialog(null)} />}
+    </div>
+  );
+}
+
+function GstinHead({ gstin, periods, state }: { gstin: string; periods: Gstr3bPeriod[]; state: string }) {
+  const n = (s: string) => periods.filter((p) => p.status === s).length;
+  // Every differing table of every period, plus and minus alike: a gap is never netted away.
+  let gross = 0;
+  for (const p of periods) {
+    for (const t of Object.values(p.tables)) {
+      if (t?.state !== "differs") continue;
+      const d = diffOf(t.books, t.filed, t.difference);
+      if (d) for (const h of HEADS) gross += Math.abs(d[h] ?? 0);
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line px-4 py-3">
+      <h2 className="font-semibold tracking-tight">{state} <span className="text-sm font-normal tabular-nums text-ink-3">{gstin}</span></h2>
+      <span className="text-xs text-ink-3">
+        {count(n("Ties"))} tie · {count(n("Differs"))} differ · {count(n("Awaiting filed data") + n("Partly unreadable"))} need filed data ·{" "}
+        {count(n("Not filed"))} not filed
+        {gross >= 1 && <span className="font-medium text-rose-700 dark:text-rose-400" title="Every differing table and head counted, plus and minus alike"> · gross difference {rupees(gross)}</span>}
+      </span>
+    </div>
+  );
+}
+
+function TableChip({ label, state, title }: { label: string; state: string; title?: string }) {
+  return (
+    <span title={title} className={`inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium tabular-nums ring-1 ring-inset ${BADGE[TABLE_TONE[state] ?? "muted"]}`}>
+      {label}
+    </span>
+  );
+}
+
+/** Interest or late fee as one amount: a number, or the sum of its heads. */
+const total = (x: DueVsPaid["due"] | undefined) => (x == null ? null : typeof x === "number" ? x : taxOf(x));
+
+function DueCell({ value, filed }: { value: DueVsPaid | null; filed: boolean }) {
+  if (!filed || !value) return <span className="text-ink-3">—</span>;
+  const due = total(value.due);
+  const paid = total(value.paid);
+  const tone = stateTone(value.state);
+  const text = { good: "", warn: "text-amber-700 dark:text-amber-400", bad: "font-semibold text-rose-700 dark:text-rose-400", explained: "", muted: "text-ink-3" }[tone];
+  return (
+    <div className={`whitespace-nowrap tabular-nums ${text}`} title={humanize(value.state)}>
+      {due == null ? "—" : amount(due)} · {paid == null ? "—" : amount(paid)}
+      {value.state && <div className="text-[11px] font-normal text-ink-3">{humanize(value.state)}</div>}
+    </div>
+  );
+}
+
+function PeriodRow({ period: p, open, onToggle }: { period: Gstr3bPeriod; open: boolean; onToggle: () => void }) {
+  return (
+    <tr className="cursor-pointer align-top hover:bg-sunken/40" onClick={onToggle}>
+      <td className="whitespace-nowrap px-4 py-3 font-medium">
+        <button type="button" aria-expanded={open} className="inline-flex items-center gap-1.5 hover:text-accent"
+          onClick={(e) => { e.stopPropagation(); onToggle(); }}>
+          {periodLabel(p.period)}
+          <span className="sr-only">{open ? "Hide" : "Show"} its tables</span>
+        </button>
+      </td>
+      <td className="px-4 py-3">
+        <Badge tone={GSTR3B_TONE[p.status] ?? "muted"}>{p.status}</Badge>
+        <div className="mt-0.5 whitespace-nowrap text-[11px] text-ink-3">
+          {p.filed && p.filing_date ? `filed ${date(p.filing_date)}` : p.due_date ? `due ${date(p.due_date)}` : ""}
+          {(p.days_late ?? 0) > 0 && <span className="font-medium text-rose-700 dark:text-rose-400"> · {count(p.days_late!)} {p.days_late === 1 ? "day" : "days"} late</span>}
+        </div>
+      </td>
+      <td className="px-3 py-3">
+        <div className="flex flex-wrap gap-1">
+          {GSTR3B_TABLES.map((k) => {
+            const t = p.tables[k];
+            if (!t) return null;
+            return <TableChip key={k} label={k} state={t.state} title={`${TABLE_LABEL[k] ?? k}: ${TABLE_STATE_LABEL[t.state] ?? t.state}`} />;
+          })}
+          {!Object.keys(p.tables).length && <span className="text-xs text-ink-3">{p.filed ? "not worked out yet" : "not filed: open it for the figures to file"}</span>}
+        </div>
+      </td>
+      <td className="px-3 py-3 text-right text-xs"><DueCell value={p.interest} filed={p.filed} /></td>
+      <td className="px-3 py-3 text-right text-xs"><DueCell value={p.late_fee} filed={p.filed} /></td>
+      <td className="px-4 py-3 text-right">
+        <span aria-hidden="true"><Icon name="chevronDown" className={`ml-auto block h-4 w-4 text-ink-3 transition-transform ${open ? "rotate-180" : ""}`} /></span>
+      </td>
+    </tr>
+  );
+}
+
+/** A filed period: its tables in tabs, the first with a problem open unless the address names one. */
+function Detail({ period: p, tieout, tieoutsLoading, shell, onDialog }: {
+  period: Gstr3bPeriod; tieout?: FiledPeriod; tieoutsLoading: boolean; shell: GstShell; onDialog: (d: Dialogs) => void;
+}) {
+  const [params, setParams] = useSearchParams();
+  const problems = (keys: Gstr3bTable[]) => keys.filter((k) => p.tables[k]?.state === "differs" || p.tables[k]?.state === "unreadable").length;
+  const asked = params.get("tab") as DetailTab | null;
+  const first = DETAIL_TABS.find(([, , keys]) => problems(keys) > 0)?.[0] ?? "4";
+  const [tab, setTab] = useState<DetailTab>(DETAIL_TABS.some(([k]) => k === asked) ? asked! : first);
+  const choose = (t: DetailTab) => {
+    setTab(t);
+    setParams((old) => {
+      const n = new URLSearchParams(old);
+      n.set("tab", t);
+      n.set("period", p.period);
+      return n;
+    }, { replace: true });
+  };
+  const keys = DETAIL_TABS.find(([k]) => k === tab)![2];
+  return (
+    <div className="space-y-3 py-4" onClick={(e) => e.stopPropagation()}>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4">
+        <p className="text-sm text-ink-2">
+          {p.status === "Ties" ? "Every table ties with the books." : p.status === "Awaiting filed data"
+            ? "The filed figures are not here yet: pull them on Portal data."
+            : "Open a tab with a count: those tables differ from the books or could not be read."}
+        </p>
+        {shell.boot?.can_explain && <button className="btn" onClick={() => onDialog({ kind: "due", period: p })}><Icon name="calendar" /> Due date…</button>}
+      </div>
+      <div className="px-4">
+        <Tabs label="GSTR-3B tables" value={tab} onChange={choose}
+          tabs={DETAIL_TABS.map(([k, label, ks]) => ({ key: k, label, count: problems(ks) || null, tone: "bad" as const }))} />
+      </div>
+      <div role="tabpanel" aria-label={DETAIL_TABS.find(([k]) => k === tab)![1]}>
+        {tab === "4" && (
+          tieout ? <TieOut period={tieout} shell={shell} />
+            : <p className="px-4 text-sm text-ink-3">{tieoutsLoading ? "Loading…" : "No Table 4 tie-out for this period yet: it starts once the filed figures are pulled."}</p>
+        )}
+        {tab !== "4" && (
+          <div className="space-y-3 px-4">
+            {tab === "5.1" && <InterestCard period={p} />}
+            <TablesView period={p} keys={keys} canHand={!!shell.boot?.can_explain} onHand={(t) => onDialog({ kind: "hand", period: p, table: t })} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Filed − books per head: from the two sides when both are here, else the server's difference. */
+function diffOf(books: TaxableHeads | null, filed: TaxableHeads | null, difference: (Heads & { taxable?: number }) | null): Partial<TaxableHeads> | null {
+  if (books && filed) {
+    const d = { ...zeroHeads(), taxable: 0 };
+    for (const k of ["taxable", ...HEADS] as const) d[k] = Math.round(((filed[k] ?? 0) - (books[k] ?? 0)) * 100) / 100;
+    return d;
+  }
+  return difference ?? null;
+}
+
+const COLS = ["taxable", ...HEADS] as const;
+const COL_LABEL: Record<(typeof COLS)[number], string> = { taxable: "Taxable", ...HEAD_LABEL };
+
+/** Each table of the tab: books, filed and filed − books per head, its state, and why when it cannot be read. */
+function TablesView({ period: p, keys, canHand, onHand }: { period: Gstr3bPeriod; keys: Gstr3bTable[]; canHand: boolean; onHand: (t: "5.1" | "6.1") => void }) {
+  return (
+    <div className="card overflow-hidden">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[760px] text-sm">
+          <thead className="bg-sunken/60">
+            <tr className="caps">
+              <th className="px-3 py-2 text-left font-semibold">Table</th>
+              <th className="px-3 py-2 text-left font-semibold" />
+              {COLS.map((c) => <th key={c} className="px-3 py-2 text-right font-semibold">{COL_LABEL[c]}</th>)}
+              <th className="px-3 py-2 text-right font-semibold">Tax</th>
+            </tr>
+          </thead>
+          {keys.map((k) => {
+            const t = p.tables[k];
+            const handable = k === "5.1" || k === "6.1";
+            if (!t) {
+              return (
+                <tbody key={k} className="border-t border-line">
+                  <tr><td className="px-3 py-2.5 font-medium">{TABLE_LABEL[k] ?? k}</td><td colSpan={7} className="px-3 py-2.5 text-ink-3">Not worked out for this period.</td></tr>
+                </tbody>
+              );
+            }
+            const d = diffOf(t.books, t.filed, t.difference);
+            const line = (label: string, v: Partial<TaxableHeads> | null, strong = false, why?: string) => (
+              <tr className={strong ? "font-semibold" : ""}>
+                <td className="px-3 py-1.5 text-xs text-ink-2">{label}</td>
+                {v ? (
+                  <>
+                    {COLS.map((c) => {
+                      const value = v[c] ?? 0;
+                      const off = strong && Math.abs(value) >= 1;
+                      return <td key={c} className={`whitespace-nowrap px-3 py-1.5 text-right tabular-nums ${off ? "text-rose-700 dark:text-rose-400" : value ? "" : "text-ink-3"}`}>{amount(value)}</td>;
+                    })}
+                    <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums">{amount(taxOf(v as Partial<Heads>))}</td>
+                  </>
+                ) : <td colSpan={6} className="px-3 py-1.5 text-xs text-ink-3">{why ?? "—"}</td>}
+              </tr>
+            );
+            return (
+              <tbody key={k} className="border-t border-line align-top">
+                <tr>
+                  <td rowSpan={t.state === "na" ? 1 : 4} className="w-56 px-3 py-2">
+                    <div className="font-medium">{TABLE_LABEL[k] ?? k}</div>
+                    <div className="mt-1"><TableChip label={TABLE_STATE_LABEL[t.state] ?? t.state} state={t.state} /></div>
+                    {t.state === "unreadable" && handable && canHand && (
+                      <button className="btn mt-2 h-7 px-2 text-xs" onClick={() => onHand(k)}>Enter by hand</button>
+                    )}
+                  </td>
+                  {t.state === "na" && <td colSpan={7} className="px-3 py-2 text-xs text-ink-3">Not applicable to this period.</td>}
+                </tr>
+                {t.state !== "na" && (
+                  <>
+                    {line("Books", t.books, false, "No books figure for this table.")}
+                    {line("Filed", t.filed, false, t.state === "unreadable"
+                      ? `The portal's summary of the filed return has this table in a form that could not be read, so it is not compared.${handable ? " Type it from the filed return with “Enter by hand”." : ""}`
+                      : "Not in the filed figures yet.")}
+                    {line("Filed − books", d, true, "Nothing to compare.")}
+                  </>
+                )}
+              </tbody>
+            );
+          })}
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/** Interest and late fee of the period, due against paid, and how they are worked out. */
+function InterestCard({ period: p }: { period: Gstr3bPeriod }) {
+  const row = (label: string, v: DueVsPaid | null) => {
+    const due = v?.due;
+    const paid = v?.paid;
+    const heads = (x: DueVsPaid["due"] | undefined) => (x != null && typeof x === "object" ? HEADS.filter((h) => x[h]).map((h) => `${HEAD_LABEL[h]} ${amount(x[h])}`).join(" · ") : "");
+    return (
+      <div className="min-w-0">
+        <div className="caps">{label}</div>
+        {v ? (
+          <>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <span className="font-semibold tabular-nums">{total(due) == null ? "—" : rupees(total(due))}</span>
+              <span className="text-xs text-ink-3">due</span>
+              <span className="font-semibold tabular-nums">{total(paid) == null ? "—" : rupees(total(paid))}</span>
+              <span className="text-xs text-ink-3">paid</span>
+              <Badge tone={stateTone(v.state)}>{humanize(v.state) || "—"}</Badge>
+            </div>
+            {(heads(due) || heads(paid)) && <div className="mt-0.5 text-[11px] tabular-nums text-ink-3">{heads(due) && `due ${heads(due)}`}{heads(paid) && ` · paid ${heads(paid)}`}</div>}
+          </>
+        ) : <div className="mt-1 text-sm text-ink-3">Not worked out.</div>}
+      </div>
+    );
+  };
+  return (
+    <section className="card space-y-3 p-4">
+      <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+        <span>Due <b>{p.due_date ? date(p.due_date) : "—"}</b></span>
+        <span>Filed <b>{p.filing_date ? date(p.filing_date) : "—"}</b></span>
+        <span className={(p.days_late ?? 0) > 0 ? "text-rose-700 dark:text-rose-400" : ""}>
+          <b>{count(p.days_late ?? 0)}</b> {p.days_late === 1 ? "day" : "days"} late
+        </span>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
+        {row("Interest", p.interest)}
+        {row("Late fee", p.late_fee)}
+      </div>
+      <p className="text-xs text-ink-3">
+        Interest: 18% a year on the tax paid in cash, for each day after the due date (Section 50). Late fee: ₹25 CGST +
+        ₹25 SGST a day, ₹10 + ₹10 for a nil return, capped by turnover (Section 47). Paid is what 6.1 (or 5.1) of the
+        filed return shows.
+      </p>
+    </section>
+  );
+}
+
+/** An open period: the figures to file, from the books and the claim register. */
+function OpenPeriod({ period: p, shell, onDialog }: { period: Gstr3bPeriod; shell: GstShell; onDialog: (d: Dialogs) => void }) {
+  const loaded = useLoad(() => getGstr3bPrepare(p.gstin, p.period), `${p.gstin}|${p.period}|${shell.version}`);
+  const [copied, setCopied] = useState(false);
+  const sections = useMemo(() => (loaded.data ? prepareSections(loaded.data) : []), [loaded.data]);
+  const copy = async () => {
+    const text = sections.flatMap((s) => [s.title, ...s.rows.map((r) => [r.label, ...COLS.map((c) => (r.v[c] ?? "") === "" ? "" : String(r.v[c]))].join("\t")), ""]).join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return (
+    <div className="space-y-3 p-4" onClick={(e) => e.stopPropagation()}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h3 className="font-semibold tracking-tight">Figures to file · GSTR-3B {periodLabel(p.period)}</h3>
+          <p className="text-xs text-ink-3">
+            Worked out from the books (India Compliance's GSTR-3B report) and the claim register (Table 4: bills claimed in
+            the period). Check them, then file on the portal: nothing is sent from here.{p.due_date ? ` Due ${date(p.due_date)}.` : ""}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {shell.boot?.can_explain && <button className="btn" onClick={() => onDialog({ kind: "due", period: p })}><Icon name="calendar" /> Due date…</button>}
+          <button className="btn" disabled={!sections.length} onClick={copy}>{copied ? "Copied" : "Copy as text"}</button>
+        </div>
+      </div>
+      {loaded.error && <p className="text-sm text-rose-700 dark:text-rose-400">{humanize(loaded.error)}</p>}
+      {!loaded.data && !loaded.error && <p className="text-sm text-ink-3">Working out the figures…</p>}
+      {loaded.data && (
+        <div className="grid gap-3 xl:grid-cols-2">
+          {sections.map((s) => (
+            <section key={s.title} className="card overflow-hidden">
+              <h4 className="border-b border-line px-3 py-2 text-sm font-semibold">{s.title}</h4>
+              {s.table4 ? <HeadsTable lines={table4Lines(s.table4, "books")} /> : <SectionTable rows={s.rows} />}
+            </section>
+          ))}
+          {!sections.length && <p className="text-sm text-ink-3">Nothing to file for this period.</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SectionTable({ rows }: { rows: FlatRow[] }) {
+  const withTaxable = rows.some((r) => r.v.taxable != null);
+  const valuesOnly = rows.length > 0 && rows.every((r) => HEADS.every((h) => r.v[h] == null));
+  const cols = valuesOnly ? (["taxable"] as const) : withTaxable ? COLS : HEADS;
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[480px] text-xs">
+        <thead className="bg-sunken/60">
+          <tr className="caps">
+            <th className="px-3 py-1.5 text-left font-semibold" />
+            {cols.map((c) => <th key={c} className="px-2 py-1.5 text-right font-semibold">{valuesOnly ? "Value" : COL_LABEL[c]}</th>)}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-line">
+          {rows.map((r, i) => (
+            <tr key={`${r.label}|${i}`} className={r.strong ? "font-semibold" : ""}>
+              <td className="px-3 py-1.5 text-ink-2">{r.label}</td>
+              {cols.map((c) => <td key={c} className={`whitespace-nowrap px-2 py-1.5 text-right tabular-nums ${r.v[c] ? "" : "text-ink-3"}`}>{amount(r.v[c] ?? 0)}</td>)}
+            </tr>
+          ))}
+          {!rows.length && <tr><td colSpan={cols.length + 1} className="px-3 py-4 text-center text-ink-3">Nothing to report.</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// The figures to file come in several shapes (rows of heads, lists by place of supply, nested parts). They are
+// flattened into labelled rows; GSTN's own keys (txval, iamt, camt, samt, csamt) are read as well.
+interface FlatRow {
+  label: string;
+  v: Partial<TaxableHeads>;
+  strong?: boolean;
+}
+
+const ALIAS: Record<string, keyof TaxableHeads> = {
+  taxable: "taxable", txval: "taxable", taxable_value: "taxable", igst: "igst", iamt: "igst", cgst: "cgst", camt: "cgst",
+  sgst: "sgst", samt: "sgst", cess: "cess", csamt: "cess",
+};
+
+const NICE: Record<string, string> = {
+  a: "(a) Outward taxable supplies", b: "(b) Zero-rated supplies", c: "(c) Nil-rated and exempt supplies",
+  d: "(d) Inward supplies under reverse charge", e: "(e) Non-GST supplies", "3.1a": "(a) Outward taxable supplies",
+  "3.1b": "(b) Zero-rated supplies", "3.1c": "(c) Nil-rated and exempt supplies", "3.1d": "(d) Inward supplies under reverse charge",
+  "3.1e": "(e) Non-GST supplies", unreg: "Unregistered persons", comp: "Composition taxpayers", uin: "UIN holders",
+  gst: "Exempt and nil-rated", nongst: "Non-GST", inter: "inter-state", intra: "intra-state",
+  liability: "Tax payable", itc_available: "Credit available", suggested_itc_use: "Credit to use (suggested)", cash: "To pay in cash",
+  other: "other than reverse charge", rcm: "reverse charge",
+};
+
+const SECTION_TITLE: Record<string, string> = {
+  "3.1": "3.1 Outward and reverse-charge supplies", "3.1.1": "3.1.1 Supplies through e-commerce operators",
+  "3.2": "3.2 Inter-state supplies to unregistered, composition and UIN holders", "4": "4 ITC (from the claim register)",
+  "5": "5 Exempt, nil-rated and non-GST inward supplies", "6.1": "6.1 Payment of tax",
+};
+
+const nice = (key: string) => NICE[key] ?? key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+
+function headsOf(x: unknown): Partial<TaxableHeads> | null {
+  if (!x || typeof x !== "object" || Array.isArray(x)) return null;
+  const v: Partial<TaxableHeads> = {};
+  let found = false;
+  for (const [k, value] of Object.entries(x as Record<string, unknown>)) {
+    const to = ALIAS[k];
+    if (to && typeof value === "number") {
+      v[to] = (v[to] ?? 0) + value;
+      found = true;
+    }
+  }
+  return found ? v : null;
+}
+
+function flatten(x: unknown, label: string, out: FlatRow[], depth = 0) {
+  if (depth > 5 || x == null) return;
+  // A bare amount, such as Table 5's inter-state and intra-state values: a value with no tax.
+  if (typeof x === "number") {
+    out.push({ label: label || "Value", v: { taxable: x } });
+    return;
+  }
+  const heads = headsOf(x);
+  if (heads) {
+    out.push({ label: label || "Total", v: heads });
+    return;
+  }
+  if (Array.isArray(x)) {
+    x.forEach((item, i) => {
+      const pos = item && typeof item === "object" && "pos" in item ? String((item as { pos: unknown }).pos) : String(i + 1);
+      flatten(item, label ? `${label} · ${pos}` : pos, out, depth + 1);
+    });
+    return;
+  }
+  if (typeof x === "object") {
+    for (const [k, v] of Object.entries(x as Record<string, unknown>)) flatten(v, label ? `${label} · ${nice(k)}` : nice(k), out, depth + 1);
+  }
+}
+
+function isTable4(x: unknown): x is Table4 {
+  return !!x && typeof x === "object" && "books" in x && !!(x as Table4).books?.["4A"];
+}
+
+function prepareSections(data: Gstr3bPrepare): { title: string; rows: FlatRow[]; table4?: Table4 }[] {
+  const order = ["3.1", "3.1.1", "3.2", "4", "5", "6.1", ...Object.keys(data).filter((k) => !["3.1", "3.1.1", "3.2", "4", "5", "6.1"].includes(k))];
+  const result: { title: string; rows: FlatRow[]; table4?: Table4 }[] = [];
+  for (const key of order) {
+    const part = (data as Record<string, unknown>)[key];
+    if (part == null) continue;
+    if (key === "4" && isTable4(part)) {
+      result.push({ title: SECTION_TITLE[key], rows: [], table4: part });
+      continue;
+    }
+    const rows: FlatRow[] = [];
+    flatten(part, "", rows);
+    if (key === "6.1") for (const r of rows) r.strong = /cash/i.test(r.label);
+    result.push({ title: SECTION_TITLE[key] ?? key, rows });
+  }
+  return result;
+}
+
+/** A notified extension of the due date: days late, interest and late fee are worked out from it. */
+function DueDateDialog({ shell, period: p, onClose }: { shell: GstShell; period: Gstr3bPeriod; onClose: () => void }) {
+  const [value, setValue] = useState(p.due_date ?? "");
+  return (
+    <ConfirmDialog title={`Due date of GSTR-3B ${periodLabel(p.period)}`} confirm="Use this due date" disabled={!/^\d{4}-\d{2}-\d{2}$/.test(value)} onClose={onClose}
+      run={async () => {
+        await setDueDate(p.gstin, "GSTR-3B", p.period, value);
+        shell.notify({ tone: "good", text: `GSTR-3B ${periodLabel(p.period)} of ${p.gstin} is now due ${date(value)}: days late, interest and late fee follow it.` });
+        shell.refresh();
+      }}>
+      <p className="text-ink-2">
+        Use this only for a due date the government extended by notification. Days late, interest and the late fee of the
+        period are worked out from it. Now: <b>{p.due_date ? date(p.due_date) : "—"}</b>.
+      </p>
+      <label className="mt-3 block space-y-1">
+        <span className="caps">Due date</span>
+        <input type="date" className="field w-full" value={value} onChange={(e) => setValue(e.target.value)} />
+      </label>
+    </ConfirmDialog>
+  );
+}
+
+type HandRow = { path: [string, string?]; label: string };
+const HAND_ROWS: Record<"5.1" | "6.1", HandRow[]> = {
+  "5.1": [{ path: ["interest"], label: "Interest" }, { path: ["late_fee"], label: "Late fee" }],
+  "6.1": [
+    { path: ["liability", "other"], label: "Tax payable, other than reverse charge" },
+    { path: ["liability", "rcm"], label: "Tax payable under reverse charge" },
+    { path: ["itc", "igst"], label: "IGST credit used against" },
+    { path: ["itc", "cgst"], label: "CGST credit used against" },
+    { path: ["itc", "sgst"], label: "SGST credit used against" },
+    { path: ["itc", "cess"], label: "Cess credit used against" },
+    { path: ["cash", "tax"], label: "Tax paid in cash" },
+    { path: ["cash", "interest"], label: "Interest paid in cash" },
+    { path: ["cash", "late_fee"], label: "Late fee paid in cash" },
+  ],
+};
+
+/** Table 5.1 or 6.1 typed from the filed return, when the portal's summary could not be read. */
+function HandDialog({ shell, period: p, table, onClose }: { shell: GstShell; period: Gstr3bPeriod; table: "5.1" | "6.1"; onClose: () => void }) {
+  const rows = HAND_ROWS[table];
+  const [grid, setGrid] = useState<Record<string, Record<string, string>>>(() =>
+    Object.fromEntries(rows.map((r) => [r.path.join("."), Object.fromEntries(HEADS.map((h) => [h, ""]))])));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const valueOf = (text: string) => (text.trim() === "" ? 0 : Number(text.replace(/,/g, "")));
+  const invalid = rows.some((r) => HEADS.some((h) => Number.isNaN(valueOf(grid[r.path.join(".")][h]))));
+  const save = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const body: Record<string, unknown> = {};
+      for (const r of rows) {
+        const heads = Object.fromEntries(HEADS.map((h) => [h, valueOf(grid[r.path.join(".")][h])])) as Heads;
+        const [a, b] = r.path;
+        if (b) body[a] = { ...((body[a] as Record<string, Heads>) ?? {}), [b]: heads };
+        else body[a] = heads;
+      }
+      const row = await setFiledTables(p.gstin, p.period, { [table]: body } as HandTables);
+      shell.notify({ tone: "good", text: `Table ${table} of GSTR-3B ${periodLabel(p.period)} saved${row?.status ? `: the period is now ${row.status}` : ""}.` });
+      shell.refresh();
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog wide title={`Table ${table} by hand · ${periodLabel(p.period)} · ${p.gstin}`} onClose={onClose} busy={busy} footer={
+      <>
+        <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
+        <button className="btn-primary" onClick={save} disabled={busy || invalid}>{busy ? "Saving…" : "Save"}</button>
+      </>
+    }>
+      <p className="mb-3 text-ink-2">
+        Type the figures exactly as filed in Table {table} of GSTR-3B, in rupees. Empty means zero.
+        {table === "6.1" && " A credit row is the credit used: each column is the tax it paid."}
+      </p>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[620px] text-sm">
+          <thead>
+            <tr className="caps">
+              <th className="py-1.5 pr-2 text-left font-semibold" />
+              {HEADS.map((h) => <th key={h} className="px-1 py-1.5 text-right font-semibold">{HEAD_LABEL[h]}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const key = r.path.join(".");
+              return (
+                <tr key={key}>
+                  <td className="py-1 pr-2 text-xs text-ink-2">{r.label}</td>
+                  {HEADS.map((h) => {
+                    const bad = Number.isNaN(valueOf(grid[key][h]));
+                    return (
+                      <td key={h} className="px-1 py-1">
+                        <input className={`field h-8 w-full text-right tabular-nums ${bad ? "border-rose-400" : ""}`} inputMode="decimal"
+                          aria-label={`${r.label} ${HEAD_LABEL[h]}`} value={grid[key][h]}
+                          onChange={(e) => setGrid((g) => ({ ...g, [key]: { ...g[key], [h]: e.target.value } }))} />
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <ErrorText>{invalid ? "Every figure must be a number." : error}</ErrorText>
+    </Dialog>
+  );
+}

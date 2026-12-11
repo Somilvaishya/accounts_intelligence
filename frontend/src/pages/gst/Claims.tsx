@@ -382,7 +382,7 @@ function ReadyPanel({ boot, rows, canClaim, onClaim, onShow }: {
 }
 
 /** What a bill missed in a filed return can do: go late into the open return (here), or be recorded in the filed
- * period when the filed return did carry it (Filed periods → Fix register). */
+ * period when the filed return did carry it (GSTR-3B → Table 4 → Fix register). */
 function MissedPanel({ shell, rows, canClaim, onLate }: {
   shell: GstShell; rows: Row[]; canClaim: boolean; onLate: (rows: Row[], period: string) => void;
 }) {
@@ -399,7 +399,7 @@ function MissedPanel({ shell, rows, canClaim, onLate }: {
         </p>
         <p className="mt-1 text-xs text-ink-3">
           Did the filed return carry the bill after all? Then record it in that period instead, from{" "}
-          <Link className="text-accent hover:underline" to={shell.link("/gst/periods")}>Filed periods → Fix register</Link>.
+          <Link className="text-accent hover:underline" to={shell.link("/gst/gstr3b")}>GSTR-3B → Table 4 → Fix register</Link>.
         </p>
       </div>
       {late.size > 0 && (

@@ -104,7 +104,9 @@ export const deskUrl = (doctype: string, name: string) =>
 
 /** Where each page of the GST section lives. The overview is `home` (it differs on the group server). */
 export function pagePath(page: PageName, home: string) {
-  return page === "overview" ? home : `/gst/${page}`;
+  if (page === "overview") return home;
+  // Filed periods became the GSTR-3B page; its Table 4 tab is the tie-out.
+  return page === "periods" ? "/gst/gstr3b" : `/gst/${page}`;
 }
 
 export const PAGE_LABEL: Record<PageName, string> = {
@@ -113,10 +115,12 @@ export const PAGE_LABEL: Record<PageName, string> = {
   issues: "Issues",
   ims: "IMS & matching",
   claims: "Claims",
-  periods: "Filed periods",
+  periods: "GSTR-3B",
   portal: "Portal data",
   gstr1: "GSTR-1",
   sales: "Invoices & HSN",
+  gstr3b: "GSTR-3B",
+  ledger: "Credit ledger",
 };
 
 export const STATE_LABEL: Record<StepState, string> = {
@@ -173,6 +177,12 @@ export const RULES: Record<string, string> = {
   H1: "HSN code missing or too short",
   H2: "HSN code not in the HSN master",
   H3: "HSN summary filed differs from the books",
+  L1: "Filed GSTR-3B table differs from the books",
+  L2: "RCM credit taken ahead of RCM tax paid",
+  L3: "Interest due is more than interest paid",
+  L4: "Late fee due is more than late fee paid",
+  L5: "Credit ledger differs from the books' input tax",
+  L6: "Output tax left in the books after the set-off",
 };
 
 export const MISSING: Record<string, string> = {
@@ -185,10 +195,12 @@ export const MISSING: Record<string, string> = {
   D7: "Download queued for over 24 hours",
   D8: "GSTIN of another PAN on a company address",
   D9: "GSTR-1 filed figures not downloaded",
+  D10: "GSTR-2A not downloaded",
+  D11: "Turnover band not set",
 };
 
 /** Issue areas: what the Issues page filters on. More come with later milestones. */
-export const AREAS: [string, string][] = [["itc", "ITC claims"], ["sales", "Sales"], ["data", "Missing data"]];
+export const AREAS: [string, string][] = [["itc", "ITC claims"], ["sales", "Sales"], ["liability", "Liability"], ["data", "Missing data"]];
 export const AREA_LABEL: Record<string, string> = Object.fromEntries(AREAS);
 
 export const codeOrder = (a: string, b: string) =>
@@ -222,6 +234,42 @@ export const GSTR1_TONE: Record<string, Tone> = {
   Differs: "bad",
   "Not computed": "warn",
 };
+
+export const GSTR3B_TONE: Record<string, Tone> = {
+  Ties: "good",
+  Differs: "bad",
+  "Awaiting filed data": "warn",
+  "Partly unreadable": "bad",
+  "Not filed": "warn",
+};
+
+export const TABLE_TONE: Record<string, Tone> = { ties: "good", differs: "bad", unreadable: "warn", na: "muted" };
+export const TABLE_STATE_LABEL: Record<string, string> = { ties: "ties", differs: "differs", unreadable: "unreadable", na: "n.a." };
+
+/** What each GSTR-3B table holds, in the return's own words, shortened. */
+export const TABLE_LABEL: Record<string, string> = {
+  "3.1a": "3.1(a) Outward taxable supplies",
+  "3.1b": "3.1(b) Zero-rated supplies",
+  "3.1c": "3.1(c) Nil-rated and exempt supplies",
+  "3.1d": "3.1(d) Inward supplies under reverse charge",
+  "3.1e": "3.1(e) Non-GST supplies",
+  "3.1.1": "3.1.1 Supplies through e-commerce operators",
+  "3.2": "3.2 Inter-state supplies to unregistered, composition and UIN holders",
+  "4C": "4(C) Net ITC available",
+  "5": "5 Exempt, nil-rated and non-GST inward supplies",
+  "5.1": "5.1 Interest and late fee",
+  "6.1": "6.1 Payment of tax",
+};
+
+/** "ok" / "short" / "cannot compute": a due-against-paid state as a colour. */
+export function stateTone(state: string | null | undefined): Tone {
+  const s = (state ?? "").toLowerCase();
+  if (!s || s === "na" || s === "n.a.") return "muted";
+  if (/cannot|unread|missing|unknown/.test(s)) return "warn";
+  if (/short|due|differ|under|less|unpaid/.test(s)) return "bad";
+  if (/ok|paid|ties|tied|nil|none/.test(s)) return "good";
+  return "muted";
+}
 
 export function imsTone(action: string | null | undefined): Tone {
   if (action === "Accepted") return "good";

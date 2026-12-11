@@ -11,10 +11,11 @@ import Close from "./pages/gst/Close";
 import GroupChain from "./pages/gst/GroupChain";
 import GroupGrid from "./pages/gst/GroupGrid";
 import Gstr1 from "./pages/gst/Gstr1";
+import Gstr3b from "./pages/gst/Gstr3b";
 import Ims from "./pages/gst/Ims";
 import Issues from "./pages/gst/Issues";
+import Ledger from "./pages/gst/Ledger";
 import Overview from "./pages/gst/Overview";
-import Periods from "./pages/gst/Periods";
 import Portal from "./pages/gst/Portal";
 import Sales from "./pages/gst/Sales";
 import InternalTransfers from "./pages/InternalTransfers";
@@ -57,7 +58,9 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
             {GST_ON && <Route path="claims" element={<Claims />} />}
             {GST_ON && <Route path="gstr1" element={<Gstr1 />} />}
             {GST_ON && <Route path="sales" element={<Sales />} />}
-            {GST_ON && <Route path="periods" element={<Periods />} />}
+            {GST_ON && <Route path="gstr3b" element={<Gstr3b />} />}
+            {GST_ON && <Route path="periods" element={<Moved to="/gst/gstr3b" />} />}
+            {GST_ON && <Route path="ledger" element={<Ledger />} />}
             {GST_ON && <Route path="portal" element={<Portal />} />}
             {IS_SERVER && <Route path="group" element={<GroupGrid />} />}
             {IS_SERVER && <Route path="group/chain" element={<GroupChain />} />}

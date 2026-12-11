@@ -280,7 +280,7 @@ export interface PortalStatus extends GstinRef {
 }
 
 // Month close, next actions ---------------------------------------------------------------------------------
-export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales"] as const;
+export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger"] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** A screen and its query string: gstin, period, tab, view, rule. */
@@ -461,6 +461,81 @@ export interface SalesChecks {
   rows: SalesIssue[];
 }
 
+// GSTR-3B every table, interest and late fee, credit ledger ------------------------------------------------------
+export const GSTR3B_TABLES = ["3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "4C", "5", "5.1", "6.1"] as const;
+export type Gstr3bTable = (typeof GSTR3B_TABLES)[number];
+export type TableState = "ties" | "differs" | "unreadable" | "na";
+
+/** One table of a period: books, filed and their difference, and whether they tie. */
+export interface Gstr3bTableRow {
+  books: TaxableHeads | null;
+  filed: TaxableHeads | null;
+  difference: (Heads & { taxable?: number }) | null;
+  state: TableState;
+}
+
+/** Interest or late fee: what is due for the period against what was paid, per head or as one amount. */
+export interface DueVsPaid {
+  due: Partial<Heads> | number | null;
+  paid: Partial<Heads> | number | null;
+  /** Such as "ok", "short", "cannot compute", "na". */
+  state: string;
+}
+
+export const GSTR3B_STATUSES = ["Ties", "Differs", "Awaiting filed data", "Partly unreadable", "Not filed"] as const;
+
+export interface Gstr3bPeriod {
+  gstin: string;
+  state: string;
+  period: string;
+  filed: boolean;
+  filing_date: string | null;
+  due_date: string | null;
+  days_late: number | null;
+  status: (typeof GSTR3B_STATUSES)[number] | string;
+  tables: Partial<Record<Gstr3bTable, Gstr3bTableRow>>;
+  interest: DueVsPaid | null;
+  late_fee: DueVsPaid | null;
+}
+
+/** Figures to file for an open period, computed from the books and the claim register. Each part is read
+ * defensively: rows of heads (with or without taxable value), lists by place of supply, or Table 4 as Claims has it. */
+export interface Gstr3bPrepare {
+  "3.1"?: Record<string, unknown>;
+  "3.1.1"?: unknown;
+  "3.2"?: unknown;
+  "4"?: Table4 | null;
+  "5"?: unknown;
+  "6.1"?: { liability?: Heads; itc_available?: Heads; suggested_itc_use?: Heads; cash?: Heads } & Record<string, unknown>;
+}
+
+export interface LedgerRow {
+  period: string;
+  itc_in: Heads;
+  itc_used: Heads;
+  closing: Heads;
+  books_input: Heads;
+  difference: Heads;
+  state: string;
+}
+
+export interface CreditLedger {
+  opening: Heads;
+  rows: LedgerRow[];
+  /** The books record the GST set-off (output against input): only then is the ledger judged against them. */
+  setoff_in_books: boolean;
+}
+
+/** 5.1 and 6.1 typed from the filed GSTR-3B when the portal's summary could not be read. */
+export interface HandTables {
+  "5.1"?: { interest: Heads; late_fee: Heads };
+  "6.1"?: {
+    liability: { other: Heads; rcm: Heads };
+    cash: { tax: Heads; interest: Heads; late_fee: Heads };
+    itc: { igst: Heads; cgst: Heads; sgst: Heads; cess: Heads };
+  };
+}
+
 // Register correction of a filed period ------------------------------------------------------------------------
 export interface FixRow extends Heads {
   doctype: string;
@@ -558,6 +633,17 @@ export const getGstr1Detail = (gstin: string, period: string) => call<Gstr1Detai
 /** Work the period's books against the filed GSTR-1 again. Reads the books; writes only the stored result. */
 export const recomputeGstr1 = (gstin: string, period: string) => call<Gstr1Period>(m("gstr1_recompute"), { gstin, period }, true);
 export const getSalesChecks = (gstin?: string, code?: string) => call<SalesChecks>(m("sales_checks"), { gstin, code });
+
+export const getGstr3bPeriods = (gstin?: string) => call<Gstr3bPeriod[]>(m("gstr3b_periods"), { gstin });
+export const getGstr3bPrepare = (gstin: string, period: string) => call<Gstr3bPrepare>(m("gstr3b_prepare"), { gstin, period });
+export const getCreditLedger = (gstin: string) => call<CreditLedger>(m("credit_ledger"), { gstin });
+export const setLedgerOpening = (gstin: string, values: Heads) =>
+  call<{ ok: boolean }>(m("set_ledger_opening"), { gstin, values: JSON.stringify(values) }, true);
+/** A notified extension: the due date the period is judged by (days late, interest, late fee). */
+export const setDueDate = (gstin: string, returnType: string, period: string, dueDate: string) =>
+  call<unknown>(m("set_due_date"), { gstin, return_type: returnType, period, due_date: dueDate }, true);
+export const setFiledTables = (gstin: string, period: string, tables: HandTables) =>
+  call<Gstr3bPeriod>(m("set_filed_tables"), { gstin, period, tables: JSON.stringify(tables) }, true);
 
 export const getCloseSteps = (gstin: string, period: string) => call<CloseSteps>(m("close_steps"), { gstin, period });
 export const getNextActions = (gstin?: string) => call<NextAction[]>(m("next_actions"), { gstin });

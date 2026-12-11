@@ -187,7 +187,12 @@ const BLOCK_CAPTION: Record<string, [string, string]> = {
     "Periods whose GSTR-3B is filed: fixing these needs a register correction, a late claim, a reversal, or an explanation"],
   sales: ["Open periods: fix these before filing GSTR-1, or before the portal's time limit runs out",
     "Periods whose return is filed: correct them in a later GSTR-1 (an amendment), or explain"],
+  liability: ["Open periods: fix these before filing GSTR-3B",
+    "Periods whose GSTR-3B is filed: pay what is short in the next return (DRC-03 for interest), correct the books, or explain"],
 };
+
+/** Where a liability issue is worked on: the GSTR-3B page's tab, or the credit ledger. */
+const LIABILITY_TAB: Record<string, string> = { L1: "3.1", L2: "3.1", L3: "5.1", L4: "5.1", S3: "3.1" };
 
 function Block({ area, section, items, summary, shell, onDialog }: {
   area: string; section: "current" | "earlier"; items: RedItem[]; summary?: RedSummary; shell: GstShell; onDialog: (d: Dialog) => void;
@@ -315,7 +320,17 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
               {imsView === "upload" ? "Upload in IMS & matching →" : imsView === "unmatched" ? "Match in IMS & matching →" : "Decide in IMS & matching →"}
             </Link>
           )}
-          {item.code.startsWith("S") && (
+          {areaOf(item) === "liability" && (/^L[56]$/.test(item.code) ? (
+            <Link className="text-xs font-medium text-accent hover:underline" to={shell.link("/gst/ledger", { gstin: item.gstin })}>
+              Open the credit ledger →
+            </Link>
+          ) : (
+            <Link className="text-xs font-medium text-accent hover:underline"
+              to={shell.link("/gst/gstr3b", { gstin: item.gstin, period: item.period ?? undefined, tab: LIABILITY_TAB[item.code] })}>
+              Open in GSTR-3B →
+            </Link>
+          ))}
+          {item.code.startsWith("S") && areaOf(item) !== "liability" && (
             <Link className="text-xs font-medium text-accent hover:underline" to={shell.link("/gst/gstr1", { gstin: item.gstin, period: item.period ?? undefined })}>
               Open in GSTR-1 →
             </Link>
@@ -326,8 +341,8 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
             </Link>
           )}
           {item.code === EXPLAINED_ON_PERIOD && (
-            <Link className="text-xs font-medium text-accent hover:underline" to={shell.link("/gst/periods", { gstin: item.gstin, period: item.period ?? undefined })}>
-              Fix register in Filed periods →
+            <Link className="text-xs font-medium text-accent hover:underline" to={shell.link("/gst/gstr3b", { gstin: item.gstin, period: item.period ?? undefined, tab: "4" })}>
+              Fix register in GSTR-3B →
             </Link>
           )}
           {bill && billDoctype && (
@@ -345,7 +360,7 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
             </a>
           )}
           {periodRule && item.code !== EXPLAINED_ON_PERIOD && (
-            <Link className={linkClass} to={shell.link("/gst/periods", { gstin: item.gstin, period: item.period ?? undefined })}>Filed periods →</Link>
+            <Link className={linkClass} to={shell.link("/gst/gstr3b", { gstin: item.gstin, period: item.period ?? undefined, tab: "4" })}>GSTR-3B →</Link>
           )}
           {!bill && !periodRule && !isBill(item.reference_doctype) && item.reference_doctype !== "GST Inward Supply" && (
             <a className={linkClass} href={deskUrl(item.reference_doctype, item.reference_name)} target="_blank" rel="noreferrer">
