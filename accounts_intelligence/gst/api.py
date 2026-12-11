@@ -381,3 +381,80 @@ def lock_period(gstin: str, period: str):
 		message=f"Locked again: {doc.status}",
 	)
 	return doc.status
+
+
+# ── IMS and matching (gst/ims.py) ───────────────────────────────────────────
+
+
+def _inward_gstin(inward: str) -> str:
+	"""The supplier document's company GSTIN, which must be one of the company's own."""
+	gstin = frappe.db.get_value("GST Inward Supply", inward, "company_gstin")
+	if not gstin:
+		frappe.throw(_("Supplier document {0} not found.").format(inward))
+	_own_gstin(gstin)
+	return gstin
+
+
+@frappe.whitelist(methods=["GET"])
+def ims_rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import ims
+
+	return ims.rows(gstin, view or "all", period or None)
+
+
+@frappe.whitelist(methods=["POST"])
+def ims_action(gstin: str, names: str | list, action: str) -> dict:
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import ims
+
+	return ims.act(gstin, frappe.parse_json(names) if isinstance(names, str) else names, action)
+
+
+@frappe.whitelist(methods=["POST"])
+def ims_upload(gstin: str) -> dict:
+	require(ACT_ROLES)
+	_pulls_on()
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import ims
+
+	return ims.upload(gstin)
+
+
+@frappe.whitelist(methods=["POST"])
+def ims_download(gstin: str) -> dict:
+	require(ACT_ROLES)
+	_pulls_on()
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import ims
+
+	return ims.download(gstin)
+
+
+@frappe.whitelist(methods=["GET"])
+def match_candidates(inward: str) -> list:
+	require(VIEW_ROLES)
+	_inward_gstin(inward)
+	from accounts_intelligence.gst import ims
+
+	return ims.candidates(inward)
+
+
+@frappe.whitelist(methods=["POST"])
+def match_link(inward: str, doctype: str, name: str) -> dict:
+	require(ACT_ROLES)
+	_inward_gstin(inward)
+	from accounts_intelligence.gst import ims
+
+	return ims.link(inward, doctype, name)
+
+
+@frappe.whitelist(methods=["POST"])
+def match_unlink(inward: str) -> dict:
+	require(ACT_ROLES)
+	_inward_gstin(inward)
+	from accounts_intelligence.gst import ims
+
+	return ims.unlink(inward)

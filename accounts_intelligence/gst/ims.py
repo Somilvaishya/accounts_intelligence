@@ -1,0 +1,343 @@
+"""IMS and matching inside Accounts Intelligence (spec round 2, goal 3).
+
+The supplier documents India Compliance downloaded from IMS for a GSTIN, with the bill each is linked to and
+that bill's claim; decisions (Accept / Reject / Pending / No Action), upload and download, and matching a
+document to a bill. Every write goes through India Compliance's own code behind the round-1 guards
+(ims_guard.py): GuardedIMS.update_action, GuardedPRT.link_documents / unlink_documents, and the guarded upload.
+Decisions are checked first with ims_guard.ims_refusals, so one refused document does not stop the others.
+Nothing reaches the GST portal without a valid session.
+
+Amounts carry our sign: a supplier credit note is negative (India Compliance stores it positive).
+Views: decide  - No Action or Pending, linked to a bill (a decision is due)
+       upload  - decided here, not yet on the portal (India Compliance's pending_upload)
+       unmatched - not linked to any bill
+"""
+
+import frappe
+from frappe import _
+from frappe.utils import date_diff, flt, getdate
+
+from accounts_intelligence import gst
+from accounts_intelligence.gst import bills, ims_guard, periods, pull, red, register, tieout
+
+INWARD = "GST Inward Supply"
+HEADS = bills.HEADS
+ACTIONS = ("Accepted", "Rejected", "Pending", "No Action")
+VIEWS = ("all", "decide", "upload", "unmatched")
+IMPORT_CLASSES = ("IMPG", "IMPGSEZ")
+FIELDS = [
+	"name", "company_gstin", "supplier_gstin", "supplier_name", "bill_no", "bill_date", "doc_type", "classification",
+	"return_period_2b", "sup_return_period", "igst", "cgst", "sgst", "cess", "taxable_value", "document_value",
+	"ims_action", "previous_ims_action", "is_declaration_pending_upload", "is_pending_action_allowed",
+	"link_doctype", "link_name", "match_status",
+]  # fmt: skip
+
+
+def _doc(row) -> str:
+	return row.get("bill_no") or row.get("name")
+
+
+def _months(gstin: str, period: str | None) -> list[str] | None:
+	"""The months a GSTR-3B period covers (a quarter for a quarterly filer), or None for no filter."""
+	if not periods.is_valid(period):
+		return None
+	return tieout.months(gstin, periods.return_period(gstin, period))
+
+
+def _pending_upload(row) -> bool:
+	"""India Compliance's rule: the portal's action differs from ours, or a declared reduction waits."""
+	return bool(row.previous_ims_action) and (
+		row.ims_action != row.previous_ims_action or bool(row.is_declaration_pending_upload)
+	)
+
+
+def _view(row, view) -> bool:
+	if view == "decide":
+		return row["ims_action"] in ("No Action", "Pending") and bool(row["link_name"])
+	if view == "upload":
+		return row["pending_upload"]
+	if view == "unmatched":
+		return not row["link_name"]
+	return True
+
+
+def rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
+	"""IMS documents of the GSTIN (of the period, by GSTR-2B or supplier return period), with counts per view."""
+	if view not in VIEWS:
+		frappe.throw(_("{0} is not an IMS view.").format(view))
+	months = _months(gstin, period)
+	found = frappe.get_all(
+		INWARD,
+		filters={"company_gstin": gstin, "is_downloaded_from_ims": 1},
+		fields=FIELDS,
+		order_by="bill_date desc, name",
+	)
+	if months:
+		found = [r for r in found if r.return_period_2b in months or r.sup_return_period in months]
+	status = _bill_status(found)
+	refusals = ims_guard.ims_refusals(
+		[r.name for r in found], "Accepted", periods.return_period(gstin, period) if months else None
+	)
+	result = []
+	with periods.cached():
+		for r in found:
+			bill = status.get((r.link_doctype, r.link_name)) or {}
+			sign = -1 if r.doc_type in red.CREDIT_NOTES else 1
+			result.append(
+				{
+					"name": r.name, "supplier_gstin": r.supplier_gstin, "supplier_name": r.supplier_name,
+					"bill_no": r.bill_no, "bill_date": str(r.bill_date) if r.bill_date else None,
+					"doc_type": r.doc_type, "classification": r.classification,
+					"return_period_2b": r.return_period_2b or None, "sup_return_period": r.sup_return_period or None,
+					**red.signed(r),
+					"taxable_value": flt(sign * flt(r.taxable_value), 2),
+					"document_value": flt(sign * flt(r.document_value), 2),
+					"ims_action": r.ims_action, "previous_ims_action": r.previous_ims_action,
+					"pending_upload": _pending_upload(r),
+					"is_pending_action_allowed": bool(r.is_pending_action_allowed),
+					"link_doctype": r.link_doctype or None, "link_name": r.link_name or None,
+					"match_status": r.match_status or None,
+					"bill_status": bill.get("ai_itc_status") or None, "claimed_in": bill.get("ai_itc_claimed_in"),
+					"accept_ok": r.name not in refusals, "why": refusals.get(r.name),
+				}
+			)  # fmt: skip
+	counts = {v: sum(1 for row in result if _view(row, v)) for v in VIEWS}
+	return {"rows": [row for row in result if _view(row, view)], "counts": counts}
+
+
+def _bill_status(found) -> dict[tuple, dict]:
+	by_doctype = {}
+	for r in found:
+		if r.link_doctype in gst.DOCTYPES and r.link_name:
+			by_doctype.setdefault(r.link_doctype, set()).add(r.link_name)
+	status = {}
+	for doctype, names in by_doctype.items():
+		for bill in frappe.get_all(
+			doctype,
+			filters={"name": ["in", list(names)]},
+			fields=["name", "ai_itc_status", "ai_itc_claimed_in"],
+		):
+			status[(doctype, bill.name)] = bill
+	return status
+
+
+def act(gstin: str, names, action: str) -> dict:
+	"""Set the IMS action on the GSTIN's documents. Documents the guards refuse are listed and left as they are;
+	the rest go through India Compliance's update_action. Returns {"done": [names], "refused": {name: reason}}."""
+	if action not in ACTIONS:
+		frappe.throw(_("{0} is not an IMS action.").format(action))
+	names = list(dict.fromkeys(names or []))
+	found = {
+		r.name: r
+		for r in frappe.get_all(
+			INWARD,
+			filters={"name": ["in", names or [""]]},
+			fields=[
+				"name",
+				"bill_no",
+				"company_gstin",
+				"is_downloaded_from_ims",
+				"is_pending_action_allowed",
+			],
+		)
+	}
+	refused, allowed = {}, []
+	for name in names:
+		row = found.get(name)
+		if not row:
+			refused[name] = _("{0} not found.").format(name)
+		elif row.company_gstin != gstin:
+			refused[name] = _("{0} is a document of {1}, not {2}.").format(
+				_doc(row), row.company_gstin, gstin
+			)
+		elif not row.is_downloaded_from_ims:
+			refused[name] = _("{0} is not in IMS.").format(_doc(row))
+		elif action == "Pending" and not row.is_pending_action_allowed:
+			refused[name] = _("The portal does not allow Pending for {0}.").format(_doc(row))
+		else:
+			allowed.append(name)
+	refused.update(ims_guard.ims_refusals(allowed, action))
+	allowed = [name for name in allowed if name not in refused]
+	if allowed:
+		tool = frappe.get_doc("GST Invoice Management System")
+		tool.company, tool.company_gstin, tool.period = gst.site_company(), gstin, None
+		tool.update_action(allowed, action)
+	register.log("IMS", INWARD, allowed, refused=refused, message=_("IMS action {0}").format(action))
+	return {"done": allowed, "refused": refused}
+
+
+def _session(gstin: str):
+	if not pull.session_valid(gstin):
+		frappe.throw(_("No valid GST portal session for {0}: log in with the OTP first.").format(gstin))
+
+
+def _portal_error(gstin, response):
+	"""India Compliance's OTP handler returns the portal's answer instead of raising."""
+	if isinstance(response, dict) and response.get("error_type"):
+		frappe.throw(
+			_("The GST portal refused the call for {0} ({1}): log in with the OTP again.").format(
+				gstin, response.get("error_type")
+			)
+		)
+
+
+def upload(gstin: str) -> dict:
+	"""Send the GSTIN's waiting IMS actions to the portal (India Compliance's save, then reset for No Action),
+	through the guards. Nothing is sent without a session."""
+	_session(gstin)
+	from india_compliance.gst_india.doctype.gst_invoice_management_system import InwardSupply
+
+	saves, resets = InwardSupply().get_for_save(gstin), InwardSupply().get_for_reset(gstin)
+	if not saves and not resets:
+		return {"message": _("Nothing to upload: no IMS action of {0} is waiting.").format(gstin)}
+	if saves:
+		_portal_error(gstin, ims_guard.save_invoices(gstin))
+	if resets:
+		_portal_error(gstin, ims_guard.reset_invoices(gstin))
+	count = len(saves) + len(resets)
+	register.log("IMS", INWARD, [], message=f"{gstin}: {count} IMS action(s) uploaded")
+	return {
+		"message": _(
+			"{0} IMS action(s) of {1} sent to the portal. Download IMS in a few minutes to confirm, then "
+			"regenerate GSTR-2B."
+		).format(count, gstin)
+	}
+
+
+def download(gstin: str) -> dict:
+	"""Download the GSTIN's IMS documents now and match them to bills (India Compliance's reconciler)."""
+	_session(gstin)
+	pull._download_ims(gstin)
+	pull._reconcile_ims(gst.site_company(), gstin)
+	register.log("Pull", None, [], message=f"{gstin}: IMS downloaded and matched")
+	return {"message": _("IMS of {0} downloaded and matched to bills.").format(gstin)}
+
+
+# Matching ------------------------------------------------------------------------------------------------
+def _inward(name: str):
+	row = frappe.db.get_value(
+		INWARD,
+		name,
+		["name", "company_gstin", "supplier_gstin", "bill_no", "bill_date", "doc_type", "classification",
+		 "link_doctype", "link_name", "igst", "cgst", "sgst", "cess"],
+		as_dict=True,
+	)  # fmt: skip
+	if not row:
+		frappe.throw(_("Supplier document {0} not found.").format(name))
+	return row
+
+
+def _clean(bill_no, date) -> str:
+	"""India Compliance's own bill-number cleaning (financial year, separators, leading zeros), any case."""
+	from india_compliance.gst_india.doctype.purchase_reconciliation_tool import BaseUtil
+
+	if not bill_no:
+		return ""
+	fy = BaseUtil.get_fy(getdate(date)) if date else None
+	cleaned = BaseUtil.get_cleaner_bill_no(bill_no, fy) if fy else " ".join(bill_no.split())
+	return cleaned.upper()
+
+
+def _unlinked(doctype, inward) -> list[str]:
+	"""Submitted bills of the company with the document's GSTINs that no supplier document is linked to."""
+	if doctype == "Bill of Entry":
+		match, values = "", {}
+	else:
+		match = "and bill.supplier_gstin = %(supplier)s and ifnull(bill.is_return, 0) = %(is_return)s"
+		values = {"supplier": inward.supplier_gstin, "is_return": int(inward.doc_type == "Credit Note")}
+	return frappe.db.sql_list(
+		f"""
+		select bill.name from `tab{doctype}` bill
+		where bill.docstatus = 1 and bill.company = %(company)s and bill.company_gstin = %(gstin)s {match}
+			and not exists (
+				select 1 from `tabGST Inward Supply` gis
+				where gis.link_doctype = %(doctype)s and gis.link_name = bill.name
+			)
+		""",
+		{"company": gst.site_company(), "gstin": inward.company_gstin, "doctype": doctype, **values},
+	)
+
+
+def candidates(inward_name: str) -> list[dict]:
+	"""Bills the supplier document may belong to, best first (at most 10). Score: bill number equal after
+	India Compliance's cleaning +2, each tax head within the tolerance +1, invoice dates within 7 days +1."""
+	inward = _inward(inward_name)
+	doctype = "Bill of Entry" if inward.classification in IMPORT_CLASSES else "Purchase Invoice"
+	portal = red.signed(inward)
+	wanted = _clean(inward.bill_no, inward.bill_date)
+	tolerance = gst.tolerance()
+	found = []
+	for bill in bills.load(doctype, _unlinked(doctype, inward)).values():
+		bill_no = bill.get("bill_no") or bill.get("bill_of_entry_no")
+		date = periods.invoice_date(bill)
+		same_no = bool(wanted) and _clean(bill_no, date) == wanted
+		equal = [h for h in HEADS if abs(flt(bill.tax.get(h)) - portal[h]) < tolerance]
+		days = abs(date_diff(date, inward.bill_date)) if inward.bill_date else None
+		near = days is not None and days <= 7
+		why = [f"bill no {bill_no} {'matches' if same_no else 'differs'}"]
+		why.append(
+			"tax equal in every head"
+			if len(equal) == len(HEADS)
+			else "tax differs in " + ", ".join(red.HEAD_LABEL[h] for h in HEADS if h not in equal)
+		)
+		why.append(f"dates {days} day(s) apart" if days is not None else "no document date")
+		found.append(
+			{
+				"doctype": doctype, "name": bill.name,
+				"supplier": bill.get("supplier_name") or bill.get("supplier"), "bill_no": bill_no,
+				"bill_date": str(date), **{h: flt(bill.tax.get(h), 2) for h in HEADS},
+				"score": 2 * same_no + len(equal) + near, "why": "; ".join(why).capitalize() + ".",
+				"_days": days if days is not None else 10**6,
+			}
+		)  # fmt: skip
+	found.sort(key=lambda r: (-r["score"], r["_days"], r["name"]))
+	for row in found:
+		row.pop("_days")
+	return found[:10]
+
+
+def _tool():
+	"""India Compliance's Purchase Reconciliation Tool, behind the round-1 link guard (GuardedPRT)."""
+	return frappe.get_doc("Purchase Reconciliation Tool")
+
+
+def link(inward_name: str, doctype: str, name: str) -> dict:
+	"""Link the supplier document to the bill (India Compliance's manual match)."""
+	inward = _inward(inward_name)
+	if doctype not in gst.DOCTYPES:
+		frappe.throw(_("{0} is not a bill the GST claim register covers.").format(doctype))
+	bill = frappe.db.get_value(doctype, name, ["name", "company", "company_gstin", "docstatus"], as_dict=True)
+	if not bill or bill.docstatus != 1:
+		frappe.throw(_("{0} {1} is not a submitted bill.").format(doctype, name))
+	if bill.company != gst.site_company() or bill.company_gstin != inward.company_gstin:
+		frappe.throw(
+			_("{0} is a bill of {1}; {2} is a document of {3}.").format(
+				name, bill.company_gstin, _doc(inward), inward.company_gstin
+			)
+		)
+	_tool().link_documents(name, inward.name, doctype)
+	register.log(
+		"IMS", doctype, [name], message=f"Linked to supplier document {_doc(inward)} ({inward.name})"
+	)
+	return {"message": _("{0} is linked to {1}.").format(_doc(inward), name)}
+
+
+def unlink(inward_name: str) -> dict:
+	"""Unlink the supplier document from its bill and keep it out of automatic matching (India Compliance's
+	"Unlinked"), so the next reconciliation does not link it again."""
+	inward = _inward(inward_name)
+	if not inward.link_name:
+		frappe.throw(_("{0} is not linked to a bill.").format(_doc(inward)))
+	row = {
+		"inward_supply_name": inward.name,
+		"purchase_invoice_name": inward.link_name,
+		"purchase_doctype": inward.link_doctype,
+	}
+	_tool().unlink_documents([row], exclude_from_reconciliation=True)
+	register.log(
+		"IMS",
+		inward.link_doctype,
+		[inward.link_name],
+		message=f"Unlinked from supplier document {_doc(inward)} ({inward.name})",
+	)
+	return {"message": _("{0} is unlinked from {1}.").format(_doc(inward), inward.link_name)}

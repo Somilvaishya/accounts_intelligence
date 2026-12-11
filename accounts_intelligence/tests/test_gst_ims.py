@@ -1,0 +1,247 @@
+"""Tests for IMS inside Accounts Intelligence: the rows and their views, decisions through the round-1 guards,
+upload and download (portal mocked, never called without a session), and matching a supplier document to a
+bill (candidates, link, unlink)."""
+
+from unittest.mock import patch
+
+import frappe
+from frappe.utils import add_to_date, getdate, now_datetime
+
+from accounts_intelligence import gst
+from accounts_intelligence.gst import api, ims, pull, register
+from accounts_intelligence.tests.gst_helpers import (
+	COMPANY,
+	COMPANY_GSTIN,
+	SUPPLIER_GSTIN,
+	GSTTestCase,
+	this_period,
+)
+
+INWARD = "GST Inward Supply"
+IC_IMS = "india_compliance.gst_india.doctype.gst_invoice_management_system.gst_invoice_management_system"
+ROW_KEYS = {
+	"name", "supplier_gstin", "supplier_name", "bill_no", "bill_date", "doc_type", "classification",
+	"return_period_2b", "sup_return_period", "igst", "cgst", "sgst", "cess", "taxable_value", "document_value",
+	"ims_action", "previous_ims_action", "pending_upload", "is_pending_action_allowed", "link_doctype",
+	"link_name", "match_status", "bill_status", "claimed_in", "accept_ok", "why",
+}  # fmt: skip
+
+
+class TestIMS(GSTTestCase):
+	def setUp(self):
+		frappe.db.set_single_value(
+			gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026", "gst_pull_enabled": 1}
+		)
+		frappe.db.delete(INWARD, {"company_gstin": COMPANY_GSTIN})
+		frappe.db.delete("GST Credential", {"gstin": COMPANY_GSTIN})
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})
+
+	def tearDown(self):
+		frappe.db.set_single_value(gst.SETTINGS, "gst_pull_enabled", 0)
+		super().tearDown()
+
+	def doc(self, bill=None, linked=True, ims_action="No Action", previous="No Action", **kw):
+		bill = bill or self.make_pi()
+		values = {
+			"ims_action": ims_action, "previous_ims_action": previous, "is_downloaded_from_ims": 1,
+			"is_pending_action_allowed": 1, "sup_return_period": this_period(), **kw,
+		}  # fmt: skip
+		if not linked:
+			values.update(link_doctype=None, link_name=None)
+		return self.make_inward(bill, **values)
+
+	def session(self):
+		frappe.get_doc(
+			{
+				"doctype": "GST Credential", "parent": "GST Settings", "parenttype": "GST Settings",
+				"parentfield": "credentials", "company": COMPANY, "gstin": COMPANY_GSTIN, "service": "Returns",
+				"username": "test", "auth_token": "token", "session_expiry": add_to_date(now_datetime(), hours=3),
+			}
+		).db_insert()  # fmt: skip
+
+	# rows --------------------------------------------------------------------------------------------
+	def test_rows_views_and_counts(self):
+		decide = self.doc()
+		upload = self.doc(ims_action="Accepted")
+		unmatched = self.doc(linked=False)
+		result = ims.rows(COMPANY_GSTIN)
+		self.assertEqual(result["counts"], {"all": 3, "decide": 1, "upload": 1, "unmatched": 1})
+		self.assertEqual([r["name"] for r in ims.rows(COMPANY_GSTIN, "decide")["rows"]], [decide.name])
+		self.assertEqual([r["name"] for r in ims.rows(COMPANY_GSTIN, "upload")["rows"]], [upload.name])
+		self.assertEqual([r["name"] for r in ims.rows(COMPANY_GSTIN, "unmatched")["rows"]], [unmatched.name])
+		row = next(r for r in result["rows"] if r["name"] == decide.name)
+		self.assertEqual(set(row), ROW_KEYS)
+		self.assertEqual(
+			(row["bill_status"], row["pending_upload"], row["accept_ok"], row["why"], row["cgst"]),
+			(gst.STATUS_UNCLAIMED, False, True, None, 9),
+		)
+		self.assertTrue(next(r for r in result["rows"] if r["name"] == upload.name)["pending_upload"])
+		self.assertEqual(ims.rows(COMPANY_GSTIN, period="012026")["counts"]["all"], 0)
+		self.assertEqual(ims.rows(COMPANY_GSTIN, period=this_period())["counts"]["all"], 3)
+
+	def test_accept_not_ok_for_a_filed_period(self):
+		self.doc()
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B",
+			 "return_period": this_period(), "filing_status": "Filed"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		row = ims.rows(COMPANY_GSTIN, period=this_period())["rows"][0]
+		self.assertFalse(row["accept_ok"])
+		self.assertIn("already filed", row["why"])
+
+	# decisions ---------------------------------------------------------------------------------------
+	def test_act_refuses_rejecting_a_claimed_bills_document_and_does_the_rest(self):
+		bill = self.make_pi()
+		claimed = self.doc(
+			bill,
+			ims_action="Accepted",
+			previous="Accepted",
+			return_period_2b=this_period(),
+			is_downloaded_from_2b=1,
+		)
+		self.assertEqual(
+			register.claim("Purchase Invoice", [bill.name], this_period())["claimed"], [bill.name]
+		)
+		other = self.doc()
+		result = api.ims_action(COMPANY_GSTIN, frappe.as_json([claimed.name, other.name]), "Rejected")
+		self.assertEqual(result["done"], [other.name])
+		self.assertIn(f"Unclaim {bill.name} first", result["refused"][claimed.name])
+		self.assertEqual(frappe.db.get_value(INWARD, claimed.name, "ims_action"), "Accepted")
+		self.assertEqual(frappe.db.get_value(INWARD, other.name, "ims_action"), "Rejected")
+
+	def test_act_accepts(self):
+		doc = self.doc()
+		self.assertEqual(ims.act(COMPANY_GSTIN, [doc.name], "Accepted"), {"done": [doc.name], "refused": {}})
+		self.assertEqual(frappe.db.get_value(INWARD, doc.name, "ims_action"), "Accepted")
+
+	def test_act_refuses_pending_where_the_portal_does_not_allow_it(self):
+		doc = self.doc(is_pending_action_allowed=0)
+		result = ims.act(COMPANY_GSTIN, [doc.name], "Pending")
+		self.assertEqual(result["done"], [])
+		self.assertIn("Pending", result["refused"][doc.name])
+
+	def test_act_refuses_an_unknown_action(self):
+		with self.assertRaises(frappe.ValidationError):
+			ims.act(COMPANY_GSTIN, [self.doc().name], "Ignore")
+
+	# portal ------------------------------------------------------------------------------------------
+	def test_upload_and_download_without_a_session_call_nothing(self):
+		self.doc(ims_action="Accepted")
+		with (
+			patch(f"{IC_IMS}.save_ims_invoices") as save,
+			patch(f"{IC_IMS}.reset_ims_invoices") as reset,
+			patch("india_compliance.gst_india.utils.gstr_2.download_ims_invoices") as download,
+		):
+			for call in (lambda: api.ims_upload(COMPANY_GSTIN), lambda: api.ims_download(COMPANY_GSTIN)):
+				with self.assertRaisesRegex(frappe.ValidationError, "log in with the OTP"):
+					call()
+			save.assert_not_called()
+			reset.assert_not_called()
+			download.assert_not_called()
+
+	def test_upload_sends_actions_and_resets(self):
+		self.session()
+		self.doc(ims_action="Accepted")
+		self.doc(ims_action="No Action", previous="Pending")
+		with (
+			patch(f"{IC_IMS}.save_ims_invoices") as save,
+			patch(f"{IC_IMS}.reset_ims_invoices") as reset,
+			patch("frappe.db.commit"),
+		):
+			message = api.ims_upload(COMPANY_GSTIN)["message"]
+		save.assert_called_once_with(COMPANY_GSTIN)
+		reset.assert_called_once_with(COMPANY_GSTIN)
+		self.assertIn("2 IMS", message)
+
+	def test_upload_with_nothing_waiting_calls_nothing(self):
+		self.session()
+		self.doc()
+		with patch(f"{IC_IMS}.save_ims_invoices") as save:
+			self.assertIn("Nothing", ims.upload(COMPANY_GSTIN)["message"])
+		save.assert_not_called()
+
+	def test_download_with_a_session(self):
+		self.session()
+		with patch.object(pull, "_download_ims") as download, patch.object(pull, "_reconcile_ims") as rec:
+			self.assertTrue(api.ims_download(COMPANY_GSTIN)["message"])
+		download.assert_called_once_with(COMPANY_GSTIN)
+		rec.assert_called_once_with(COMPANY, COMPANY_GSTIN)
+
+	def test_portal_calls_refused_when_pulls_are_off(self):
+		self.session()
+		frappe.db.set_single_value(gst.SETTINGS, "gst_pull_enabled", 0)
+		for call in (lambda: api.ims_upload(COMPANY_GSTIN), lambda: api.ims_download(COMPANY_GSTIN)):
+			with self.assertRaisesRegex(frappe.ValidationError, "Pull from GST Portal"):
+				call()
+
+	# matching ----------------------------------------------------------------------------------------
+	def test_candidates_rank_the_exact_bill_first(self):
+		# India Compliance's cleaning drops the financial year and separators: "x/0042/2026-27" is "x-0042"
+		series = frappe.generate_hash(length=6).upper()
+		exact = self.make_pi(bill_no=f"{series}/0042/2026-27", bill_date=getdate())
+		self.make_pi(bill_no=f"{series}-OTHER-7", bill_date=getdate())
+		doc = self.doc(exact, linked=False, bill_no=f"{series}-0042", bill_date=getdate())
+		found = api.match_candidates(doc.name)
+		self.assertEqual(found[0]["name"], exact.name)
+		self.assertEqual(found[0]["score"], 7)  # bill no 2, four heads 4, date 1
+		self.assertEqual(
+			set(found[0]),
+			{
+				"doctype",
+				"name",
+				"supplier",
+				"bill_no",
+				"bill_date",
+				"igst",
+				"cgst",
+				"sgst",
+				"cess",
+				"score",
+				"why",
+			},
+		)
+		self.assertLess(found[1]["score"], 7)
+		self.assertLessEqual(len(found), 10)
+		self.assertNotIn(doc.name, [r["name"] for r in found])
+
+	def test_linked_bills_are_not_candidates(self):
+		linked = self.make_pi()
+		self.doc(linked)
+		spare = self.doc(linked=False)
+		self.assertNotIn(linked.name, [r["name"] for r in ims.candidates(spare.name)])
+
+	def test_link_then_unlink(self):
+		bill = self.make_pi()
+		doc = self.doc(bill, linked=False)
+		self.assertIn(bill.name, api.match_link(doc.name, "Purchase Invoice", bill.name)["message"])
+		self.assertEqual(
+			frappe.db.get_value(INWARD, doc.name, ["link_name", "match_status"]), (bill.name, "Manual Match")
+		)
+		self.assertTrue(api.match_unlink(doc.name)["message"])
+		self.assertEqual(
+			frappe.db.get_value(INWARD, doc.name, ["link_name", "match_status"]), ("", "Unlinked")
+		)
+
+	def test_unlink_of_a_claimed_bills_document_refused(self):
+		bill = self.make_pi()
+		doc = self.doc(
+			bill,
+			ims_action="Accepted",
+			previous="Accepted",
+			return_period_2b=this_period(),
+			is_downloaded_from_2b=1,
+		)
+		register.claim("Purchase Invoice", [bill.name], this_period())
+		with self.assertRaisesRegex(frappe.ValidationError, f"Unclaim {bill.name} first"):
+			ims.unlink(doc.name)
+		self.assertEqual(frappe.db.get_value(INWARD, doc.name, "link_name"), bill.name)
+
+	def test_foreign_gstin_refused(self):
+		for call in (
+			lambda: api.ims_rows(SUPPLIER_GSTIN),
+			lambda: api.ims_action(SUPPLIER_GSTIN, "[]", "Accepted"),
+			lambda: api.ims_upload(SUPPLIER_GSTIN),
+			lambda: api.ims_download(SUPPLIER_GSTIN),
+		):
+			with self.assertRaisesRegex(frappe.ValidationError, "is not a GSTIN of this company"):
+				call()
