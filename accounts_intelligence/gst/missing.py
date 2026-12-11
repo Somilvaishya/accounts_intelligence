@@ -10,6 +10,8 @@
 	D8  a GSTIN of another PAN on a company address: not counted as the company's (company-wide list only)
 	D9  a filed GSTR-1 whose figures India Compliance has not downloaded (or whose file is gone or unreadable):
 	    the books cannot be compared with it
+	D10 with "Download GSTR-2A" on, a complete period whose GSTR-2A is not downloaded; with it off, one amber item
+	    per GSTIN (on its open period): the checks that need GSTR-2A are not known (gst/other/gstr2a.py)
 	D11 a GSTR-3B filed late whose late fee cap depends on the aggregate turnover band, with no band set (settings,
 	    or India Compliance's Turnover Records)
 	D12 the electronic credit ledger's opening of a GSTIN not entered (setup, listed on the open period): no closing
@@ -39,6 +41,7 @@ LABELS = {
 	"D7": "GSTR-2B download queued for over 24 hours",
 	"D8": "GSTIN of another PAN on a company address",
 	"D9": "Filed GSTR-1 figures not downloaded",
+	"D10": "GSTR-2A not downloaded",
 	"D11": "Aggregate turnover band not set",
 	"D12": "Credit ledger opening not entered",
 }
@@ -113,6 +116,9 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 			_log_items(out, log, now, start, status.get(log.gstin))
 		for log in sorted(gstr1_logs, key=lambda log: (log.gstin, periods.key(log.return_period))):
 			_gstr1_items(out, log, start)
+		from accounts_intelligence.gst.other import gstr2a
+
+		out += gstr2a.items(gstins, today)
 	return out
 
 

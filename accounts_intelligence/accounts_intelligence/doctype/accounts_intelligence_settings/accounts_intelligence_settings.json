@@ -44,6 +44,7 @@
   "gst_pull_enabled",
   "gst_ims_interval",
   "gst_download_gstr1",
+  "gst_download_2a",
   "gst_aato_band",
   "gst_reversal_account"
  ],
@@ -303,6 +304,14 @@
    "label": "Download GSTR-1 filed data"
   },
   {
+   "default": "0",
+   "depends_on": "eval:doc.gst_pull_enabled",
+   "description": "Download GSTR-2A of every period from the start period (once complete, open periods again each day, and once more after the suppliers' returns are due), through India Compliance: it shows whether suppliers put bills in their GSTR-1 and filed GSTR-3B (Rule 37A), cancelled supplier GSTINs, and TDS / TCS credits. Each download uses India Compliance API credits. When off, those checks show as not known.",
+   "fieldname": "gst_download_2a",
+   "fieldtype": "Check",
+   "label": "Download GSTR-2A"
+  },
+  {
    "fieldname": "gst_aato_band",
    "fieldtype": "Select",
    "label": "Aggregate Turnover Band",
@@ -321,7 +330,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 14:00:00.000000",
+ "modified": "2026-12-12 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence Settings",

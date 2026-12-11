@@ -6,6 +6,9 @@ Every hour, when "Pull from GST Portal" is on, for each GSTIN of the company:
 and, only with a portal session valid for at least ten more minutes:
 	IMS          downloaded when the last IMS row is older than the refresh interval (or when forced)
 	GSTR-2B      every due period never downloaded, and each open period's again once a day
+	GSTR-2A      with "Download GSTR-2A" on: every complete period never downloaded, open ones again once a day,
+	             and each once more after its suppliers' returns are due and after the Rule 37A deadline
+	             (gst/other/gstr2a.py)
 	reconcile    India Compliance's IMS and purchase reconcilers (its own nightly job does not reconcile)
 	GSTR-3B      filed figures (RETSUM) of every filed period not yet tied out, at most once a day each
 	GSTR-1       with "Download GSTR-1 filed data" on and India Compliance's GSTR-1 API on for the GSTIN: the filed
@@ -23,6 +26,7 @@ from frappe.utils import add_days, add_to_date, cint, get_datetime, getdate, now
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import periods, register, stamps
+from accounts_intelligence.gst.other import gstr2a
 
 STATUS = "Accounts Intelligence GSTIN Status"
 PERIOD = "Accounts Intelligence GST Period"
@@ -90,6 +94,10 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 	wanted = _2b_periods(gstin, today)
 	if wanted:
 		step("gstr2b", _download_2b, gstin, wanted)
+	if gstr2a.switched_on():
+		wanted_2a = gstr2a.wanted(gstin, today)
+		if wanted_2a:
+			step("gstr2a", _download_2a, gstin, wanted_2a)
 	step("reconcile ims", _reconcile_ims, company, gstin)
 	step("reconcile 2b", _reconcile_2b, company, gstin, periods.to_date(gst.start_period()), today)
 	for period in _filed_to_fetch(gstin):
@@ -156,6 +164,12 @@ def _download_2b(gstin, wanted):
 	from india_compliance.gst_india.utils import gstr_2
 
 	gstr_2.download_gstr_2b(gstin, wanted)
+
+
+def _download_2a(gstin, wanted):
+	from india_compliance.gst_india.utils import gstr_2
+
+	gstr_2.download_gstr_2a(gstin, wanted)
 
 
 def _reconcile_ims(company, gstin):
