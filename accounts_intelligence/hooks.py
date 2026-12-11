@@ -69,6 +69,13 @@ add_to_apps_screen = [
 
 # include js in doctype views
 # doctype_js = {"doctype" : "public/js/doctype.js"}
+# GST control: India Compliance's IMS and reconciliation forms lead to Accounts Intelligence's IMS page while it
+# is on (frappe.boot.ai_gst_enabled, gst/boot.py).
+doctype_js = {
+	"GST Invoice Management System": "public/js/gst_redirect.js",
+	"Purchase Reconciliation Tool": "public/js/gst_redirect.js",
+}
+boot_session = "accounts_intelligence.gst.boot.boot_session"
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
