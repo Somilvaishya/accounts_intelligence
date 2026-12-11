@@ -1,5 +1,6 @@
 // Filed periods: each filed GSTR-3B's tie-out (filed Table 4 against the register's books), its status and lock,
-// drift after the lock, and the actions on it: explain a gap, reopen, or enter the filed Table 4 by hand.
+// drift after the lock, and the actions on it: fix the register (the suggested claims and unclaims that close a
+// gap), explain a gap, reopen, or enter the filed Table 4 by hand.
 import { Fragment, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
@@ -7,12 +8,12 @@ import Icon from "../../components/Icon";
 import { ago } from "../../format";
 import { Message } from "../../Layout";
 import {
-  HEADS, ROWS_4A, ROWS_4B, explainPeriod, getFiledPeriods, getTable4, lockPeriod, reopenPeriod, setFiledFigures, type FiledPeriod,
-  type FiledTable, type Heads, type Row4A, type Row4B, type Table4,
+  HEADS, ROWS_4A, ROWS_4B, applyFix, explainPeriod, getFiledPeriods, getFixSuggestion, getTable4, lockPeriod, reopenPeriod,
+  setFiledFigures, type FiledPeriod, type FiledTable, type FixRow, type Heads, type Row4A, type Row4B, type Table4,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  HEAD_LABEL, PERIOD_TONE, addHeads, amount, byPeriod, count, parseJson, periodLabel, rupees, taxOf, zeroHeads,
+  HEAD_LABEL, PERIOD_TONE, addHeads, amount, bills, byPeriod, count, humanize, parseJson, periodLabel, rupees, taxOf, zeroHeads,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { HeadsTable, LABEL_4A, LABEL_4B, type Line } from "../../gst/Table4";
@@ -22,7 +23,8 @@ type Dialogs =
   | { kind: "explain"; period: FiledPeriod }
   | { kind: "reopen"; period: FiledPeriod }
   | { kind: "lock"; period: FiledPeriod }
-  | { kind: "enter"; period: FiledPeriod; filed: FiledTable | null };
+  | { kind: "enter"; period: FiledPeriod; filed: FiledTable | null }
+  | { kind: "fix"; period: FiledPeriod; unclaim: FixRow[]; claim: FixRow[] };
 
 export default function Periods() {
   const shell = useGst();
@@ -43,7 +45,7 @@ export default function Periods() {
 
   return (
     <div className="space-y-5">
-      <PageHead title="Filed periods" caption="Each filed GSTR-3B's net ITC (Table 4C) against the claim register. A period that ties, or whose gap is explained, locks.">
+      <PageHead title="Filed periods" caption="Each filed GSTR-3B's net ITC (Table 4C) against the claim register. A period with a gap: open it, fix the register or explain the gap. A period that ties, or whose gap is explained, locks.">
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
 
@@ -64,6 +66,11 @@ export default function Periods() {
                 <span className="text-xs text-ink-3">
                   {count(periods.filter((p) => p.status === "Tied").length)} tied · {count(periods.filter((p) => p.status === "Gap").length)} with a gap ·{" "}
                   {count(periods.filter((p) => p.status === "Awaiting filed data").length)} awaiting filed data
+                  {grossGap(periods) > 0 && (
+                    <span className="font-medium text-rose-700 dark:text-rose-400" title="Every period's difference counted, plus and minus alike: not netted">
+                      {" "}· gross gap {rupees(grossGap(periods))}
+                    </span>
+                  )}
                 </span>
               </div>
               <div className="overflow-x-auto">
@@ -136,8 +143,21 @@ export default function Periods() {
         </ConfirmDialog>
       )}
       {dialog?.kind === "enter" && <EnterFiledDialog shell={shell} period={dialog.period} filed={dialog.filed} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "fix" && <ApplyFixDialog shell={shell} period={dialog.period} unclaim={dialog.unclaim} claim={dialog.claim} onClose={() => setDialog(null)} />}
     </div>
   );
+}
+
+/** The gaps of the GSTIN's periods with a gap, every head and period counted as it is: a plus month and a minus
+ * month add up, they do not cancel. */
+function grossGap(periods: FiledPeriod[]) {
+  let total = 0;
+  for (const p of periods) {
+    if (p.status !== "Gap") continue;
+    const diff = parseJson<Heads>(p.difference);
+    for (const h of HEADS) total += Math.abs(diff?.[h] ?? 0);
+  }
+  return Math.round(total * 100) / 100;
 }
 
 function Legend() {
@@ -256,7 +276,133 @@ function PeriodDetail({ period: p, shell, onDialog }: { period: FiledPeriod; she
           : "The tie-out compares 4C only: the same claim can be filed in 4A(5) at the register's figure, or at the full GSTR-2B with the difference reversed in 4B(2). Row differences are detail."}
         {t?.record?.arn && ` ARN ${t.record.arn}.`}
       </p>
+      {(p.status === "Gap" || p.status === "Reopened") && !p.locked && <FixPanel period={p} shell={shell} onDialog={onDialog} />}
     </div>
+  );
+}
+
+const fixKey = (r: FixRow) => `${r.doctype}|${r.name}`;
+
+/** Fix register: the claims and unclaims that bring the register to what the filed return carried, each with
+ * why, ticked by default; the gap left after the ticked ones; and Apply. Nothing goes to the portal. */
+function FixPanel({ period: p, shell, onDialog }: { period: FiledPeriod; shell: GstShell; onDialog: (d: Dialogs) => void }) {
+  const loaded = useLoad(() => getFixSuggestion(p.gstin, p.period), `${p.name}|${shell.version}`);
+  const [off, setOff] = useState<Set<string>>(new Set());
+  const s = loaded.data;
+  const label = periodLabel(p.period);
+  const toggle = (r: FixRow) => setOff((old) => {
+    const next = new Set(old);
+    if (next.has(fixKey(r))) next.delete(fixKey(r));
+    else next.add(fixKey(r));
+    return next;
+  });
+  const unclaim = s?.unclaim.filter((r) => !off.has(fixKey(r))) ?? [];
+  const claim = s?.claim.filter((r) => !off.has(fixKey(r))) ?? [];
+  // Filed − register: unclaiming a bill takes its tax out of the register (the gap grows by it); claiming adds it.
+  const residual = s ? zeroHeads() : null;
+  if (s && residual) {
+    addHeads(residual, s.gap);
+    for (const r of unclaim) addHeads(residual, r);
+    for (const r of claim) addHeads(residual, r, -1);
+  }
+  const canApply = !!shell.boot?.can_explain && (unclaim.length > 0 || claim.length > 0);
+
+  return (
+    <section className="card space-y-3 p-4" aria-label="Fix register">
+      <div>
+        <h3 className="font-semibold tracking-tight">Fix register</h3>
+        <p className="text-sm text-ink-2">
+          The register differs from what GSTR-3B {label} carried. These suggested moves bring the register to the filed
+          figures: take out bills claimed in {label} that should not be there, and claim in {label} bills that should
+          be. Untick any you do not want. Each bill is checked again; nothing is sent to the portal.
+        </p>
+      </div>
+      {loaded.error && <p className="text-sm text-rose-700 dark:text-rose-400">{loaded.error}</p>}
+      {!s && !loaded.error && <p className="text-sm text-ink-3">Working out the moves…</p>}
+      {s?.locked && <p className="text-sm text-ink-2">The period is locked ({s.status}): reopen it first to correct the register.</p>}
+      {s && !s.locked && residual && (
+        <>
+          <div className="card overflow-hidden">
+            <HeadsTable lines={[
+              { key: "gap", label: "Gap now (filed − register)", heads: s.gap },
+              { key: "left", label: "Gap left after the ticked moves", heads: residual, strong: true },
+            ]} />
+          </div>
+          {!s.unclaim.length && !s.claim.length && (
+            <p className="text-sm text-ink-2">No claim or unclaim narrows this gap. Explain the gap instead, or check the filed figures.</p>
+          )}
+          <FixList title={`Take out of ${label}`} caption="Claimed in this period in the register; each line says why it should not be" rows={s.unclaim} off={off} onToggle={toggle} shell={shell} />
+          <FixList title={`Claim in ${label}`} caption="Not claimed yet, and allowed in this period; each line says why" rows={s.claim} off={off} onToggle={toggle} shell={shell} />
+          {(s.unclaim.length > 0 || s.claim.length > 0) && shell.boot?.can_explain && (
+            <div className="flex flex-wrap items-center gap-3">
+              <button className="btn-primary disabled:opacity-50" disabled={!canApply} onClick={() => onDialog({ kind: "fix", period: p, unclaim, claim })}>
+                Apply {count(unclaim.length + claim.length)} {unclaim.length + claim.length === 1 ? "move" : "moves"}
+              </button>
+              <span className="text-xs text-ink-3">
+                {HEADS.every((h) => Math.abs(residual[h]) < 1) ? "The gap closes: the period should tie and lock." : `${rupees(HEADS.reduce((t, h) => t + Math.abs(residual[h]), 0))} would be left (gross): explain it after.`}
+              </span>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function FixList({ title, caption, rows, off, onToggle, shell }: {
+  title: string; caption: string; rows: FixRow[]; off: Set<string>; onToggle: (r: FixRow) => void; shell: GstShell;
+}) {
+  if (!rows.length) return null;
+  return (
+    <div>
+      <h4 className="text-sm font-semibold">{title} <span className="font-normal tabular-nums text-ink-3">{count(rows.length)}</span></h4>
+      <p className="mb-2 text-xs text-ink-3">{caption}</p>
+      <ul className="divide-y divide-line rounded-lg border border-line">
+        {rows.map((r) => (
+          <li key={fixKey(r)} className="flex flex-wrap items-start gap-3 px-3 py-2 text-sm">
+            <input type="checkbox" className="mt-1 h-4 w-4 accent-[rgb(var(--accent))]" checked={!off.has(fixKey(r))} onChange={() => onToggle(r)}
+              aria-label={`Include ${r.name}`} />
+            <div className="min-w-0 flex-1 basis-52">
+              <button className="font-medium text-accent hover:underline" onClick={() => shell.openBill({ doctype: r.doctype, name: r.name })}>{r.name}</button>
+              <span className="ml-2 text-xs text-ink-3">{r.bill_no ?? ""}{r.bill_date ? ` · ${r.bill_date}` : ""}{r.supplier ? ` · ${r.supplier}` : ""}</span>
+              <p className="text-xs text-ink-2">{humanize(r.reason)}</p>
+            </div>
+            <span className="shrink-0 font-semibold tabular-nums" title={HEADS.map((h) => `${HEAD_LABEL[h]} ${amount(r[h])}`).join(" · ")}>{rupees(taxOf(r))}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function ApplyFixDialog({ shell, period, unclaim, claim, onClose }: {
+  shell: GstShell; period: FiledPeriod; unclaim: FixRow[]; claim: FixRow[]; onClose: () => void;
+}) {
+  const label = periodLabel(period.period);
+  return (
+    <ConfirmDialog title={`Fix the register of ${label}`} confirm="Apply" onClose={onClose}
+      run={async () => {
+        const result = await applyFix(period.gstin, period.period, unclaim.map(({ doctype, name }) => ({ doctype, name })),
+          claim.map(({ doctype, name }) => ({ doctype, name })));
+        const refused = Object.entries(result.refused ?? {});
+        const done = `${bills(result.unclaimed?.length ?? 0)} taken out, ${bills(result.claimed?.length ?? 0)} claimed`;
+        shell.notify({
+          tone: refused.length || result.status === "Gap" ? "bad" : "good",
+          text: `Register of GSTR-3B ${label} (${period.gstin}): ${done}; the period is now ${result.status}.`
+            + (refused.length ? ` ${refused.length} refused: do what each says first.` : result.status === "Gap" ? " A gap is left: explain it, or look again." : ""),
+          details: refused,
+        });
+        shell.refresh();
+      }}>
+      <p>
+        In GSTR-3B <b>{label}</b> of <span className="tabular-nums">{period.gstin}</span>:
+        {unclaim.length > 0 && <> take <b>{bills(unclaim.length)}</b> out ({rupees(unclaim.reduce((t, r) => t + taxOf(r), 0))})</>}
+        {unclaim.length > 0 && claim.length > 0 && " and"}
+        {claim.length > 0 && <> claim <b>{bills(claim.length)}</b> ({rupees(claim.reduce((t, r) => t + taxOf(r), 0))})</>}?
+      </p>
+      <p className="mt-2 text-ink-2">The register changes; the filed return does not. The period is tied out again afterwards, and locks if it ties.</p>
+      <p className="mt-2 text-ink-3">Each bill is checked again; any refused are listed afterwards with why.</p>
+    </ConfirmDialog>
   );
 }
 

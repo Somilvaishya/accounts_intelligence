@@ -1,48 +1,78 @@
-// Claims: the bills of each register state, with their totals by class, the unclaimed ones grouped by the step
-// they are stuck at and by defer reason, bulk "claim all ready", GSTR-3B Table 4 from the register, and a table
-// of the bills with a filter under every column.
+// Claims: the bills in six tabs. Ready (claim them in an open GSTR-3B), Missed in a filed return (claim them late
+// in the open one), Stuck (a step is not passed yet), Claimed, Not claimable and Portal only. The tab counts are
+// the overview's tiles, so the two pages always agree. Each tab has its totals by class, its bulk actions, and a
+// table of the bills with a filter under every column.
 import { useCallback, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message } from "../../Layout";
-import { HEADS, ROWS_4A, TABS, claimReady, getClaims, getTable4, type Boot, type Row, type Tab } from "../../gst/api";
+import {
+  HEADS, ROWS_4A, claimLate, claimReady, getClaims, getOverview, getTable4, type Boot, type Outcome, type Row, type Tab,
+  type Tiles,
+} from "../../gst/api";
 import {
   ClaimDialog, ConfirmDialog, DeferDialog, UnclaimDialog, bootGate, readyBoot, report, whenBoot,
 } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
 import {
-  HEAD_LABEL, IMS_URL, STEP_LABEL, addHeads, amount, byPeriod, count, deskUrl, humanize, imsTone, periodKey, periodLabel,
-  bills, rupees, taxOf, zeroHeads,
+  HEAD_LABEL, STEP_LABEL, addHeads, amount, bills, byPeriod, count, deskUrl, humanize, imsTone, periodKey, periodLabel,
+  rupees, taxOf, zeroHeads,
 } from "../../gst/format";
 import { useGst, type BillRef, type GstShell } from "../../gst/GstLayout";
 import Table4Panel from "../../gst/Table4";
-import { Badge, GstinPicker, PageHead, PeriodPicker, rangeLabel } from "../../gst/ui";
+import { Badge, GstinPicker, PageHead, PeriodPicker, Tabs, rangeLabel, type TabItem } from "../../gst/ui";
+import { unclaimedParts } from "./Overview";
+
+type ClaimTab = "ready" | "missed" | "stuck" | "claimed" | "not_claimable" | "portal_only";
+
+const SERVER_TAB: Record<ClaimTab, Tab> = {
+  ready: "Unclaimed", missed: "Unclaimed", stuck: "Unclaimed", claimed: "Claimed", not_claimable: "Not claimable",
+  portal_only: "Portal only",
+};
+
+const TAB_LABEL: Record<ClaimTab, string> = {
+  ready: "Ready", missed: "Missed in a filed return", stuck: "Stuck", claimed: "Claimed", not_claimable: "Not claimable",
+  portal_only: "Portal only",
+};
+
+/** The tab in the address. Old links ("Unclaimed" with group ready / stuck) and the server's own spellings land
+ * on the tab they meant. */
+function tabOf(params: URLSearchParams): ClaimTab {
+  const raw = (params.get("tab") ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (raw in SERVER_TAB) return raw as ClaimTab;
+  if (raw.startsWith("missed")) return "missed";
+  if (raw === "unclaimed") return params.get("group") === "stuck" || params.get("group")?.startsWith("step:") ? "stuck" : "ready";
+  return "ready";
+}
+
+/** Which rows of the server's Unclaimed tab a tab shows. */
+function inTab(row: Row, tab: ClaimTab) {
+  if (tab === "ready") return !!row.ready_for && row.ready_kind !== "filed";
+  if (tab === "missed") return !!row.ready_for && row.ready_kind === "filed";
+  if (tab === "stuck") return !row.ready_for;
+  return true;
+}
 
 type Dialog =
   | { kind: "claim"; row: Row; period: string }
   | { kind: "unclaim"; row: Row }
   | { kind: "defer"; row: Row }
-  | { kind: "ready"; gstin: string; period: string };
+  | { kind: "ready"; gstin: string; period: string }
+  | { kind: "late"; rows: Row[]; period: string };
 
 const OTHER_STEP = 0;
 
-/** Which rows a group chip stands for: ready (for a period), stuck (at a step), or a defer reason. */
+/** Which rows a group chip of the Stuck tab stands for: a step, or a defer reason. */
 function inGroup(row: Row, group: string) {
   if (!group) return true;
-  if (group === "ready") return !!row.ready_for;
-  if (group === "stuck") return !row.ready_for;
-  if (group.startsWith("ready:")) return row.ready_for === group.slice(6);
-  if (group.startsWith("step:")) return !row.ready_for && (row.step ?? OTHER_STEP) === Number(group.slice(5));
+  if (group.startsWith("step:")) return (row.step ?? OTHER_STEP) === Number(group.slice(5));
   if (group.startsWith("defer:")) return (row.defer_reason ?? "") === group.slice(6);
   return true;
 }
 
 function groupLabel(group: string) {
-  if (group === "ready") return "Ready for 3B";
-  if (group === "stuck") return "Stuck at a step";
-  if (group.startsWith("ready:")) return `Ready for 3B ${periodLabel(group.slice(6))}`;
   if (group.startsWith("step:")) {
     const step = Number(group.slice(5));
     return step ? `Stuck at step ${step} · ${STEP_LABEL[step]}` : "Stuck: other reason";
@@ -51,24 +81,39 @@ function groupLabel(group: string) {
   return group;
 }
 
+/** The `period` in the address narrows Ready to the bills ready for it, and Missed to those it concerns. */
+function inPeriod(row: Row, tab: ClaimTab, period: string) {
+  if (!period) return true;
+  if (tab === "ready") return row.ready_for === period;
+  if (tab === "missed") return row.ready_for === period || row.late_period === period;
+  return true;
+}
+
 export default function Claims() {
   const shell = useGst();
   const { gstin, range } = shell;
   const boot = readyBoot(shell);
   const [params, setParams] = useSearchParams();
-  const tab: Tab = (TABS as readonly string[]).includes(params.get("tab") ?? "") ? (params.get("tab") as Tab) : "Unclaimed";
-  const group = tab === "Unclaimed" ? params.get("group") ?? "" : "";
+  const tab = tabOf(params);
+  const serverTab = SERVER_TAB[tab];
+  const group = tab === "stuck" ? params.get("group") ?? "" : "";
+  const period = tab === "ready" || tab === "missed" ? params.get("period") ?? "" : "";
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const loaded = useLoad(
-    () => whenBoot(shell, () => getClaims(tab, gstin, range.from, range.to).then((data) => ({ tab, data }))),
-    `${tab}|${gstin}|${range.from}|${range.to}|${shell.version}|${!!boot}`,
+    () => whenBoot(shell, () => getClaims(serverTab, gstin, range.from, range.to).then((data) => ({ serverTab, data }))),
+    `${serverTab}|${gstin}|${range.from}|${range.to}|${shell.version}|${!!boot}`,
+  );
+  // The tab counts: the overview's tiles, the one count every page shows.
+  const tiles = useLoad(
+    () => whenBoot(shell, () => getOverview(gstin, range.from, range.to)),
+    `${gstin}|${range.from}|${range.to}|${shell.version}|${!!boot}`,
   );
   // Another tab's rows are never shown under this one while its own load.
-  const data = loaded.data?.tab === tab ? loaded.data.data : undefined;
+  const data = loaded.data?.serverTab === serverTab ? loaded.data.data : undefined;
   const { openBill } = shell;
   const columns = useMemo(() => (boot ? columnsFor(tab, boot, openBill) : []), [tab, boot, openBill]);
   const search = useCallback(
-    (r: Row) => [r.name, r.bill_no, r.supplier, r.supplier_name, r.supplier_gstin, r.gstin, r.cls, r.document, r.defer_reason, r.why].join(" "),
+    (r: Row) => [r.name, r.bill_no, r.supplier, r.supplier_name, r.supplier_gstin, r.gstin, r.cls, r.document, r.defer_reason, r.why, r.late_why].join(" "),
     [],
   );
 
@@ -81,11 +126,14 @@ export default function Claims() {
     setParams(next, { replace: true });
   };
 
-  const rows = useMemo(() => data?.rows ?? [], [data]);
+  const all = useMemo(() => data?.rows ?? [], [data]);
+  const rows = useMemo(() => all.filter((r) => inTab(r, tab) && inPeriod(r, tab, period)), [all, tab, period]);
   const shown = useMemo(() => rows.filter((r) => inGroup(r, group)), [rows, group]);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
   const fresh = !!data && !loaded.loading;
+  const canAct = !!boot.can_act && fresh;
+  const scope = tiles.data ? (gstin ? tiles.data.gstins.find((g) => g.gstin === gstin)?.tiles : tiles.data.overall.tiles) : undefined;
 
   return (
     <div className="space-y-5">
@@ -94,41 +142,33 @@ export default function Claims() {
         <PeriodPicker boot={boot} value={range} onChange={shell.setRange} />
       </PageHead>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex rounded-lg bg-sunken p-0.5">
-          {(["Claimed", "Unclaimed"] as const).map((t) => (
-            <button key={t} onClick={() => set({ tab: t, group: "" })} aria-pressed={tab === t}
-              className={`rounded-md px-4 py-1.5 text-sm transition-colors ${tab === t ? "bg-surface font-medium shadow-card" : "text-ink-2 hover:text-ink"}`}>
-              {t}{tab === t && data ? <span className="ml-1.5 tabular-nums text-ink-3">{count(data.totals.count)}</span> : null}
-            </button>
-          ))}
-        </div>
-        {(["Not claimable", "Portal only"] as const).map((t) => (
-          <button key={t} onClick={() => set({ tab: t, group: "" })} aria-pressed={tab === t}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${tab === t ? "bg-accent text-white" : "bg-sunken text-ink-2 hover:text-ink"}`}>
-            {t}{tab === t && data ? <span className="ml-1 tabular-nums opacity-70">{count(data.totals.count)}</span> : null}
-          </button>
-        ))}
-      </div>
+      <Tabs label="Bills by claim state" value={tab} onChange={(t) => set({ tab: t, group: "", period: "" })}
+        tabs={tabItems(scope, serverTab === "Unclaimed" ? all : null)} />
 
       {loaded.error && <Message tone="error">{loaded.error}</Message>}
       {!loaded.error && !data && <Message>Loading…</Message>}
       {data && (
-        <div className={`space-y-5 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
-          {tab === "Unclaimed" && (
-            <>
-              <ReadyPanel boot={boot} rows={rows} canClaim={!!boot.can_act && fresh} onClaim={(g, period) => setDialog({ kind: "ready", gstin: g, period })} />
-              <Groups rows={rows} group={group} onGroup={(g) => set({ group: g === group ? "" : g })} />
-            </>
+        <div className={`space-y-5 transition-opacity ${loaded.loading ? "opacity-60" : ""}`} role="tabpanel" aria-label={TAB_LABEL[tab]}>
+          {period && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent-soft/50 px-3 py-2 text-sm">
+              <span>Only bills {tab === "ready" ? "ready for" : "concerning"} GSTR-3B <b>{periodLabel(period)}</b></span>
+              <button className="text-xs text-accent hover:underline" onClick={() => set({ period: "" })}>Show every {TAB_LABEL[tab].toLowerCase()} bill</button>
+            </div>
           )}
-          <ByClass rows={rows} tab={tab} />
-          {(tab === "Claimed" || tab === "Unclaimed") && <Table4Panel shell={shell} boot={boot} />}
+          {tab === "ready" && (
+            <ReadyPanel boot={boot} rows={rows} canClaim={canAct} onClaim={(g, p) => setDialog({ kind: "ready", gstin: g, period: p })}
+              onShow={(p) => set({ period: p })} />
+          )}
+          {tab === "missed" && <MissedPanel shell={shell} rows={rows} canClaim={canAct} onLate={(list, p) => setDialog({ kind: "late", rows: list, period: p })} />}
+          {tab === "stuck" && <Groups rows={rows} group={group} onGroup={(g) => set({ group: g === group ? "" : g })} />}
+          <ByClass rows={rows} portal={tab === "portal_only"} />
+          {(tab === "claimed" || tab === "ready") && <Table4Panel shell={shell} boot={boot} />}
 
           <section className="card overflow-hidden">
             {group && (
               <div className="flex flex-wrap items-center gap-2 border-b border-line bg-accent-soft/50 px-4 py-2 text-sm">
                 <span>Showing <b>{groupLabel(group)}</b></span>
-                <button className="text-xs text-accent hover:underline" onClick={() => set({ group: "" })}>Show every unclaimed bill</button>
+                <button className="text-xs text-accent hover:underline" onClick={() => set({ group: "" })}>Show every stuck bill</button>
               </div>
             )}
             <DataTable
@@ -137,12 +177,12 @@ export default function Claims() {
               rowKey={(r) => `${r.doctype}|${r.name}`}
               search={search}
               searchPlaceholder="Bill, supplier, GSTIN, reason"
-              csvName={`gst-${tab.toLowerCase().replace(/ /g, "-")}${gstin ? `-${gstin}` : ""}.csv`}
+              csvName={`gst-${tab.replace(/_/g, "-")}${gstin ? `-${gstin}` : ""}.csv`}
               onRowClick={(r) => openBill({ doctype: r.doctype, name: r.name, row: r })}
-              actions={(r) => <RowActions row={r} canAct={!!boot.can_act && !!fresh} onDialog={setDialog} />}
+              actions={(r) => <RowActions row={r} tab={tab} shell={shell} canAct={canAct} onDialog={setDialog} />}
               resetKey={tab}
               empty={emptyText(tab)}
-              minWidth={tab === "Portal only" ? "1150px" : "1350px"}
+              minWidth={tab === "portal_only" ? "1150px" : "1350px"}
             />
           </section>
         </div>
@@ -153,21 +193,39 @@ export default function Claims() {
   );
 }
 
-function tabCaption(tab: Tab) {
+/** Tab counts from the overview's tiles; until they arrive, Ready / Missed / Stuck from the rows when loaded. */
+function tabItems(tiles: Tiles | undefined, unclaimed: Row[] | null): TabItem<ClaimTab>[] {
+  const parts = tiles ? unclaimedParts(tiles) : undefined;
+  const fromRows = (t: ClaimTab) => (unclaimed ? unclaimed.filter((r) => inTab(r, t)).length : undefined);
+  return [
+    { key: "ready", label: TAB_LABEL.ready, count: parts?.ready.count ?? fromRows("ready"), tone: "good", title: "Every step passed, for an open GSTR-3B period" },
+    { key: "missed", label: TAB_LABEL.missed, count: parts?.missed.count ?? fromRows("missed"), tone: "warn", title: "Ready only for a GSTR-3B that is already filed" },
+    { key: "stuck", label: TAB_LABEL.stuck, count: parts?.stuck.count ?? fromRows("stuck"), tone: "warn", title: "A step is not passed yet" },
+    { key: "claimed", label: TAB_LABEL.claimed, count: tiles?.claimed.count },
+    { key: "not_claimable", label: TAB_LABEL.not_claimable, count: tiles?.not_claimable.count },
+    { key: "portal_only", label: TAB_LABEL.portal_only, count: tiles?.portal_only.count, tone: "warn" },
+  ];
+}
+
+function tabCaption(tab: ClaimTab) {
   return {
-    Claimed: "Bills whose ITC is claimed in a GSTR-3B period of the range",
-    Unclaimed: "Bills that can carry ITC, posted in the range and not claimed yet",
-    "Not claimable": "Bills that carry no ITC: unregistered, composition, PoS-restricted",
-    "Portal only": "Supplier documents in GSTR-2B or IMS with no bill in the books",
+    ready: "Bills that pass every step for an open GSTR-3B period: claim them",
+    missed: "Bills that were ready for a GSTR-3B already filed, and not claimed in it",
+    stuck: "Bills that cannot be claimed yet: the first step each does not pass, and why",
+    claimed: "Bills whose ITC is claimed in a GSTR-3B period of the range",
+    not_claimable: "Bills that carry no ITC: unregistered, composition, PoS-restricted",
+    portal_only: "Supplier documents in GSTR-2B or IMS with no bill in the books",
   }[tab];
 }
 
-function emptyText(tab: Tab) {
+function emptyText(tab: ClaimTab) {
   return {
-    Claimed: "No bill is claimed in these periods.",
-    Unclaimed: "Every bill that can carry ITC is claimed.",
-    "Not claimable": "No bill without ITC in these periods.",
-    "Portal only": "Every supplier document has a bill.",
+    ready: "No bill is ready for an open GSTR-3B.",
+    missed: "No bill was missed in a filed return.",
+    stuck: "No bill is stuck.",
+    claimed: "No bill is claimed in these periods.",
+    not_claimable: "No bill without ITC in these periods.",
+    portal_only: "Every supplier document has a bill.",
   }[tab];
 }
 
@@ -175,6 +233,7 @@ function Dialogs({ dialog, shell, onClose }: { dialog: Dialog; shell: GstShell; 
   if (dialog.kind === "claim") return <ClaimDialog shell={shell} bill={dialog.row} period={dialog.period} onClose={onClose} />;
   if (dialog.kind === "unclaim") return <UnclaimDialog shell={shell} bill={dialog.row} period={dialog.row.claimed_in} onClose={onClose} />;
   if (dialog.kind === "defer") return <DeferDialog shell={shell} bill={dialog.row} onClose={onClose} />;
+  if (dialog.kind === "late") return <LateDialog shell={shell} rows={dialog.rows} period={dialog.period} onClose={onClose} />;
   return <ClaimReadyDialog shell={shell} gstin={dialog.gstin} period={dialog.period} onClose={onClose} />;
 }
 
@@ -186,7 +245,7 @@ function ClaimReadyDialog({ shell, gstin, period, onClose }: { shell: GstShell; 
   const total = table.data ? ROWS_4A.reduce((t, r) => t + taxOf(table.data!.ready[r]), 0) : null;
   const label = periodLabel(period);
   return (
-    <ConfirmDialog title={`Claim all ready for 3B ${label}`} confirm={`Claim all ready for 3B ${label}`} onClose={onClose}
+    <ConfirmDialog title={`Claim all ready for GSTR-3B ${label}`} confirm={`Claim all ready for ${label}`} onClose={onClose}
       disabled={!table.data}
       run={async () => {
         const outcome = await claimReady(gstin, period);
@@ -207,22 +266,58 @@ function ClaimReadyDialog({ shell, gstin, period, onClose }: { shell: GstShell; 
   );
 }
 
-function RowActions({ row, canAct, onDialog }: { row: Row; canAct: boolean; onDialog: (d: Dialog) => void }) {
+/** Claim bills missed in a filed return in the open return, as late claims. */
+function LateDialog({ shell, rows, period, onClose }: { shell: GstShell; rows: Row[]; period: string; onClose: () => void }) {
+  const label = periodLabel(period);
+  const one = rows.length === 1 ? rows[0] : null;
+  const tax = rows.reduce((t, r) => t + taxOf(r), 0);
+  return (
+    <ConfirmDialog title={one ? `Claim ${one.name} late` : `Claim ${bills(rows.length)} late`} confirm={`Claim in ${label}`} onClose={onClose}
+      run={async () => {
+        const byDoctype = new Map<string, string[]>();
+        for (const r of rows) byDoctype.set(r.doctype, [...(byDoctype.get(r.doctype) ?? []), r.name]);
+        const outcome: Outcome = { claimed: [], refused: {} };
+        let into = period;
+        for (const [doctype, names] of byDoctype) {
+          const part = await claimLate(doctype, names);
+          outcome.claimed!.push(...(part.claimed ?? []));
+          Object.assign(outcome.refused, part.refused ?? {});
+          into = part.period || into;
+        }
+        report(shell, outcome, `${bills(outcome.claimed!.length)} claimed late in GSTR-3B ${periodLabel(into)}.`);
+      }}>
+      <p>
+        Claim {one ? <>{one.doctype} <b>{one.name}</b></> : <b>{bills(rows.length)}</b>} ({rupees(tax)} of ITC) in the open
+        GSTR-3B <b>{label}</b>, as a late claim of {one ? "a bill" : "bills"} missed in the return of {one ? "its" : "their"} period?
+      </p>
+      <p className="mt-2 text-ink-2">
+        The defer reason becomes “Missed in an earlier return”. Each bill is checked again; any the server refuses are
+        listed afterwards with why.
+      </p>
+    </ConfirmDialog>
+  );
+}
+
+function RowActions({ row, tab, shell, canAct, onDialog }: { row: Row; tab: ClaimTab; shell: GstShell; canAct: boolean; onDialog: (d: Dialog) => void }) {
   const portal = row.doctype === "GST Inward Supply";
   const linkClass = "inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-xs text-ink-3 hover:bg-sunken hover:text-accent";
+  const ims = shell.link("/gst/ims", { gstin: row.gstin, view: "all", q: row.document ?? row.bill_no ?? undefined, period: undefined });
   return (
     <div className="flex items-center justify-end gap-1">
-      {canAct && row.status === "Unclaimed" && (
-        <>
-          {row.ready_for && (
-            <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "claim", row, period: row.ready_for! })}>
-              Claim
-            </button>
-          )}
-          <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "defer", row })}>Defer</button>
-        </>
+      {canAct && tab === "ready" && row.ready_for && (
+        <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "claim", row, period: row.ready_for! })}>Claim</button>
       )}
-      {canAct && row.status === "Claimed" && (
+      {canAct && tab === "missed" && row.late_period && (
+        <button className="btn h-7 px-2 text-xs disabled:cursor-not-allowed" disabled={!row.late_ok}
+          title={row.late_ok ? `Claim it late in GSTR-3B ${periodLabel(row.late_period)}` : humanize(row.late_why) || "Refused"}
+          onClick={() => onDialog({ kind: "late", rows: [row], period: row.late_period! })}>
+          Claim in {periodLabel(row.late_period)} (late)
+        </button>
+      )}
+      {canAct && row.status === "Unclaimed" && (
+        <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "defer", row })}>Defer</button>
+      )}
+      {canAct && row.status === "Claimed" && tab === "claimed" && (
         <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "unclaim", row })}>Unclaim</button>
       )}
       {!portal && (
@@ -230,21 +325,16 @@ function RowActions({ row, canAct, onDialog }: { row: Row; canAct: boolean; onDi
           Bill<Icon name="external" className="h-3 w-3" />
         </a>
       )}
-      {row.document && (
-        <a className={linkClass} href={deskUrl("GST Inward Supply", row.document)} target="_blank" rel="noreferrer" title="Open the GST Inward Supply">
-          2B/IMS<Icon name="external" className="h-3 w-3" />
-        </a>
+      {(row.document || portal) && (
+        <Link className={linkClass} to={ims} title="This supplier document in IMS & matching">IMS</Link>
       )}
-      <a className={linkClass} href={IMS_URL} target="_blank" rel="noreferrer" title="India Compliance's IMS tool">
-        IMS<Icon name="external" className="h-3 w-3" />
-      </a>
     </div>
   );
 }
 
-/** Every GSTIN × period with bills ready to claim, and the button that claims them all. */
-function ReadyPanel({ boot, rows, canClaim, onClaim }: {
-  boot: Boot; rows: Row[]; canClaim: boolean; onClaim: (gstin: string, period: string) => void;
+/** Every GSTIN × open period with bills ready to claim, and the button that claims them all. */
+function ReadyPanel({ boot, rows, canClaim, onClaim, onShow }: {
+  boot: Boot; rows: Row[]; canClaim: boolean; onClaim: (gstin: string, period: string) => void; onShow: (period: string) => void;
 }) {
   const ready = new Map<string, { gstin: string; period: string; bills: number; tax: number }>();
   for (const r of rows) {
@@ -260,21 +350,23 @@ function ReadyPanel({ boot, rows, canClaim, onClaim }: {
   const state = (g: string) => boot.gstins.find((x) => x.gstin === g)?.state ?? g;
   return (
     <section className="card p-4">
-      <h2 className="font-semibold tracking-tight">Ready to claim</h2>
+      <h2 className="font-semibold tracking-tight">Claim them</h2>
       <p className="mb-3 text-xs text-ink-3">
-        Bills of the range shown that pass every step for a GSTR-3B period. Claim them one by one in the table, or every
-        bill of the GSTIN ready for that period at once here.
+        Each GSTR-3B below is still open. Claim the bills one by one in the table, or every bill of the GSTIN ready for
+        that period at once here.
       </p>
       <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
         {list.map((e) => (
           <div key={`${e.gstin}|${e.period}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line px-3 py-2">
             <div className="min-w-0 text-sm">
-              <div className="font-medium">{state(e.gstin)} · 3B {periodLabel(e.period)}</div>
-              <div className="text-xs tabular-nums text-ink-3">{bills(e.bills)} in this range · {rupees(e.tax)}</div>
+              <div className="font-medium">{state(e.gstin)} · GSTR-3B {periodLabel(e.period)}</div>
+              <button className="text-xs tabular-nums text-ink-3 hover:text-accent hover:underline" onClick={() => onShow(e.period)}>
+                {bills(e.bills)} in this range · {rupees(e.tax)}
+              </button>
             </div>
             {boot.can_act && (
               <button className="btn-primary h-7 px-2.5 text-xs disabled:opacity-50" disabled={!canClaim} onClick={() => onClaim(e.gstin, e.period)}>
-                Claim all ready for 3B {periodLabel(e.period)}
+                Claim all ready for {periodLabel(e.period)}
               </button>
             )}
           </div>
@@ -284,7 +376,54 @@ function ReadyPanel({ boot, rows, canClaim, onClaim }: {
   );
 }
 
-/** Unclaimed bills by the first step they fail, and by defer reason. */
+/** What a bill missed in a filed return can do: go late into the open return (here), or be recorded in the filed
+ * period when the filed return did carry it (Filed periods → Fix register). */
+function MissedPanel({ shell, rows, canClaim, onLate }: {
+  shell: GstShell; rows: Row[]; canClaim: boolean; onLate: (rows: Row[], period: string) => void;
+}) {
+  const late = new Map<string, Row[]>();
+  for (const r of rows) if (r.late_ok && r.late_period) late.set(r.late_period, [...(late.get(r.late_period) ?? []), r]);
+  const refused = rows.filter((r) => !r.late_ok).length;
+  return (
+    <section className="card space-y-3 p-4">
+      <div>
+        <h2 className="font-semibold tracking-tight">Claim them late, in the open return</h2>
+        <p className="mt-0.5 text-sm text-ink-2">
+          Each bill was ready for a GSTR-3B that is already filed, but was not claimed in it. Claim it in the open
+          GSTR-3B as a late claim: its defer reason becomes “Missed in an earlier return”.
+        </p>
+        <p className="mt-1 text-xs text-ink-3">
+          Did the filed return carry the bill after all? Then record it in that period instead, from{" "}
+          <Link className="text-accent hover:underline" to={shell.link("/gst/periods")}>Filed periods → Fix register</Link>.
+        </p>
+      </div>
+      {late.size > 0 && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {[...late.entries()].sort((a, b) => byPeriod(a[0], b[0])).map(([p, list]) => (
+            <div key={p} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line px-3 py-2">
+              <div className="min-w-0 text-sm">
+                <div className="font-medium">Into GSTR-3B {periodLabel(p)}</div>
+                <div className="text-xs tabular-nums text-ink-3">{bills(list.length)} can go · {rupees(list.reduce((t, r) => t + taxOf(r), 0))}</div>
+              </div>
+              {shell.boot?.can_act && (
+                <button className="btn-primary h-7 px-2.5 text-xs disabled:opacity-50" disabled={!canClaim} onClick={() => onLate(list, p)}>
+                  Claim {list.length === 1 ? "it" : `all ${count(list.length)}`} late in {periodLabel(p)}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {refused > 0 && (
+        <p className="text-xs text-amber-700 dark:text-amber-400">
+          {bills(refused)} cannot be claimed late yet: each row says why.
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** Stuck bills by the first step they fail, and by defer reason. */
 function Groups({ rows, group, onGroup }: { rows: Row[]; group: string; onGroup: (group: string) => void }) {
   const tally = (keys: string[]) => keys
     .map((key) => {
@@ -292,11 +431,11 @@ function Groups({ rows, group, onGroup }: { rows: Row[]; group: string; onGroup:
       return { key, count: list.length, tax: list.reduce((t, r) => t + taxOf(r), 0) };
     })
     .filter((g) => g.count > 0);
-  const readyPeriods = [...new Set(rows.map((r) => r.ready_for).filter(Boolean) as string[])].sort(byPeriod);
-  const steps = [...new Set(rows.filter((r) => !r.ready_for).map((r) => r.step ?? OTHER_STEP))].sort((a, b) => (a || 9) - (b || 9));
+  const steps = [...new Set(rows.map((r) => r.step ?? OTHER_STEP))].sort((a, b) => (a || 9) - (b || 9));
   const reasons = [...new Set(rows.map((r) => r.defer_reason ?? ""))].sort((a, b) => (a ? 0 : 1) - (b ? 0 : 1) || a.localeCompare(b));
+  if (!rows.length) return null;
   const chip = (g: { key: string; count: number; tax: number }, label: string, tone: string) => (
-    <button key={g.key} onClick={() => onGroup(g.key)}
+    <button key={g.key} onClick={() => onGroup(g.key)} aria-pressed={group === g.key}
       className={`flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left text-sm transition-colors ${
         group === g.key ? "border-accent bg-accent-soft" : "border-line hover:bg-sunken"}`}>
       <span className="min-w-0">
@@ -312,7 +451,6 @@ function Groups({ rows, group, onGroup }: { rows: Row[]; group: string; onGroup:
         <h2 className="font-semibold tracking-tight">Where they are stuck</h2>
         <p className="mb-3 text-xs text-ink-3">The first step each bill does not pass; pick one to list its bills</p>
         <div className="grid gap-2 sm:grid-cols-2">
-          {tally(readyPeriods.map((p) => `ready:${p}`)).map((g) => chip(g, groupLabel(g.key), "text-emerald-700 dark:text-emerald-400"))}
           {tally(steps.map((s) => `step:${s}`)).map((g) => chip(g, groupLabel(g.key), "text-amber-700 dark:text-amber-400"))}
         </div>
       </div>
@@ -328,7 +466,7 @@ function Groups({ rows, group, onGroup }: { rows: Row[]; group: string; onGroup:
 }
 
 /** Totals of the tab by class (or, in Portal only, by document type). */
-function ByClass({ rows, tab }: { rows: Row[]; tab: Tab }) {
+function ByClass({ rows, portal }: { rows: Row[]; portal: boolean }) {
   const classes = new Map<string, { count: number; heads: ReturnType<typeof zeroHeads> }>();
   for (const r of rows) {
     const key = r.cls || "—";
@@ -342,13 +480,13 @@ function ByClass({ rows, tab }: { rows: Row[]; tab: Tab }) {
   return (
     <section className="card overflow-hidden">
       <div className="border-b border-line px-4 py-3">
-        <h2 className="font-semibold tracking-tight">Totals by {tab === "Portal only" ? "document type" : "class"}</h2>
+        <h2 className="font-semibold tracking-tight">Totals by {portal ? "document type" : "class"}</h2>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[720px] text-sm">
           <thead className="bg-sunken/60">
             <tr className="caps">
-              <th className="px-4 py-2 text-left font-semibold">{tab === "Portal only" ? "Type" : "Class"}</th>
+              <th className="px-4 py-2 text-left font-semibold">{portal ? "Type" : "Class"}</th>
               <th className="px-4 py-2 text-right font-semibold">Bills</th>
               {HEADS.map((h) => <th key={h} className="px-4 py-2 text-right font-semibold">{HEAD_LABEL[h]}</th>)}
               <th className="px-4 py-2 text-right font-semibold">Total tax</th>
@@ -385,7 +523,7 @@ const csvPeriod = (p: string | null | undefined) => (p ? periodLabel(p) : "");
 
 const periodValue = (p: string | null | undefined) => (p ? `${/^\d{6}$/.test(p) ? periodKey(p) : p} ${periodLabel(p)}` : "");
 
-function columnsFor(tab: Tab, boot: Boot, open: (bill: BillRef) => void): Column<Row>[] {
+function columnsFor(tab: ClaimTab, boot: Boot, open: (bill: BillRef) => void): Column<Row>[] {
   // The name opens the drawer from the keyboard too; the row's own click does the same with the mouse.
   const opener = (r: Row, text: string) => (
     <button type="button" className="text-left font-medium text-accent hover:underline"
@@ -426,7 +564,7 @@ function columnsFor(tab: Tab, boot: Boot, open: (bill: BillRef) => void): Column
     ) : <span className="text-xs text-ink-3">Not matched</span>,
   };
 
-  if (tab === "Portal only") {
+  if (tab === "portal_only") {
     return [
       {
         key: "doc_no", label: "Document", value: (r) => `${r.bill_no ?? ""} ${r.name}`, csv: (r) => r.bill_no,
@@ -485,24 +623,47 @@ function columnsFor(tab: Tab, boot: Boot, open: (bill: BillRef) => void): Column
     },
     { key: "row_3b", label: "Table 4 row", value: (r) => r.row_3b, hidden: true },
   ];
-  if (tab === "Claimed") {
+  if (tab === "claimed") {
     columns.push({
       key: "claimed_in", label: "Claimed in", value: (r) => periodValue(r.claimed_in), csv: (r) => csvPeriod(r.claimed_in), className: "whitespace-nowrap",
       render: (r) => <><div className="font-medium">{periodLabel(r.claimed_in)}</div>{r.source && <div className="text-xs text-ink-3">{r.source}</div>}</>,
     });
     columns.push({ key: "source", label: "Source", value: (r) => r.source, hidden: true });
   }
-  if (tab === "Unclaimed") {
+  if (tab === "ready") {
     columns.push({
-      key: "where", label: "Ready / stuck at", className: "min-w-[16rem]",
-      value: (r) => (r.ready_for ? `Ready for 3B ${periodLabel(r.ready_for)}` : `${r.step ? `Step ${r.step} ${STEP_LABEL[r.step]}` : ""} ${humanize(r.why)}`),
-      render: (r) => r.ready_for ? <Badge tone="good">Ready for 3B {periodLabel(r.ready_for)}</Badge> : (
+      key: "where", label: "Ready for", className: "whitespace-nowrap",
+      value: (r) => periodValue(r.ready_for), csv: (r) => csvPeriod(r.ready_for),
+      render: (r) => <Badge tone="good">GSTR-3B {periodLabel(r.ready_for)}</Badge>,
+    });
+  }
+  if (tab === "missed") {
+    columns.push({
+      key: "where", label: "Missed in", className: "whitespace-nowrap",
+      value: (r) => periodValue(r.ready_for), csv: (r) => csvPeriod(r.ready_for),
+      render: (r) => <><Badge tone="warn">GSTR-3B {periodLabel(r.ready_for)}</Badge><div className="mt-1 text-xs text-ink-3">filed without it</div></>,
+    });
+    columns.push({
+      key: "late", label: "Late claim", className: "min-w-[14rem]",
+      value: (r) => (r.late_ok ? `Can go in ${periodLabel(r.late_period)}` : humanize(r.late_why)),
+      render: (r) => r.late_ok
+        ? <span className="text-xs text-emerald-700 dark:text-emerald-400">Can go in GSTR-3B {periodLabel(r.late_period)}</span>
+        : <span className="line-clamp-3 max-w-xs text-xs text-rose-700 dark:text-rose-400" title={humanize(r.late_why)}>{humanize(r.late_why) || "Cannot be claimed late"}</span>,
+    });
+  }
+  if (tab === "stuck") {
+    columns.push({
+      key: "where", label: "Stuck at", className: "min-w-[16rem]",
+      value: (r) => `${r.step ? `Step ${r.step} ${STEP_LABEL[r.step]}` : ""} ${humanize(r.why)}`,
+      render: (r) => (
         <div>
           <Badge tone="warn">{r.step ? `Step ${r.step} · ${STEP_LABEL[r.step]}` : "Not ready"}</Badge>
           {r.why && <div className="mt-1 line-clamp-2 max-w-xs text-xs text-ink-3" title={humanize(r.why)}>{humanize(r.why).replace(/^Step \d: /, "")}</div>}
         </div>
       ),
     });
+  }
+  if (tab === "ready" || tab === "missed" || tab === "stuck") {
     columns.push({
       key: "defer", label: "Defer reason", value: (r) => `${r.defer_reason ?? ""} ${r.defer_note ?? ""}`, csv: (r) => r.defer_reason,
       render: (r) => r.defer_reason ? (
@@ -511,7 +672,7 @@ function columnsFor(tab: Tab, boot: Boot, open: (bill: BillRef) => void): Column
     });
     columns.push({ key: "defer_note", label: "Defer note", value: (r) => r.defer_note, hidden: true });
   }
-  if (tab === "Not claimable") {
+  if (tab === "not_claimable") {
     columns.push({ key: "status", label: "Register", value: (r) => r.status });
   }
   columns.push({

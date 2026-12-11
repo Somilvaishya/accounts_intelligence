@@ -1,13 +1,14 @@
 // The bill drawer: a bill's register state, the steps of its chain with why each passes or fails, the supplier's
 // document, the history of its register, and the actions allowed for it.
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { useLoad } from "../api";
 import Icon from "../components/Icon";
 import { ago, date } from "../format";
 import { HEADS, getBill, type BillDetail, type Heads, type Row } from "./api";
 import { ClaimDialog, DeferDialog, UnclaimDialog } from "./actions";
 import {
-  HEAD_LABEL, IMS_URL, STEP_LABEL, amount, deskUrl, humanize, imsTone, isBill, periodLabel, rupees, taxOf,
+  HEAD_LABEL, STEP_LABEL, amount, deskUrl, humanize, imsTone, isBill, periodLabel, rupees, taxOf,
 } from "./format";
 import type { BillRef, GstShell } from "./GstLayout";
 import { Badge, useFocusTrap } from "./ui";
@@ -49,10 +50,10 @@ export default function BillDrawer({ bill, shell, onClose }: { bill: BillRef; sh
         </div>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 text-sm">
-          {portalOnly && bill.row && <PortalOnly row={bill.row} />}
+          {portalOnly && bill.row && <PortalOnly row={bill.row} ims={imsLink(shell, bill.row.gstin, bill.row.name)} onLeave={onClose} />}
           {!portalOnly && loaded.error && <p className="text-rose-700 dark:text-rose-400">{loaded.error}</p>}
           {!portalOnly && !data && !loaded.error && <p className="text-ink-3">Loading…</p>}
-          {data && <Detail data={data} row={bill.row} />}
+          {data && <Detail data={data} row={bill.row} ims={imsLink(shell, data.gstin, data.document?.name ?? data.bill_no ?? data.name)} onLeave={onClose} />}
         </div>
 
         {data && shell.boot?.can_act && (
@@ -66,6 +67,19 @@ export default function BillDrawer({ bill, shell, onClose }: { bill: BillRef; sh
       {data && open === "unclaim" && <UnclaimDialog shell={shell} bill={data} period={data.claimed_in} onClose={() => setOpen(null)} />}
       {data && open === "defer" && <DeferDialog shell={shell} bill={data} onClose={() => setOpen(null)} />}
     </div>
+  );
+}
+
+/** The supplier's document on the IMS & matching page: its GSTIN, every view, found by `search`. */
+function imsLink(shell: GstShell, gstin: string, search: string) {
+  return shell.link("/gst/ims", { gstin, view: "all", q: search, period: undefined });
+}
+
+function ImsLink({ to, onLeave }: { to: string; onLeave: () => void }) {
+  return (
+    <Link to={to} onClick={onLeave} className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
+      In IMS & matching <Icon name="arrowRight" className="h-3 w-3" />
+    </Link>
   );
 }
 
@@ -154,7 +168,7 @@ function statusTone(status: string) {
   return status === "Claimed" ? "good" : status === "Unclaimed" ? "warn" : "muted";
 }
 
-function Detail({ data, row }: { data: BillDetail; row?: Row }) {
+function Detail({ data, row, ims, onLeave }: { data: BillDetail; row?: Row; ims: string; onLeave: () => void }) {
   const doc = data.document;
   // As R9 compares: GSTR-2B (credit notes negative) against the bill's whole tax, ₹1 or more on any head.
   const portal = data.document_amounts;
@@ -227,11 +241,7 @@ function Detail({ data, row }: { data: BillDetail; row?: Row }) {
         )}
       </Section>
 
-      <Section title="Supplier's document" aside={
-        <a href={IMS_URL} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
-          IMS tool <Icon name="external" className="h-3 w-3" />
-        </a>
-      }>
+      <Section title="Supplier's document" aside={<ImsLink to={ims} onLeave={onLeave} />}>
         {doc ? (
           <Fields rows={[
             ["Document", <a href={deskUrl("GST Inward Supply", doc.name)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:text-accent">
@@ -271,17 +281,13 @@ function Detail({ data, row }: { data: BillDetail; row?: Row }) {
   );
 }
 
-function PortalOnly({ row }: { row: Row }) {
+function PortalOnly({ row, ims, onLeave }: { row: Row; ims: string; onLeave: () => void }) {
   return (
     <>
       <div className="flex flex-wrap gap-2">
         <Badge tone="warn">Portal only: no bill in the books</Badge>
       </div>
-      <Section title="Supplier's document" aside={
-        <a href={IMS_URL} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-accent hover:underline">
-          IMS tool <Icon name="external" className="h-3 w-3" />
-        </a>
-      }>
+      <Section title="Supplier's document" aside={<ImsLink to={ims} onLeave={onLeave} />}>
         <Fields rows={[
           ["Bill no / date", <>{row.bill_no ?? "—"} · {date(row.bill_date)}</>],
           ["Supplier GSTIN", <span className="tabular-nums">{row.supplier_gstin ?? "—"}</span>],
@@ -297,7 +303,7 @@ function PortalOnly({ row }: { row: Row }) {
       <Section title="ITC">
         <HeadTable rows={[["Supplier's document", row]]} />
       </Section>
-      <p className="text-xs text-ink-3">Book the bill and match it in Purchase Reconciliation, or act on the document in the IMS tool.</p>
+      <p className="text-xs text-ink-3">Book the bill, then link it to this document in IMS & matching; or decide the document there.</p>
     </>
   );
 }

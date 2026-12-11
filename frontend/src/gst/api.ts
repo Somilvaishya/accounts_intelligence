@@ -35,9 +35,14 @@ export interface Boot {
 /** The boot data of a site with GST control on: what every company page works with. */
 export type ReadyBoot = Boot & { start_period: string };
 
+/** ready + missed + unclaimed = every unclaimed bill (the Claims page's Ready, Missed and Stuck tabs). */
 export interface Tiles {
   claimed: Tile;
+  /** Ready for an open GSTR-3B period. */
   ready: Tile;
+  /** Ready only for a filed period: missed in that return, to be claimed late. */
+  missed: Tile;
+  /** Stuck at a step: ready for no period. */
   unclaimed: Tile;
   not_claimable: Tile;
   portal_only: Tile;
@@ -52,6 +57,8 @@ export interface RedCounts {
 
 export interface MissingItem {
   code: string;
+  /** "data" for D-codes. */
+  area?: string;
   severity: "red" | "amber";
   gstin: string;
   period: string | null;
@@ -69,10 +76,18 @@ export interface GstinOverview extends GstinRef {
   last_ims_received: string | null;
 }
 
+/** A GSTIN of another PAN on a company address: not counted as the company's. */
+export interface SetupWarning {
+  gstin: string;
+  pan: string;
+  addresses: string[];
+}
+
 export interface Overview {
   gstins: GstinOverview[];
   overall: { tiles: Tiles; red: RedCounts; missing: number };
   missing: MissingItem[];
+  setup: SetupWarning[];
 }
 
 export const TABS = ["Claimed", "Unclaimed", "Not claimable", "Portal only"] as const;
@@ -109,6 +124,13 @@ export interface Row extends Heads {
   step: number | null;
   why: string | null;
   ready_for: string | null;
+  /** Unclaimed rows: "open" when ready_for is an open period, "filed" when it is a filed one, null when not ready. */
+  ready_kind?: "open" | "filed" | null;
+  /** Unclaimed rows: the latest open period, where a late claim goes. */
+  late_period?: string | null;
+  late_ok?: boolean;
+  /** Why a late claim in late_period would be refused. */
+  late_why?: string | null;
 }
 
 export interface ClaimsResult {
@@ -193,6 +215,8 @@ export interface FiledTable {
 
 export interface RedItem {
   code: string;
+  /** "itc" for R-codes, "data" for D-codes; more areas come later. */
+  area?: string;
   severity: "red" | "amber";
   section: "current" | "earlier";
   gstin: string;
@@ -209,6 +233,18 @@ export interface RedItem {
   explained: boolean;
   review: string | null;
 }
+
+export interface RedBucket extends Heads {
+  count: number;
+  explained: number;
+  red: number;
+  amber: number;
+  /** Per head, the sum of absolute values: plus and minus are not netted. */
+  gross?: Heads;
+}
+
+/** Per rule, per section ("current" / "earlier"). */
+export type RedSummary = Record<string, Partial<Record<"current" | "earlier", RedBucket>>>;
 
 export interface FiledPeriod {
   name: string;
@@ -243,6 +279,128 @@ export interface PortalStatus extends GstinRef {
   items: MissingItem[];
 }
 
+// Month close, next actions ---------------------------------------------------------------------------------
+export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal"] as const;
+export type PageName = (typeof PAGES)[number];
+
+/** A screen and its query string: gstin, period, tab, view, rule. */
+export interface PageLink {
+  page: PageName;
+  params: Record<string, string | null | undefined>;
+}
+
+export type StepState = "done" | "todo" | "blocked" | "missing" | "na";
+
+export interface CloseStep {
+  key: string;
+  number: number;
+  title: string;
+  state: StepState;
+  count: number;
+  detail: string | null;
+  link: PageLink | null;
+}
+
+export interface CloseSteps {
+  gstin: string;
+  /** The GSTR-3B period the steps are for: a quarter-end month for a quarterly filer. */
+  period: string;
+  filed: boolean;
+  locked: boolean;
+  steps: CloseStep[];
+}
+
+export interface NextAction {
+  gstin: string;
+  state: StepState;
+  period: string | null;
+  key: string;
+  title: string;
+  detail: string | null;
+  count: number;
+  link: PageLink | null;
+}
+
+// IMS and matching -------------------------------------------------------------------------------------------
+export const IMS_VIEWS = ["decide", "upload", "unmatched", "all"] as const;
+export type ImsView = (typeof IMS_VIEWS)[number];
+export type ImsDecision = "Accepted" | "Rejected" | "Pending" | "No Action";
+
+/** A supplier document (GST Inward Supply) downloaded from IMS. */
+export interface ImsRow extends Heads {
+  name: string;
+  supplier_gstin: string | null;
+  supplier_name: string | null;
+  bill_no: string | null;
+  bill_date: string | null;
+  doc_type: string | null;
+  classification: string | null;
+  return_period_2b: string | null;
+  sup_return_period: string | null;
+  taxable_value: number;
+  document_value: number;
+  ims_action: string | null;
+  /** What the portal has (the last upload or download). */
+  previous_ims_action: string | null;
+  /** Decided here, not uploaded yet. */
+  pending_upload: boolean;
+  is_pending_action_allowed: boolean;
+  link_doctype: string | null;
+  link_name: string | null;
+  match_status: string | null;
+  /** The linked bill's register status (ai_itc_status). */
+  bill_status: string | null;
+  claimed_in: string | null;
+  accept_ok: boolean;
+  /** Why accepting it would be refused. */
+  why: string | null;
+}
+
+export interface ImsRows {
+  rows: ImsRow[];
+  counts: Record<ImsView, number>;
+}
+
+export interface MatchCandidate extends Heads {
+  doctype: string;
+  name: string;
+  supplier: string | null;
+  bill_no: string | null;
+  bill_date: string | null;
+  score: number;
+  why: string | null;
+}
+
+// Register correction of a filed period ------------------------------------------------------------------------
+export interface FixRow extends Heads {
+  doctype: string;
+  name: string;
+  supplier: string | null;
+  bill_no: string | null;
+  bill_date: string | null;
+  reason: string;
+}
+
+export interface FixSuggestion {
+  gstin: string;
+  period: string;
+  status: string;
+  locked: boolean;
+  /** Filed − register, per head. */
+  gap: Heads;
+  unclaim: FixRow[];
+  claim: FixRow[];
+  /** What is left of the gap after every suggestion. */
+  residual: Heads;
+}
+
+export interface FixResult {
+  unclaimed: string[];
+  claimed: string[];
+  refused: Record<string, string>;
+  status: string;
+}
+
 export type Outcome = { claimed?: string[]; unclaimed?: string[]; refused: Record<string, string> };
 
 export const DEFER_REASONS = [
@@ -251,6 +409,7 @@ export const DEFER_REASONS = [
   "Payment pending over 180 days - Rule 37",
   "Disputed / supplier to issue CN",
   "Supplier to amend",
+  "Missed in an earlier return",
   "Other",
 ];
 
@@ -265,7 +424,8 @@ export const getClaims = (tab: Tab, gstin: string, from?: string, to?: string) =
   call<ClaimsResult>(m("claims"), { tab, gstin, from_period: from, to_period: to });
 export const getBill = (doctype: string, name: string) => call<BillDetail>(m("bill_detail"), { doctype, name });
 export const getTable4 = (gstin: string, period: string) => call<Table4>(m("table4"), { gstin, period });
-export const getRedList = (gstin: string) => call<{ items: RedItem[] }>(m("red_list"), { gstin });
+export const getRedList = (gstin: string) => call<{ items: RedItem[]; summary?: RedSummary }>(m("red_list"), { gstin });
+export const getMissingData = (gstin: string) => call<MissingItem[]>(m("missing_data"), { gstin });
 export const getFiledPeriods = (gstin: string) => call<FiledPeriod[]>(m("filed_periods"), { gstin });
 export const getPortal = (gstin: string) => call<PortalStatus[]>(m("portal_status"), { gstin });
 
@@ -296,11 +456,34 @@ export const lockPeriod = (gstin: string, period: string) => call<string>(m("loc
 export const setFiledFigures = (gstin: string, period: string, figures: { "4A": Record<Row4A, Heads>; "4B": Record<Row4B, Heads> }) =>
   call<string>(m("set_filed_figures"), { gstin, period, figures: JSON.stringify(figures) }, true);
 
+/** Claim bills missed in a filed return in the latest open period, with the reason "Missed in an earlier return". */
+export const claimLate = (doctype: string, names: string[]) =>
+  call<Outcome & { period: string }>(m("claim_late"), { doctype, names: JSON.stringify(names) }, true);
+export const getFixSuggestion = (gstin: string, period: string) => call<FixSuggestion>(m("fix_suggestion"), { gstin, period });
+export const applyFix = (gstin: string, period: string, unclaim: { doctype: string; name: string }[], claim: { doctype: string; name: string }[]) =>
+  call<FixResult>(m("apply_fix"), { gstin, period, unclaim: JSON.stringify(unclaim), claim: JSON.stringify(claim) }, true);
+
+export const getCloseSteps = (gstin: string, period: string) => call<CloseSteps>(m("close_steps"), { gstin, period });
+export const getNextActions = (gstin?: string) => call<NextAction[]>(m("next_actions"), { gstin });
+
+export const getImsRows = (gstin: string, view: ImsView, period?: string) => call<ImsRows>(m("ims_rows"), { gstin, view, period });
+/** Saved here; the portal gets it on the next upload. */
+export const imsAction = (gstin: string, names: string[], action: ImsDecision) =>
+  call<{ done: string[]; refused: Record<string, string> }>(m("ims_action"), { gstin, names: JSON.stringify(names), action }, true);
+export const getMatchCandidates = (inward: string) => call<MatchCandidate[]>(m("match_candidates"), { inward });
+export const matchLink = (inward: string, doctype: string, name: string) =>
+  call<{ message: string }>(m("match_link"), { inward, doctype, name }, true);
+export const matchUnlink = (inward: string) => call<{ message: string }>(m("match_unlink"), { inward }, true);
+
 // Portal calls: each reaches the GST portal through India Compliance. Only ever on a person's click.
 export const pullNow = (gstin: string) => call<null>(m("pull_now"), { gstin }, true);
 export const regenerate2b = (gstin: string, period: string) => call<null>(m("regenerate_2b"), { gstin, period }, true);
 export const requestOtp = (gstin: string) => call<unknown>(m("request_otp"), { gstin }, true);
 export const authenticateOtp = (gstin: string, otp: string) => call<unknown>(m("authenticate_otp"), { gstin, otp }, true);
+/** Send the IMS decisions made here to the portal. */
+export const imsUpload = (gstin: string) => call<{ message: string }>(m("ims_upload"), { gstin }, true);
+/** Fetch IMS from the portal and match it to bills. */
+export const imsDownload = (gstin: string) => call<{ message: string }>(m("ims_download"), { gstin }, true);
 
 // Group server -----------------------------------------------------------------------------------------------
 export type CellStatus = "ok" | "red" | "amber" | "missing" | "none";

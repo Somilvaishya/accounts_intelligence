@@ -1,6 +1,6 @@
 // A table with a search box, a filter under every column, sorting, totals of the filtered rows, "showing x of y"
 // and a CSV of the filtered rows. Text filters match "contains"; amount filters take >, <, ≥, ≤, = or a..b.
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Icon from "../components/Icon";
 import { downloadCsv } from "../Layout";
 import { amount, count } from "./format";
@@ -39,6 +39,11 @@ interface Props<T> {
   /** Clears the filters when it changes (another tab, another dataset). */
   resetKey?: string;
   minWidth?: string;
+  /** Tick boxes in the first column: the keys ticked, and what a tick changes. The header box ticks every row the
+   * filters let through. */
+  selection?: { selected: Set<string>; onChange: (next: Set<string>) => void };
+  /** A line under the row, across every column, such as why an action on it was refused. */
+  rowNote?: (row: T) => ReactNode;
 }
 
 const PAGE = 100;
@@ -71,7 +76,7 @@ export function amountTest(text: string): Test | null | "invalid" {
 
 export default function DataTable<T>({
   rows, columns, rowKey, search, searchPlaceholder = "Search", csvName, onRowClick, rowClass, actions, toolbar, empty,
-  resetKey, minWidth = "1100px",
+  resetKey, minWidth = "1100px", selection, rowNote,
 }: Props<T>) {
   const [text, setText] = useState("");
   const [filters, setFilters] = useState<Record<string, string>>({});
@@ -141,6 +146,23 @@ export default function DataTable<T>({
       ...shown.map((row) => kept.map((c) => (typeof c.csv === "function" ? c.csv(row) : c.value(row)))),
     ]);
   };
+  const shownKeys = useMemo(() => shown.map(rowKey), [shown, rowKey]);
+  const tickedShown = selection ? shownKeys.filter((k) => selection.selected.has(k)).length : 0;
+  const tickAll = () => {
+    if (!selection) return;
+    const next = new Set(selection.selected);
+    if (tickedShown === shownKeys.length) for (const k of shownKeys) next.delete(k);
+    else for (const k of shownKeys) next.add(k);
+    selection.onChange(next);
+  };
+  const tick = (key: string) => {
+    if (!selection) return;
+    const next = new Set(selection.selected);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    selection.onChange(next);
+  };
+  const span = visible.length + (actions ? 1 : 0) + (selection ? 1 : 0);
   const toggleSort = (key: string) =>
     setSort((s) => (s?.key !== key ? { key, desc: false } : s.desc ? null : { key, desc: true }));
 
@@ -170,6 +192,12 @@ export default function DataTable<T>({
         <table className="w-full text-sm" style={{ minWidth }}>
           <thead className="bg-sunken/60 text-left">
             <tr className="caps">
+              {selection && (
+                <th className="w-8 px-3 py-2">
+                  <Tick checked={!!shownKeys.length && tickedShown === shownKeys.length} mixed={tickedShown > 0 && tickedShown < shownKeys.length}
+                    disabled={!shownKeys.length} onChange={tickAll} label="Tick every row shown" />
+                </th>
+              )}
               {visible.map((c) => (
                 <th key={c.key} className={`px-3 py-2 font-semibold ${c.amount ? "text-right" : ""} ${c.className ?? ""}`}
                   aria-sort={sort?.key === c.key ? (sort.desc ? "descending" : "ascending") : "none"}>
@@ -183,6 +211,7 @@ export default function DataTable<T>({
               {actions && <th className="px-3 py-2 text-right font-semibold">Actions</th>}
             </tr>
             <tr>
+              {selection && <th />}
               {visible.map((c) => (
                 <th key={c.key} className="px-2 pb-2 font-normal">
                   <input
@@ -199,9 +228,18 @@ export default function DataTable<T>({
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
-            {shown.slice(0, limit).map((row) => (
-              <tr key={rowKey(row)} onClick={onRowClick ? () => onRowClick(row) : undefined}
-                className={`align-top ${onRowClick ? "cursor-pointer" : ""} hover:bg-sunken/40 ${rowClass?.(row) ?? ""}`}>
+            {shown.slice(0, limit).map((row) => {
+              const key = rowKey(row);
+              const note = rowNote?.(row);
+              return (
+              <Fragment key={key}>
+              <tr onClick={onRowClick ? () => onRowClick(row) : undefined}
+                className={`align-top ${onRowClick ? "cursor-pointer" : ""} hover:bg-sunken/40 ${selection?.selected.has(key) ? "bg-accent-soft/40" : ""} ${rowClass?.(row) ?? ""}`}>
+                {selection && (
+                  <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
+                    <Tick checked={selection.selected.has(key)} onChange={() => tick(key)} label="Tick this row" />
+                  </td>
+                )}
                 {visible.map((c) => (
                   <td key={c.key} className={`px-3 py-2.5 ${c.amount ? "whitespace-nowrap text-right tabular-nums" : ""} ${c.className ?? ""}`}>
                     {c.render ? c.render(row) : c.amount ? <Amount value={Number(c.value(row) ?? 0)} /> : (c.value(row) ?? "—")}
@@ -211,10 +249,17 @@ export default function DataTable<T>({
                   <td className="whitespace-nowrap px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>{actions(row)}</td>
                 )}
               </tr>
-            ))}
+              {note && (
+                <tr className="!border-t-0">
+                  <td colSpan={span} className="px-3 pb-2.5 pt-0">{note}</td>
+                </tr>
+              )}
+              </Fragment>
+              );
+            })}
             {!shown.length && (
               <tr>
-                <td colSpan={visible.length + (actions ? 1 : 0)} className="px-4 py-10 text-center text-sm text-ink-3">
+                <td colSpan={span} className="px-4 py-10 text-center text-sm text-ink-3">
                   {rows.length ? "Nothing matches these filters." : empty ?? "Nothing here."}
                 </td>
               </tr>
@@ -223,6 +268,7 @@ export default function DataTable<T>({
           {shown.length > 0 && (
             <tfoot className="border-t-2 border-line bg-sunken/40 font-semibold">
               <tr>
+                {selection && <td />}
                 {visible.map((c, i) => (
                   <td key={c.key} className={`px-3 py-2.5 ${c.amount ? "whitespace-nowrap text-right tabular-nums" : ""}`}>
                     {c.amount ? amount(totals[c.key]) : i === 0 ? `Total · ${count(shown.length)}` : ""}
@@ -247,4 +293,18 @@ export default function DataTable<T>({
 
 export function Amount({ value }: { value: number | null | undefined }) {
   return <span className={value ? "" : "text-ink-3"}>{amount(value)}</span>;
+}
+
+/** A tick box; `mixed` shows some, not all, ticked. */
+function Tick({ checked, mixed = false, disabled, onChange, label }: {
+  checked: boolean; mixed?: boolean; disabled?: boolean; onChange: () => void; label: string;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = mixed;
+  }, [mixed]);
+  return (
+    <input ref={ref} type="checkbox" className="h-4 w-4 cursor-pointer rounded border-line accent-[rgb(var(--accent))]" checked={checked}
+      disabled={disabled} onChange={onChange} aria-label={label} />
+  );
 }

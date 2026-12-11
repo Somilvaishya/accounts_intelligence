@@ -1,5 +1,5 @@
 // Periods, amounts, links and labels for the GST pages.
-import { HEADS, type Head, type Heads } from "./api";
+import { HEADS, type Head, type Heads, type PageName, type StepState } from "./api";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const PERIOD = /^(0[1-9]|1[0-2])\d{4}$/;
@@ -102,8 +102,36 @@ export function parseJson<T>(text: string | null | undefined): T | null {
 export const deskUrl = (doctype: string, name: string) =>
   `/app/${doctype.toLowerCase().replace(/ /g, "-")}/${encodeURIComponent(name)}`;
 
-/** India Compliance's IMS tool. */
-export const IMS_URL = "/app/gst-invoice-management-system";
+/** Where each page of the GST section lives. The overview is `home` (it differs on the group server). */
+export function pagePath(page: PageName, home: string) {
+  return page === "overview" ? home : `/gst/${page}`;
+}
+
+export const PAGE_LABEL: Record<PageName, string> = {
+  overview: "Overview",
+  close: "Month close",
+  issues: "Issues",
+  ims: "IMS & matching",
+  claims: "Claims",
+  periods: "Filed periods",
+  portal: "Portal data",
+};
+
+export const STATE_LABEL: Record<StepState, string> = {
+  done: "Done",
+  todo: "To do",
+  blocked: "Blocked",
+  missing: "Data missing",
+  na: "Not applicable",
+};
+
+export const STATE_TONE: Record<StepState, Tone> = {
+  done: "good",
+  todo: "warn",
+  blocked: "bad",
+  missing: "bad",
+  na: "muted",
+};
 
 export const isBill = (doctype: string) => ["Purchase Invoice", "Bill of Entry", "ISD Recipient Invoice"].includes(doctype);
 
@@ -141,7 +169,11 @@ export const MISSING: Record<string, string> = {
   D5: "GSTR-2B older than the last IMS upload",
   D6: "Portal session expired",
   D7: "Download queued for over 24 hours",
+  D8: "GSTIN of another PAN on a company address",
 };
+
+/** Issue areas: what the Issues page filters on. More come with later milestones. */
+export const AREAS: [string, string][] = [["itc", "ITC claims"], ["data", "Missing data"]];
 
 export const codeOrder = (a: string, b: string) =>
   a.charAt(0).localeCompare(b.charAt(0)) || Number(a.slice(1)) - Number(b.slice(1));

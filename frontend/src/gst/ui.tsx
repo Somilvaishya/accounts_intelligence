@@ -1,5 +1,5 @@
 // Small building blocks of the GST pages: badges, dialogs, tiles and the period and GSTIN pickers.
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router-dom";
 import Icon from "../components/Icon";
 import type { Boot, ReadyBoot, Tile } from "./api";
@@ -231,4 +231,95 @@ export function rangeLabel(boot: ReadyBoot, range: Range) {
   const from = range.from ?? boot.start_period;
   const to = range.to ?? boot.latest_period;
   return from === to ? periodLabel(from) : `${periodLabel(from)} – ${periodLabel(to)}`;
+}
+
+export interface TabItem<T extends string> {
+  key: T;
+  label: string;
+  /** Shown beside the label; undefined while it loads, null for none. */
+  count?: number | null;
+  /** Colours the count when it is not zero, such as red for a tab of problems. */
+  tone?: Tone;
+  title?: string;
+}
+
+/** A row of real tabs: one is selected, its panel is what the page shows. Left and right arrows move between
+ * them. On a phone the strip scrolls sideways by itself; the page does not. */
+export function Tabs<T extends string>({ tabs, value, onChange, label }: {
+  tabs: TabItem<T>[]; value: T; onChange: (key: T) => void; label: string;
+}) {
+  const strip = useRef<HTMLDivElement>(null);
+  const onKey = (e: ReactKeyboardEvent, index: number) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    const next = tabs[(index + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+    onChange(next.key);
+    strip.current?.querySelector<HTMLElement>(`[data-tab="${next.key}"]`)?.focus();
+  };
+  const countTone = (tab: TabItem<T>, active: boolean) => {
+    if (active) return "bg-accent text-white";
+    if (!tab.count || !tab.tone) return "bg-sunken text-ink-2";
+    return BADGE[tab.tone];
+  };
+  return (
+    <div className="-mx-4 overflow-x-auto px-4 lg:mx-0 lg:px-0">
+      <div ref={strip} role="tablist" aria-label={label} className="flex min-w-max gap-1 border-b border-line">
+        {tabs.map((tab, i) => {
+          const active = tab.key === value;
+          return (
+            <button key={tab.key} type="button" role="tab" data-tab={tab.key} aria-selected={active} tabIndex={active ? 0 : -1}
+              title={tab.title} onClick={() => onChange(tab.key)} onKeyDown={(e) => onKey(e, i)}
+              className={`-mb-px flex items-center gap-2 whitespace-nowrap border-b-2 px-3 pb-2.5 pt-2 text-sm transition-colors ${
+                active ? "border-accent font-semibold text-ink" : "border-transparent text-ink-2 hover:border-line hover:text-ink"}`}>
+              {tab.label}
+              {tab.count !== null && (
+                <span className={`min-w-[1.5rem] rounded-full px-1.5 py-0.5 text-center text-xs font-medium tabular-nums ring-inset ${countTone(tab, active)}`}>
+                  {tab.count === undefined ? "…" : count(tab.count)}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** A page that works on one GSTIN at a time: the GSTIN in the address, or the only one the company has. */
+export function oneGstin(boot: Boot, gstin: string) {
+  return gstin || (boot.gstins.length === 1 ? boot.gstins[0].gstin : "");
+}
+
+/** The GSTIN picker of a page that needs one GSTIN (no "Overall"). */
+export function OneGstinPicker({ boot, value, onChange }: { boot: Boot; value: string; onChange: (gstin: string) => void }) {
+  if (boot.gstins.length < 2) return <GstinPicker boot={boot} value={value} onChange={onChange} />;
+  return (
+    <select className="field max-w-full" value={value} onChange={(e) => onChange(e.target.value)} aria-label="GSTIN">
+      {!value && <option value="">Choose a GSTIN…</option>}
+      {boot.gstins.map((g) => <option key={g.gstin} value={g.gstin}>{g.state} · {g.gstin}</option>)}
+    </select>
+  );
+}
+
+/** "Pick a GSTIN": every GSTIN of the company as a card, with what `note` says about it. */
+export function GstinChooser({ boot, title, onPick, note }: {
+  boot: Boot; title: string; onPick: (gstin: string) => void; note?: (gstin: string) => ReactNode;
+}) {
+  return (
+    <section className="card p-4">
+      <h2 className="font-semibold tracking-tight">{title}</h2>
+      <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+        {boot.gstins.map((g) => (
+          <button key={g.gstin} type="button" onClick={() => onPick(g.gstin)}
+            className="flex items-center justify-between gap-3 rounded-lg border border-line px-3 py-2.5 text-left transition-colors hover:border-accent/50 hover:bg-sunken">
+            <span className="min-w-0">
+              <span className="block font-medium">{g.state}</span>
+              <span className="block text-xs tabular-nums text-ink-3">{g.gstin}</span>
+            </span>
+            <span className="shrink-0 text-right text-xs">{note?.(g.gstin)}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
 }

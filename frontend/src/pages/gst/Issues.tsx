@@ -1,22 +1,26 @@
-// The red list: what is wrong with claims, documents and filed periods, by rule, in two blocks: current (open)
-// periods and earlier (filed) periods. Explained items stay listed, marked, and never turn green.
+// Issues: what is wrong, by area (ITC claims, missing data; more areas come later) and by rule, in two blocks for
+// the claims: current (open) periods and earlier (filed) periods. Explained items stay listed, marked, and never
+// turn green. Gap totals are gross: a plus month and a minus month are both shown, never netted to nothing.
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { Message, downloadCsv } from "../../Layout";
-import { HEADS, getRedList, reopenReview, type Heads, type RedItem } from "../../gst/api";
+import {
+  HEADS, getMissingData, getRedList, reopenReview, type Heads, type MissingItem, type RedItem, type RedSummary,
+} from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  HEAD_LABEL, IMS_URL, RULES, addHeads, amount, codeOrder, count, deskUrl, humanize, isBill, periodLabel, rupees, taxOf,
-  zeroHeads,
+  AREAS, HEAD_LABEL, MISSING, RULES, addHeads, amount, byPeriod, codeOrder, count, deskUrl, humanize, isBill, periodLabel,
+  rupees, taxOf, zeroHeads,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { Badge, GstinPicker, PageHead } from "../../gst/ui";
 
 type Show = "" | "current" | "earlier" | "amber" | "explained";
-const SHOWS: [Show, string][] = [["", "All"], ["current", "Current"], ["earlier", "Earlier"], ["amber", "Amber"], ["explained", "Explained"]];
-const IMS_RULES = new Set(["R1", "R2", "R5", "R6", "R7", "R8", "R11"]);
+const SHOWS: [Show, string][] = [["", "All"], ["current", "Open periods"], ["earlier", "Filed periods"], ["amber", "Amber"], ["explained", "Explained"]];
+/** Where an IMS rule's item is worked on: the IMS & matching page's view. */
+const IMS_VIEW: Record<string, string> = { R1: "decide", R2: "decide", R5: "all", R6: "unmatched", R7: "upload", R8: "decide", R11: "all" };
 const PERIOD_RULES = new Set(["R13", "R14"]);
 /** A tie-out gap is explained (and reopened) on its period, which locks it: not here. */
 const EXPLAINED_ON_PERIOD = "R13";
@@ -24,29 +28,47 @@ const PER_GROUP = 10;
 
 type Dialog = { kind: "explain"; item: RedItem } | { kind: "reopen"; item: RedItem };
 
-export default function RedList() {
+const areaOf = (item: { code: string; area?: string }) => item.area ?? (item.code.startsWith("D") ? "data" : "itc");
+
+export default function Issues() {
   const shell = useGst();
   const { gstin } = shell;
   const boot = readyBoot(shell);
   const [params, setParams] = useSearchParams();
   const show = (SHOWS.map((s) => s[0]) as string[]).includes(params.get("show") ?? "") ? (params.get("show") as Show) : "";
+  const area = AREAS.some(([a]) => a === params.get("area")) ? params.get("area")! : "";
+  const rule = params.get("rule") ?? "";
   const [search, setSearch] = useState("");
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const loaded = useLoad(() => whenBoot(shell, () => getRedList(gstin)), `${gstin}|${shell.version}|${!!boot}`);
+  const missing = useLoad(() => whenBoot(shell, () => getMissingData(gstin)), `${gstin}|${shell.version}|${!!boot}`);
 
-  const items = loaded.data?.items ?? [];
-  const shown = useMemo(() => {
-    const text = search.trim().toLowerCase();
-    return items.filter((i) => {
-      if (show === "current" && i.section !== "current") return false;
-      if (show === "earlier" && i.section !== "earlier") return false;
-      if (show === "amber" && (i.severity !== "amber" || i.explained)) return false;
-      if (show === "explained" && !i.explained) return false;
-      if (!text) return true;
-      return [i.code, RULES[i.code], i.reference_name, i.bill, i.document, i.gstin, humanize(i.message), periodLabel(i.period)]
-        .some((v) => v?.toLowerCase().includes(text));
-    });
-  }, [items, show, search]);
+  const set = (key: string, value: string) =>
+    setParams((p) => {
+      const n = new URLSearchParams(p);
+      if (value) n.set(key, value);
+      else n.delete(key);
+      return n;
+    }, { replace: true });
+
+  const items = useMemo(() => (loaded.data?.items ?? []).filter((i) => areaOf(i) !== "data"), [loaded.data]);
+  const dataItems = missing.data ?? [];
+  const text = search.trim().toLowerCase();
+  const shown = useMemo(() => items.filter((i) => {
+    if (rule && i.code !== rule) return false;
+    if (show === "current" && i.section !== "current") return false;
+    if (show === "earlier" && i.section !== "earlier") return false;
+    if (show === "amber" && (i.severity !== "amber" || i.explained)) return false;
+    if (show === "explained" && !i.explained) return false;
+    if (!text) return true;
+    return [i.code, RULES[i.code], i.reference_name, i.bill, i.document, i.gstin, humanize(i.message), periodLabel(i.period)]
+      .some((v) => v?.toLowerCase().includes(text));
+  }), [items, show, rule, text]);
+  const shownData = useMemo(() => dataItems.filter((i) => {
+    if (rule && i.code !== rule) return false;
+    if (!text) return true;
+    return [i.code, MISSING[i.code], i.gstin, humanize(i.message), periodLabel(i.period)].some((v) => v?.toLowerCase().includes(text));
+  }), [dataItems, rule, text]);
 
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
@@ -58,43 +80,85 @@ export default function RedList() {
     amber: items.filter((i) => i.severity === "amber" && !i.explained).length,
     explained: items.filter((i) => i.explained).length,
   };
+  const areaCount: Record<string, number | undefined> = {
+    "": loaded.data && missing.data ? items.length + dataItems.length : undefined,
+    itc: loaded.data ? items.length : undefined,
+    data: missing.data ? dataItems.length : undefined,
+  };
+  const showItc = area !== "data";
+  const showData = area !== "itc";
+  // The server's per-rule totals hold for the whole list; once filtered, the rows on screen are summed instead.
+  const summary = !text && !show && !rule ? loaded.data?.summary : undefined;
+  const chip = (active: boolean) =>
+    `rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${active ? "bg-accent text-white" : "bg-sunken text-ink-2 hover:text-ink"}`;
 
   return (
     <div className="space-y-5">
-      <PageHead title="Red list" caption={<>Every period from {periodLabel(boot.start_period)} · {count(open("current"))} red in open periods, {count(open("earlier"))} in filed periods</>}>
+      <PageHead title="Issues" caption={<>Every period from {periodLabel(boot.start_period)} · {count(open("current"))} red in open periods, {count(open("earlier"))} in filed periods, {count(dataItems.length)} missing data</>}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex flex-wrap gap-1.5">
-          {SHOWS.map(([value, label]) => (
-            <button key={value} aria-pressed={show === value} onClick={() => setParams((p) => { const n = new URLSearchParams(p); if (value) n.set("show", value); else n.delete("show"); return n; }, { replace: true })}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${show === value ? "bg-accent text-white" : "bg-sunken text-ink-2 hover:text-ink"}`}>
-              {label} <span className="tabular-nums opacity-70">{loaded.data ? count(tally[value]) : ""}</span>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Area">
+          <span className="caps mr-1">Area</span>
+          {[["", "All areas"] as [string, string], ...AREAS].map(([value, label]) => (
+            <button key={value} aria-pressed={area === value} onClick={() => set("area", value)} className={chip(area === value)}>
+              {label} <span className="tabular-nums opacity-70">{areaCount[value] === undefined ? "" : count(areaCount[value]!)}</span>
             </button>
           ))}
         </div>
-        <div className="relative min-w-0 flex-1 sm:max-w-xs">
-          <Icon name="search" className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-ink-3" />
-          <input className="field w-full pl-8" placeholder="Rule, bill, document, period" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search" />
+        <div className="flex flex-wrap items-center gap-2">
+          {showItc && (
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="ITC claims">
+              {SHOWS.map(([value, label]) => (
+                <button key={value} aria-pressed={show === value} onClick={() => set("show", value)} className={chip(show === value)}>
+                  {label} <span className="tabular-nums opacity-70">{loaded.data ? count(tally[value]) : ""}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {rule && (
+            <span className="inline-flex items-center gap-1.5 rounded-md bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
+              {rule} · {RULES[rule] ?? MISSING[rule] ?? "rule"}
+              <button onClick={() => set("rule", "")} aria-label="Show every rule" className="hover:opacity-70"><Icon name="close" className="h-3 w-3" /></button>
+            </span>
+          )}
+          <div className="relative min-w-0 flex-1 basis-full sm:max-w-xs sm:basis-auto">
+            <Icon name="search" className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-ink-3" />
+            <input className="field w-full pl-8" placeholder="Rule, bill, document, period" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search" />
+          </div>
+          <button className="btn ml-auto" disabled={!(showItc && shown.length) && !(showData && shownData.length)}
+            onClick={() => download(showItc ? shown : [], showData ? shownData : [])}>
+            <Icon name="download" /> CSV
+          </button>
         </div>
-        <button className="btn ml-auto" disabled={!shown.length} onClick={() => download(shown)}>
-          <Icon name="download" /> CSV
-        </button>
       </div>
 
-      {loaded.error && <Message tone="error">{loaded.error}</Message>}
-      {!loaded.error && !loaded.data && <Message>Loading…</Message>}
-      {loaded.data && items.length === 0 && <Message>Nothing on the red list.</Message>}
-      {loaded.data && items.length > 0 && shown.length === 0 && <Message>Nothing matches.</Message>}
-      {loaded.data && shown.length > 0 && (
-        <div className={`space-y-6 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
-          {(["current", "earlier"] as const).map((section) => {
-            const list = shown.filter((i) => i.section === section);
-            if (!list.length) return null;
-            return <Block key={section} section={section} items={list} shell={shell} onDialog={setDialog} />;
-          })}
-        </div>
+      {showItc && (
+        <>
+          {loaded.error && <Message tone="error">{loaded.error}</Message>}
+          {!loaded.error && !loaded.data && <Message>Loading…</Message>}
+          {loaded.data && items.length === 0 && area === "itc" && <Message>No ITC claim issue.</Message>}
+          {loaded.data && items.length > 0 && shown.length === 0 && <Message>No ITC claim issue matches.</Message>}
+          {loaded.data && shown.length > 0 && (
+            <div className={`space-y-6 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
+              {(["current", "earlier"] as const).map((section) => {
+                const list = shown.filter((i) => i.section === section);
+                if (!list.length) return null;
+                return <Block key={section} section={section} items={list} summary={summary} shell={shell} onDialog={setDialog} />;
+              })}
+            </div>
+          )}
+        </>
+      )}
+
+      {showData && (
+        <>
+          {missing.error && <Message tone="error">{missing.error}</Message>}
+          {!missing.error && !missing.data && area === "data" && <Message>Loading…</Message>}
+          {missing.data && shownData.length > 0 && <MissingBlock items={shownData} shell={shell} />}
+          {missing.data && shownData.length === 0 && area === "data" && <Message>No portal data is missing.</Message>}
+        </>
       )}
 
       {dialog?.kind === "explain" && <ExplainDialog shell={shell} item={dialog.item} onClose={() => setDialog(null)} />}
@@ -112,27 +176,35 @@ export default function RedList() {
   );
 }
 
-function Block({ section, items, shell, onDialog }: { section: "current" | "earlier"; items: RedItem[]; shell: GstShell; onDialog: (d: Dialog) => void }) {
+function Block({ section, items, summary, shell, onDialog }: {
+  section: "current" | "earlier"; items: RedItem[]; summary?: RedSummary; shell: GstShell; onDialog: (d: Dialog) => void;
+}) {
   const codes = [...new Set(items.map((i) => i.code))].sort(codeOrder);
   const earlier = section === "earlier";
   return (
     <section className={earlier ? "space-y-3 rounded-2xl border border-rose-200 bg-rose-50/40 p-3 dark:border-rose-500/30 dark:bg-rose-500/5 sm:p-4" : "space-y-3"}>
       <div>
         <h2 className={`text-lg font-semibold tracking-tight ${earlier ? "text-rose-800 dark:text-rose-300" : ""}`}>
-          {earlier ? "Earlier periods" : "Current periods"} <span className="text-sm font-normal tabular-nums text-ink-3">{count(items.length)}</span>
+          ITC claims · {earlier ? "filed periods" : "open periods"} <span className="text-sm font-normal tabular-nums text-ink-3">{count(items.length)}</span>
         </h2>
         <p className="text-xs text-ink-3">
-          {earlier ? "Periods whose GSTR-3B is filed: fixing these needs an amendment, a reversal, or an explanation" : "Open GSTR-3B periods: fix these before filing"}
+          {earlier ? "Periods whose GSTR-3B is filed: fixing these needs a register correction, a late claim, a reversal, or an explanation" : "Open GSTR-3B periods: fix these before filing"}
         </p>
       </div>
-      {codes.map((code) => <Group key={code} code={code} items={items.filter((i) => i.code === code)} shell={shell} onDialog={onDialog} />)}
+      {codes.map((code) => (
+        <Group key={code} code={code} items={items.filter((i) => i.code === code)} gross={summary?.[code]?.[section]?.gross} shell={shell} onDialog={onDialog} />
+      ))}
     </section>
   );
 }
 
-function Group({ code, items, shell, onDialog }: { code: string; items: RedItem[]; shell: GstShell; onDialog: (d: Dialog) => void }) {
+function Group({ code, items, gross, shell, onDialog }: { code: string; items: RedItem[]; gross?: Heads; shell: GstShell; onDialog: (d: Dialog) => void }) {
   const [all, setAll] = useState(false);
-  const heads = items.reduce((t, i) => addHeads(t, i.amounts), zeroHeads());
+  const net = items.reduce((t, i) => addHeads(t, i.amounts), zeroHeads());
+  const grossHeads = gross ?? items.reduce((t, i) => {
+    for (const h of HEADS) t[h] = Math.round((t[h] + Math.abs(i.amounts[h] ?? 0)) * 100) / 100;
+    return t;
+  }, zeroHeads());
   const red = items.filter((i) => i.severity === "red" && !i.explained).length;
   const amber = items.filter((i) => i.severity === "amber" && !i.explained).length;
   const explained = items.filter((i) => i.explained).length;
@@ -151,7 +223,7 @@ function Group({ code, items, shell, onDialog }: { code: string; items: RedItem[
             {explained > 0 && <Badge tone="explained">{count(explained)} explained</Badge>}
           </div>
         </div>
-        <HeadSummary heads={heads} />
+        <HeadSummary net={net} gross={grossHeads} />
       </div>
       <ul className="divide-y divide-line">
         {list.map((item) => <Item key={`${item.code}|${item.reference_doctype}|${item.reference_name}|${item.period}`} item={item} shell={shell} onDialog={onDialog} />)}
@@ -165,20 +237,39 @@ function Group({ code, items, shell, onDialog }: { code: string; items: RedItem[
   );
 }
 
-function HeadSummary({ heads }: { heads: Heads }) {
+/** Per head: gross (every amount counted, plus and minus alike) and, when it differs, net (plus and minus set
+ * against each other). A gap of +100 in one month and −100 in another is ₹200 gross, not ₹0. */
+function HeadSummary({ net, gross }: { net: Heads; gross: Heads }) {
+  const nets = HEADS.some((h) => Math.abs(Math.abs(net[h]) - gross[h]) >= 0.01);
+  const rows: [string, Heads, string][] = nets
+    ? [["Gross", gross, "plus and minus both counted"], ["Net", net, "plus and minus set against each other"]]
+    : [["Total", net, ""]];
   return (
-    <dl className="grid grid-cols-3 gap-x-3 gap-y-1 text-right text-xs sm:grid-cols-5">
-      {HEADS.map((h) => (
-        <div key={h}>
-          <dt className="caps">{HEAD_LABEL[h]}</dt>
-          <dd className={`tabular-nums ${heads[h] ? "" : "text-ink-3"}`}>{amount(heads[h])}</dd>
-        </div>
-      ))}
-      <div>
-        <dt className="caps">Total</dt>
-        <dd className="font-semibold tabular-nums">{amount(taxOf(heads))}</dd>
-      </div>
-    </dl>
+    <div className="text-xs">
+      <table className="hidden text-right sm:table">
+        <thead>
+          <tr className="caps">
+            {nets && <th />}
+            {HEADS.map((h) => <th key={h} className="pl-3 font-semibold">{HEAD_LABEL[h]}</th>)}
+            <th className="pl-3 font-semibold">Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([label, heads, title], i) => (
+            <tr key={label} className={i ? "text-ink-3" : ""} title={title}>
+              {nets && <th className="text-left font-medium">{label}</th>}
+              {HEADS.map((h) => <td key={h} className={`pl-3 tabular-nums ${heads[h] ? "" : "text-ink-3"}`}>{amount(heads[h])}</td>)}
+              <td className={`pl-3 tabular-nums ${i ? "" : "font-semibold"}`}>{amount(taxOf(heads))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="tabular-nums sm:hidden">
+        {rows.map(([label, heads], i) => (
+          <span key={label} className={i ? "text-ink-3" : "font-semibold"}>{i ? " · " : ""}{label} {rupees(taxOf(heads))}</span>
+        ))}
+      </p>
+    </div>
   );
 }
 
@@ -191,6 +282,8 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
   const bill = item.bill ?? (isBill(item.reference_doctype) ? item.reference_name : null);
   // The server names the bill's doctype; without it the bill is shown but not opened as a guess.
   const billDoctype = item.bill_doctype ?? (isBill(item.reference_doctype) ? item.reference_doctype : null);
+  const imsView = IMS_VIEW[item.code];
+  const imsSearch = item.document ?? (item.reference_doctype === "GST Inward Supply" ? item.reference_name : bill) ?? undefined;
   return (
     <li className={`flex flex-wrap items-start gap-3 px-4 py-3 text-sm ${item.explained ? "border-l-4 border-accent/60 bg-accent-soft/30" : ""}`}>
       <div className="min-w-0 flex-1 basis-72">
@@ -199,9 +292,20 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
           {item.period && <Badge tone="muted">{periodLabel(item.period)}</Badge>}
           <span className="text-xs text-ink-3">{state}</span>
         </div>
-        <p className="mt-1">{humanize(item.message)}</p>
+        <p className="mt-1 break-words">{humanize(item.message)}</p>
         <p className="mt-0.5 text-xs text-ink-2"><span className="font-medium">Do:</span> {humanize(item.action)}</p>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+          {imsView && (
+            <Link className="text-xs font-medium text-accent hover:underline"
+              to={shell.link("/gst/ims", { gstin: item.gstin, view: imsView, q: imsSearch })}>
+              {imsView === "upload" ? "Upload in IMS & matching →" : imsView === "unmatched" ? "Match in IMS & matching →" : "Decide in IMS & matching →"}
+            </Link>
+          )}
+          {item.code === EXPLAINED_ON_PERIOD && (
+            <Link className="text-xs font-medium text-accent hover:underline" to={shell.link("/gst/periods", { gstin: item.gstin, period: item.period ?? undefined })}>
+              Fix register in Filed periods →
+            </Link>
+          )}
           {bill && billDoctype && (
             <>
               <button className="text-xs font-medium text-accent hover:underline" onClick={() => shell.openBill({ doctype: billDoctype, name: bill })}>
@@ -216,13 +320,8 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
               Supplier document<Icon name="external" className="h-3 w-3" />
             </a>
           )}
-          {IMS_RULES.has(item.code) && (
-            <a className={linkClass} href={IMS_URL} target="_blank" rel="noreferrer">IMS tool<Icon name="external" className="h-3 w-3" /></a>
-          )}
-          {periodRule && (
-            <Link className={linkClass} to={shell.link("/gst/periods", { gstin: item.gstin, period: item.period ?? undefined })}>
-              {item.code === EXPLAINED_ON_PERIOD && boot.can_explain ? "Explain or reopen in Filed periods →" : "Filed periods →"}
-            </Link>
+          {periodRule && item.code !== EXPLAINED_ON_PERIOD && (
+            <Link className={linkClass} to={shell.link("/gst/periods", { gstin: item.gstin, period: item.period ?? undefined })}>Filed periods →</Link>
           )}
           {!bill && !periodRule && !isBill(item.reference_doctype) && item.reference_doctype !== "GST Inward Supply" && (
             <a className={linkClass} href={deskUrl(item.reference_doctype, item.reference_name)} target="_blank" rel="noreferrer">
@@ -238,18 +337,75 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
             ? <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "reopen", item })}>Reopen</button>
             : !item.explained && <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "explain", item })}>Explain</button>
         )}
+        {boot.can_explain && item.code === EXPLAINED_ON_PERIOD && (
+          <span className="text-[11px] text-ink-3">explained on its period</span>
+        )}
       </div>
     </li>
   );
 }
 
-function download(items: RedItem[]) {
-  downloadCsv("gst-red-list.csv", [
-    ["Section", "Rule", "Severity", "Explained", "GSTIN", "Period", "Reference type", "Reference", "Bill", "Supplier document",
+const SHOWN_CODES = 6;
+
+/** Missing portal data, grouped by what is missing. A period with missing data cannot show as fine. */
+function MissingBlock({ items, shell }: { items: MissingItem[]; shell: GstShell }) {
+  const [all, setAll] = useState(false);
+  const groups = new Map<string, MissingItem[]>();
+  for (const item of items) groups.set(item.code, [...(groups.get(item.code) ?? []), item]);
+  const codes = [...groups.keys()].sort(codeOrder);
+  const state = (g: string) => shell.boot?.gstins.find((x) => x.gstin === g)?.state ?? g;
+  return (
+    <section className="rounded-2xl border border-rose-200 bg-rose-50/40 p-3 dark:border-rose-500/30 dark:bg-rose-500/5 sm:p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-lg font-semibold tracking-tight text-rose-800 dark:text-rose-300">
+            Missing data <span className="text-sm font-normal tabular-nums text-ink-3">{count(items.length)}</span>
+          </h2>
+          <p className="text-xs text-ink-3">Portal data not in yet: a period with missing data cannot show as fine until it arrives</p>
+        </div>
+        <Link to={shell.link("/gst/portal")} className="btn">Portal data <Icon name="arrowRight" className="h-3.5 w-3.5" /></Link>
+      </div>
+      <div className="mt-3 grid gap-3 md:grid-cols-2">
+        {codes.slice(0, all ? codes.length : SHOWN_CODES).map((code) => {
+          const list = groups.get(code)!;
+          const first = list[0];
+          const periods = [...new Set(list.map((i) => i.period).filter(Boolean) as string[])].sort(byPeriod);
+          return (
+            <div key={code} className="rounded-lg border border-rose-200 bg-surface p-3 text-sm dark:border-rose-500/30">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="font-medium"><span className="text-rose-700 dark:text-rose-400">{code}</span> {MISSING[code] ?? ""}</span>
+                <span className="shrink-0 text-xs tabular-nums text-ink-3">{list.length}</span>
+              </div>
+              <p className="mt-1 text-xs text-ink-2">
+                {[...new Set(list.map((i) => state(i.gstin)))].join(", ")}
+                {periods.length > 0 && ` · ${periods.slice(0, 6).map(periodLabel).join(", ")}${periods.length > 6 ? ` and ${periods.length - 6} more` : ""}`}
+              </p>
+              {list.length === 1 && <p className="mt-1 text-xs text-ink-2">{humanize(first.message)}</p>}
+              <p className="mt-1 text-xs text-ink-3"><span className="font-medium">Do:</span> {humanize(first.action)}</p>
+            </div>
+          );
+        })}
+      </div>
+      {codes.length > SHOWN_CODES && (
+        <button className="mt-2 text-xs font-medium text-rose-800 hover:underline dark:text-rose-300" onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show all ${codes.length}`}
+        </button>
+      )}
+    </section>
+  );
+}
+
+function download(items: RedItem[], data: MissingItem[]) {
+  downloadCsv("gst-issues.csv", [
+    ["Area", "Section", "Rule", "Severity", "Explained", "GSTIN", "Period", "Reference type", "Reference", "Bill", "Supplier document",
       "IGST", "CGST", "SGST", "Cess", "Message", "Action"],
     ...items.map((i) => [
-      i.section, i.code, i.severity, i.explained ? "Yes" : "No", i.gstin, i.period ? periodLabel(i.period) : "", i.reference_doctype, i.reference_name, i.bill,
-      i.document, i.amounts.igst, i.amounts.cgst, i.amounts.sgst, i.amounts.cess, humanize(i.message), humanize(i.action),
+      "ITC claims", i.section, i.code, i.severity, i.explained ? "Yes" : "No", i.gstin, i.period ? periodLabel(i.period) : "", i.reference_doctype,
+      i.reference_name, i.bill, i.document, i.amounts.igst, i.amounts.cgst, i.amounts.sgst, i.amounts.cess, humanize(i.message), humanize(i.action),
+    ]),
+    ...data.map((i) => [
+      "Missing data", "", i.code, i.severity, "No", i.gstin, i.period ? periodLabel(i.period) : "", "", "", "", "", "", "", "", "",
+      humanize(i.message), humanize(i.action),
     ]),
   ]);
 }
