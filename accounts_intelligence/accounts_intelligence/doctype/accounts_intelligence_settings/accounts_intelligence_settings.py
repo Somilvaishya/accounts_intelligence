@@ -54,7 +54,8 @@ class AccountsIntelligenceSettings(Document):
 		self._check_gst()
 
 	def _check_gst(self):
-		"""GST claim control needs India Compliance, and a start period written as MMYYYY."""
+		"""GST claim control needs India Compliance, a start period written as MMYYYY, and Section 16(4) warning
+		days between 1 and 365 (30 when empty)."""
 		from accounts_intelligence import gst
 		from accounts_intelligence.gst import periods
 
@@ -67,6 +68,12 @@ class AccountsIntelligenceSettings(Document):
 		if self.gst_enabled and not self.gst_start_period:
 			# Fixed now, so periods do not lock themselves each April as the default moves.
 			self.gst_start_period = gst.default_start_period()
+		if self.gst_enabled:
+			# Days before a bill's Section 16(4) limit that it shows amber (red.py, R15): empty or zero means 30.
+			if (self.gst_16_4_amber_days or 0) < 1:
+				self.gst_16_4_amber_days = 30
+			elif self.gst_16_4_amber_days > 365:
+				frappe.throw(_("Section 16(4) warning days must be 365 or fewer."))
 
 	def on_update(self):
 		if self.gst_enabled and self.has_value_changed("gst_enabled"):

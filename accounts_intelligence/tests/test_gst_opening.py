@@ -124,6 +124,22 @@ class TestOpening(GSTTestCase):
 		expected = f"04{today.year if today.month >= 4 else today.year - 1}"
 		self.assertEqual(frappe.db.get_single_value(gst.SETTINGS, "gst_start_period"), expected)
 
+	def test_16_4_warning_days_default_and_limit(self):
+		"""KGO report: an empty or zero Section 16(4) warning setting means the default 30 days."""
+		_reset_settings()
+		settings = frappe.get_single(gst.SETTINGS)
+		settings.gst_enabled = 1
+		settings.gst_16_4_amber_days = 0
+		settings.save()
+		self.assertEqual(frappe.db.get_single_value(gst.SETTINGS, "gst_16_4_amber_days"), 30)
+		settings.gst_16_4_amber_days = 400
+		with self.assertRaisesRegex(frappe.ValidationError, "365"):
+			settings.save()
+		settings.reload()
+		settings.gst_16_4_amber_days = 60
+		settings.save()
+		self.assertEqual(frappe.db.get_single_value(gst.SETTINGS, "gst_16_4_amber_days"), 60)
+
 	def test_ic_period_before_start_kept_as_opening_claim(self):
 		"""Review #7: India Compliance's history before the start period is not wiped to Deferred."""
 		pi = self.make_pi()
