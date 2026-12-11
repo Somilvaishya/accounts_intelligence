@@ -106,18 +106,28 @@ def target_period(row, doc) -> str:
 
 
 def _readiness(doctype, row, doc, result):
-	"""Fill ready_for, or the step the bill is stuck at and why."""
-	latest = periods.return_period(row.company_gstin, periods.latest_open_period())
+	"""Fill ready_for, or the step the bill is stuck at and why (after _late). A bill whose earliest period's
+	GSTR-3B is filed or locked was missed there: it is missed (ready_kind "filed", ready_for that period) when its
+	late claim passes, and stuck with the late claim's reason when it does not."""
+	gstin = row.company_gstin
+	latest = periods.return_period(gstin, periods.latest_open_period())
 	target = target_period(row, doc)
 	first_reason = None
-	for period in dict.fromkeys(p for p in (target, latest) if periods.key(p) <= periods.key(latest)):
-		reason = chain.claim_refusal(doctype, row, doc, period)
-		if reason is None:
-			result["ready_for"] = period
-			# ready only for a filed return: missed there, to be claimed late in the open one
-			result["ready_kind"] = "filed" if periods.is_filed(row.company_gstin, period) else "open"
+	if periods.key(target) <= periods.key(latest) and (
+		periods.is_filed(gstin, target) or chain.is_locked(gstin, target)
+	):
+		if result["late_ok"]:
+			result["ready_for"], result["ready_kind"] = target, "filed"
 			return
-		first_reason = first_reason or reason
+		first_reason = result["late_why"]
+	else:
+		for period in dict.fromkeys(p for p in (target, latest) if periods.key(p) <= periods.key(latest)):
+			reason = chain.claim_refusal(doctype, row, doc, period)
+			if reason is None:
+				result["ready_for"] = period
+				result["ready_kind"] = "filed" if periods.is_filed(gstin, period) else "open"
+				return
+			first_reason = first_reason or reason
 	if first_reason:
 		match = STEP.match(first_reason)
 		result["step"] = int(match.group(1)) if match else None
@@ -126,7 +136,7 @@ def _readiness(doctype, row, doc, result):
 
 def _late(doctype, row, doc, result):
 	"""Whether the bill can be claimed late, as a bill missed in an earlier return, in the first open return
-	after the filed ones (chain.late_period), and why not."""
+	after the filed ones (chain.late_period), and why not. Runs before _readiness, which reads it."""
 	period = chain.late_period(row, doc)
 	reason = chain.claim_refusal(doctype, chain.late_row(row), doc, period)
 	result.update({"late_period": period, "late_ok": reason is None, "late_why": reason})
@@ -173,8 +183,8 @@ def claims(tab: str, gstin=None, from_period=None, to_period=None) -> dict:
 						continue
 					result = _bill_row(doctype, row, inward.get(name))
 					if tab == "Unclaimed":
-						_readiness(doctype, row, inward.get(name), result)
 						_late(doctype, row, inward.get(name), result)
+						_readiness(doctype, row, inward.get(name), result)
 					rows.append(result)
 	rows.sort(
 		key=lambda r: (
@@ -224,8 +234,9 @@ def _tile(rows) -> dict:
 
 
 def overview(gstin=None, from_period=None, to_period=None) -> dict:
-	"""Tiles per GSTIN and overall: Claimed, Ready (for an open period), Missed (ready only for a filed period),
-	Unclaimed (stuck), Not claimable, Portal only; red and missing counts; GSTINs of another PAN (setup)."""
+	"""Tiles per GSTIN and overall: Claimed, Ready (for an open period), Missed (in a filed or locked return,
+	claimable late), Unclaimed (stuck), Not claimable, Portal only; red and missing counts; GSTINs of another PAN
+	(setup)."""
 	from accounts_intelligence.gst import pull
 
 	gstins = _gstins(gstin)
@@ -318,8 +329,10 @@ def bill(doctype: str, name: str) -> dict:
 
 
 def ready_names(gstin: str, period: str) -> dict[str, list[str]]:
-	"""{doctype: [names]} of the GSTIN's unclaimed bills ready to claim in period."""
+	"""{doctype: [names]} of the GSTIN's unclaimed bills ready to claim in period (none in a locked one)."""
 	result = {}
+	if periods.is_valid(period) and chain.is_locked(gstin, period):
+		return result
 	for row in claims("Unclaimed", gstin=gstin, to_period=period, from_period="011900")["rows"]:
 		if row["ready_for"] == period:
 			result.setdefault(row["doctype"], []).append(row["name"])

@@ -3,6 +3,7 @@
 view                         Accounts User, Accounts Manager, Accounts Intelligence User / Manager, System Manager
 explain / reopen a red item  Accounts Manager, Accounts Intelligence Manager, System Manager
 claim, IMS, pulls            Accounts Manager, System Manager (plus India Compliance's own checks)
+register correction          both of the above (apply_fix)
 """
 
 import re
@@ -353,8 +354,10 @@ def fix_suggestion(gstin: str, period: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def apply_fix(gstin: str, period: str, unclaim: str | list, claim: str | list) -> dict:
-	"""Apply a register correction to a filed, unlocked period; it is tied out again at the end."""
+	"""Apply a register correction to a filed, unlocked period; it is tied out again at the end. It claims and
+	unclaims bills, so it needs the claim roles as well as the explain roles."""
 	require(EXPLAIN_ROLES)
+	require(ACT_ROLES)
 	_own_gstin(gstin)
 	from accounts_intelligence.gst import fix
 

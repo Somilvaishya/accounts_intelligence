@@ -78,7 +78,10 @@ class TestFix(GSTTestCase):
 			frappe.as_json([{"doctype": "Purchase Invoice", "name": stray.name}]),
 			"[]",
 		)
-		self.assertEqual(result, {"unclaimed": [stray.name], "claimed": [], "refused": {}, "status": "Tied"})
+		self.assertEqual(
+			result,
+			{"unclaimed": [stray.name], "claimed": [], "refused": {}, "status": "Tied", "applied": True},
+		)
 		self.assertEqual(
 			frappe.db.get_value("Purchase Invoice", stray.name, "ai_itc_status"), gst.STATUS_UNCLAIMED
 		)
@@ -102,6 +105,51 @@ class TestFix(GSTTestCase):
 			COMPANY_GSTIN, this_period(), [], [{"doctype": "Purchase Invoice", "name": ready.name}]
 		)
 		self.assertEqual((result["claimed"], result["status"]), ([ready.name], "Tied"))
+
+	def test_apply_is_all_or_nothing(self):
+		"""Final review 3: one refused bill and nothing is written: the other bill keeps its claim and the period
+		its status."""
+		self.claimed()
+		stray, doc = self.claimed()
+		frappe.db.set_value("GST Inward Supply", doc.name, "is_downloaded_from_2b", 0)
+		self.assertEqual(self.file(9).status, "Gap")
+		stuck = self.make_pi()  # no supplier document: its claim is refused
+		result = api.apply_fix(
+			COMPANY_GSTIN,
+			this_period(),
+			frappe.as_json([{"doctype": "Purchase Invoice", "name": stray.name}]),
+			frappe.as_json([{"doctype": "Purchase Invoice", "name": stuck.name}]),
+		)
+		self.assertEqual(
+			(
+				result["unclaimed"],
+				result["claimed"],
+				list(result["refused"]),
+				result["status"],
+				result["applied"],
+			),
+			([], [], [stuck.name], "Gap", False),
+		)
+		self.assertIn("not matched", result["refused"][stuck.name])
+		self.assertEqual(
+			frappe.db.get_value("Purchase Invoice", stray.name, ["ai_itc_status", "ai_itc_claimed_in"]),
+			(gst.STATUS_CLAIMED, this_period()),
+		)
+		record = frappe.db.get_value(
+			PERIOD_DOC, tieout.name_of(COMPANY_GSTIN, this_period()), ["status", "locked"]
+		)
+		self.assertEqual(record, ("Gap", 0))
+
+	def test_apply_needs_the_claim_roles(self):
+		"""Final review 4: a correction claims and unclaims bills: the right to explain is not enough."""
+		from accounts_intelligence.tests.test_gst_api import _user
+
+		frappe.set_user(_user("ai-gst-explainer@example.com", ["Accounts Intelligence Manager"]))
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				api.apply_fix(COMPANY_GSTIN, this_period(), "[]", "[]")
+		finally:
+			frappe.set_user("Administrator")
 
 	def test_a_bill_of_another_period_or_gstin_is_refused(self):
 		bill, _ = self.ready()

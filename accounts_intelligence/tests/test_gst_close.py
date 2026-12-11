@@ -6,14 +6,14 @@ from unittest.mock import patch
 import frappe
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import api, close, periods, tieout
+from accounts_intelligence.gst import api, close, ims, periods, tieout
 from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, SUPPLIER_GSTIN, GSTTestCase, this_period
 from accounts_intelligence.gst.sales import gstr1
 from accounts_intelligence.tests.test_gst_gstr1 import GSTR1TestCase
 from accounts_intelligence.tests.test_gst_tieout import retsum
 
 INWARD = "GST Inward Supply"
-STEP_KEYS = {"key", "number", "title", "state", "count", "detail", "link"}
+STEP_KEYS = {"key", "number", "title", "state", "count", "detail", "link", "links"}
 
 
 class TestClose(GSTTestCase):
@@ -109,14 +109,78 @@ class TestClose(GSTTestCase):
 		matched = self.step(result, "matched")
 		self.assertEqual(matched["state"], "todo")
 		self.assertGreaterEqual(matched["count"], 1)
-		self.assertEqual(
-			matched["link"],
+		self.assertIn(
 			{"page": "ims", "params": {"gstin": COMPANY_GSTIN, "period": this_period(), "view": "unmatched"}},
+			[matched["link"]] + [{"page": l["page"], "params": l["params"]} for l in matched["links"]],
 		)
 		ims = self.step(result, "ims")
 		self.assertEqual((ims["state"], ims["count"]), ("todo", 1))
 		self.assertEqual(ims["link"]["params"]["view"], "decide")
 		self.assertEqual(self.step(result, "claims")["link"]["page"], "claims")
+
+	def test_step_4_counts_each_side_and_links_where_it_is_worked_on(self):
+		"""Final review 2: IMS documents with no bill are worked on in the IMS view, bills with no supplier
+		document in Claims (Stuck, step 1), documents only in GSTR-2B in Claims (Portal only). The main link is the
+		largest count's; the others follow in links."""
+		october = {"posting_date": "2026-10-15", "set_posting_time": 1}
+		self.make_inward(
+			self.make_pi(**october), link_doctype=None, link_name=None, ims_action="No Action",
+			previous_ims_action="No Action", is_downloaded_from_ims=1, sup_return_period="102026",
+		)  # fmt: skip
+		self.make_inward(
+			self.make_pi(**october), link_doctype=None, link_name=None, is_downloaded_from_2b=1,
+			return_period_2b="102026", sup_return_period="102026",
+		)  # fmt: skip
+		# the two bills above have no supplier document of their own
+		step = self.step(close.steps(COMPANY_GSTIN, "102026"), "matched")
+		self.assertEqual((step["state"], step["count"]), ("todo", 4))
+		self.assertEqual(
+			step["detail"],
+			"1 IMS document with no bill; 2 bills with no supplier document; "
+			"1 GSTR-2B document not in IMS with no bill.",
+		)
+		params = {"gstin": COMPANY_GSTIN, "period": "102026"}
+		self.assertEqual(step["link"], {"page": "claims", "params": {**params, "tab": "stuck", "step": "1"}})
+		self.assertEqual(
+			step["links"],
+			[
+				{"label": "1 IMS document with no bill", "page": "ims", "params": {**params, "view": "unmatched"}},
+				{"label": "1 GSTR-2B document not in IMS with no bill", "page": "claims",
+				 "params": {**params, "tab": "portal"}},
+			],
+		)  # fmt: skip
+		self.assertEqual(ims.rows(COMPANY_GSTIN, "unmatched", "102026")["counts"]["unmatched"], 1)
+
+	def test_step_6_counts_a_missed_bill_in_its_late_period_only(self):
+		"""Final review 7: one count everywhere. A bill missed in filed October counts in November, where it is
+		claimed late, and not in October as well."""
+
+		def count(period):
+			return self.step(close.steps(COMPANY_GSTIN, period), "claims")["count"]
+
+		self.file("102026")
+		october, november = count("102026"), count("112026")
+		bill = self.make_pi(posting_date="2026-10-15", set_posting_time=1)
+		self.make_inward(
+			bill, return_period_2b="102026", ims_action="Accepted", previous_ims_action="Accepted",
+			is_downloaded_from_2b=1, is_downloaded_from_ims=1,
+		)  # fmt: skip
+		self.assertEqual((count("102026"), count("112026")), (october, november + 1))
+
+	def test_next_actions_list_an_item_of_no_period_once(self):
+		"""Final review 6: an item of no period (a GSTIN-wide warning) is listed once per GSTIN, on its latest
+		open period; items of a period stay on their period."""
+		from accounts_intelligence.gst import missing
+
+		wide = {
+			"code": "D6", "area": "data", "severity": "red", "gstin": COMPANY_GSTIN, "period": None,
+			"message": "Test: a warning of the whole GSTIN.", "action": "Log in again with the OTP.",
+		}  # fmt: skip
+		real = missing.items
+		with patch.object(missing, "items", side_effect=lambda *a, **kw: [wide, *real(*a, **kw)]):
+			actions = close.next_actions(COMPANY_GSTIN)
+		self.assertEqual([a["period"] for a in actions if wide["message"] in a["detail"]], [this_period()])
+		self.assertIn(("042026", "portal", "missing"), [(a["period"], a["key"], a["state"]) for a in actions])
 
 	def test_due_date_of_an_unfiled_return(self):
 		filed = self.step(close.steps(COMPANY_GSTIN, "112026"), "filed")

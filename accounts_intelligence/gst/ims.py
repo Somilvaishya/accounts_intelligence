@@ -4,7 +4,8 @@ The supplier documents India Compliance downloaded from IMS for a GSTIN, with th
 that bill's claim; decisions (Accept / Reject / Pending / No Action), upload and download, and matching a
 document to a bill. Every write goes through India Compliance's own code behind the round-1 guards
 (ims_guard.py): GuardedIMS.update_action, GuardedPRT.link_documents / unlink_documents, and the guarded upload.
-Decisions are checked first with ims_guard.ims_refusals, so one refused document does not stop the others.
+Decisions are checked first with ims_guard.ims_refusals, each document against its own IMS period (_refusals), so
+one refused document does not stop the others.
 Nothing reaches the GST portal without a valid session.
 
 Amounts carry our sign: a supplier credit note is negative (India Compliance stores it positive).
@@ -76,9 +77,7 @@ def rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
 	if months:
 		found = [r for r in found if r.return_period_2b in months or r.sup_return_period in months]
 	status = _bill_status(found)
-	refusals = ims_guard.ims_refusals(
-		[r.name for r in found], "Accepted", periods.return_period(gstin, period) if months else None
-	)
+	refusals = _refusals(gstin, found, "Accepted")
 	result = []
 	with periods.cached():
 		for r in found:
@@ -126,6 +125,24 @@ def _bill_status(found) -> dict[tuple, dict]:
 	return status
 
 
+def ims_period(gstin: str, row) -> str | None:
+	"""The GSTR-3B period an IMS action on the document counts for: its GSTR-2B period, else its supplier's
+	return period (a quarter end for a quarterly filer)."""
+	period = row.get("return_period_2b") or row.get("sup_return_period")
+	return periods.return_period(gstin, period) if periods.is_valid(period) else None
+
+
+def _refusals(gstin: str, rows, action: str) -> dict[str, str]:
+	"""ims_guard.ims_refusals for the documents, each with its own IMS period (a filed one refuses)."""
+	by_period = {}
+	for row in rows:
+		by_period.setdefault(ims_period(gstin, row), []).append(row.name)
+	refusals = {}
+	for period, names in by_period.items():
+		refusals.update(ims_guard.ims_refusals(names, action, period))
+	return refusals
+
+
 def act(gstin: str, names, action: str) -> dict:
 	"""Set the IMS action on the GSTIN's documents. Documents the guards refuse are listed and left as they are;
 	the rest go through India Compliance's update_action. Returns {"done": [names], "refused": {name: reason}}."""
@@ -143,6 +160,8 @@ def act(gstin: str, names, action: str) -> dict:
 				"company_gstin",
 				"is_downloaded_from_ims",
 				"is_pending_action_allowed",
+				"return_period_2b",
+				"sup_return_period",
 			],
 		)
 	}
@@ -161,7 +180,7 @@ def act(gstin: str, names, action: str) -> dict:
 			refused[name] = _("The portal does not allow Pending for {0}.").format(_doc(row))
 		else:
 			allowed.append(name)
-	refused.update(ims_guard.ims_refusals(allowed, action))
+	refused.update(_refusals(gstin, [found[name] for name in allowed], action))
 	allowed = [name for name in allowed if name not in refused]
 	if allowed:
 		tool = frappe.get_doc("GST Invoice Management System")

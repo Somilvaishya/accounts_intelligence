@@ -316,6 +316,56 @@ class TestLateClaims(GSTTestCase):
 		)
 		self.assertEqual(tiles["missed"]["count"], sum(1 for r in rows if r["ready_kind"] == "filed"))
 
+	def lock(self, period):
+		"""File the period and lock it: its tie-out gap explained."""
+		from accounts_intelligence.gst import tieout
+		from accounts_intelligence.tests.test_gst_tieout import retsum
+
+		self.file(period)
+		self.assertEqual(
+			tieout.store_filed(COMPANY_GSTIN, period, retsum(oth=(0, 999, 999, 0))).status, "Gap"
+		)
+		tieout.explain(COMPANY_GSTIN, period, "Test: gap accepted")
+
+	def test_bill_missed_in_a_locked_return_is_missed_not_stuck(self):
+		"""Final review 1: a locked filed return refuses any claim into it, so the late claim is the way to claim
+		the bill: it is missed (ready for its locked period, kind "filed"), not stuck, and every count agrees."""
+		bill = self.bill("2026-10-15", "102026")
+		self.lock("102026")
+		row = self.row(bill.name)
+		self.assertEqual(
+			(row["ready_for"], row["ready_kind"], row["step"], row["why"]), ("102026", "filed", None, None)
+		)
+		self.assertEqual((row["late_period"], row["late_ok"]), ("112026", True))
+		tiles = next(g for g in views.overview()["gstins"] if g["gstin"] == COMPANY_GSTIN)["tiles"]
+		rows = [r for r in views.claims("Unclaimed")["rows"] if r["gstin"] == COMPANY_GSTIN]
+		self.assertEqual(tiles["missed"]["count"], sum(1 for r in rows if r["ready_kind"] == "filed"))
+		self.assertEqual(
+			tiles["ready"]["count"] + tiles["missed"]["count"] + tiles["unclaimed"]["count"], len(rows)
+		)
+		# nothing can go into the locked return itself: claim-all-ready and Table 4 leave it out
+		self.assertEqual(views.ready_names(COMPANY_GSTIN, "102026"), {})
+		self.assertEqual(api.claim_late("Purchase Invoice", [bill.name])["claimed"], [bill.name])
+
+	def test_missed_bill_whose_late_claim_is_refused_is_stuck(self):
+		"""Final review 1: missed means it can be claimed late (late_ok). A bill of a filed return whose late
+		claim is refused is stuck, with the late claim's reason."""
+		from unittest.mock import patch
+
+		from accounts_intelligence.gst import chain
+
+		bill = self.bill("2026-10-15", "102026")
+		self.file("102026")
+		real, refusal = chain.claim_refusal, "Step 4: refused in 112026 (test)."
+
+		def refuse_november(doctype, row, doc, period):
+			return refusal if period == "112026" else real(doctype, row, doc, period)
+
+		with patch.object(chain, "claim_refusal", side_effect=refuse_november):
+			row = self.row(bill.name)
+		self.assertEqual((row["ready_for"], row["ready_kind"], row["late_ok"]), (None, None, False))
+		self.assertEqual((row["step"], row["why"]), (4, refusal))
+
 	def test_quarterly_filer_claims_late_in_the_quarter_end_period(self):
 		"""Review focus 1: mid-quarter (November) the late claim goes into the quarter's period 122026."""
 		from unittest.mock import patch

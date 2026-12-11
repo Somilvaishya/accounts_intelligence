@@ -8,7 +8,8 @@ figure for the period, and nothing else:
 The suggestion picks, one at a time, the move that most reduces the sum over heads of the absolute residual,
 and stops when no move reduces it or every head is within the tolerance. Bills from the opening register come
 first among unclaims, then larger tax first. Applying goes through the register (and so the chain checks); the
-period is tied out once at the end. A locked period (Tied or Explained) is never corrected here: reopen it.
+period is tied out once at the end. It is all or nothing: one bill refused and every write of the correction is
+undone. A locked period (Tied or Explained) is never corrected here: reopen it.
 """
 
 import json
@@ -23,6 +24,7 @@ from accounts_intelligence.gst import bills, chain, periods, register, tieout
 HEADS = bills.HEADS
 # Classes whose claim needs the supplier document in GSTR-2B (reverse charge needs none).
 NEEDS_2B = frozenset({bills.RD_B2B}) | chain.TWO_B_CLASSES
+SAVEPOINT = "ai_gst_fix_apply"
 
 
 def _zero() -> dict:
@@ -169,7 +171,8 @@ def suggest(gstin: str, period: str) -> dict:
 
 
 def apply(gstin: str, period: str, unclaim: list, claim: list) -> dict:
-	"""Unclaim and claim the given bills ({doctype, name}) for the period, then tie it out once."""
+	"""Unclaim and claim the given bills ({doctype, name}) for the period, then tie it out once. All or nothing:
+	when any bill is refused, nothing is written ("applied": false, the refusals listed, the status unchanged)."""
 	period = periods.return_period(gstin, period)
 	record = _record(gstin, period)
 	if record.is_locked:
@@ -179,6 +182,7 @@ def apply(gstin: str, period: str, unclaim: list, claim: list) -> dict:
 			)
 		)
 	result = {"unclaimed": [], "claimed": [], "refused": {}}
+	frappe.db.savepoint(SAVEPOINT)
 	with register.deferred_recheck() as pairs:
 		for doctype, names in _by_doctype(unclaim, result["refused"]).items():
 			names = _belonging(doctype, names, gstin, period, result["refused"])
@@ -190,6 +194,18 @@ def apply(gstin: str, period: str, unclaim: list, claim: list) -> dict:
 			done = register.claim(doctype, names, period) if names else {"claimed": [], "refused": {}}
 			result["claimed"] += done["claimed"]
 			result["refused"].update(done["refused"])
+	if result["refused"]:
+		frappe.db.rollback(save_point=SAVEPOINT)
+		register.log(
+			"Tie-out",
+			tieout.DOCTYPE,
+			[],
+			period=period,
+			refused=result["refused"],
+			message=f"Register correction of {record.name} not applied: {len(result['refused'])} bill(s) refused",
+		)
+		return {"unclaimed": [], "claimed": [], "refused": result["refused"], "status": record.status,
+				"applied": False}  # fmt: skip
 	tieout.recheck([*pairs, (gstin, period)])
 	register.log(
 		"Tie-out",
@@ -199,6 +215,7 @@ def apply(gstin: str, period: str, unclaim: list, claim: list) -> dict:
 		message=f"Register correction: {len(result['unclaimed'])} unclaimed, {len(result['claimed'])} claimed",
 	)
 	result["status"] = frappe.db.get_value(tieout.DOCTYPE, record.name, "status")
+	result["applied"] = True
 	return result
 
 

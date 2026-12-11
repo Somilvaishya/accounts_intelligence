@@ -8,12 +8,15 @@ theirs (reversals in 6; every 3B table in 7). A step that returns None is not li
 	2 Sales documents ready          e-invoice, e-way bill and HSN issues (E1–E5, H1–H3) of the period
 	3 GSTR-1                         the GSTR-1 period's state: Ties done, Differs blocked, Filed – no data
 	                                 missing, Due / Overdue / not compared yet to do, Not due n/a
-	4 Purchases matched              supplier documents with no bill, bills with no supplier document
+	4 Purchases matched              IMS documents with no bill, bills with no supplier document, GSTR-2B
+	                                 documents not in IMS with no bill; each kind links to where it is worked on
 	5 IMS decided and uploaded       documents to decide (No Action / Pending on a bill), actions to upload
-	6 Claims                         bills ready to claim, bills missed in a filed return to claim late
+	6 Claims                         bills ready to claim, bills missed in a filed return to claim late (in the
+	                                 period they are claimed late in, not in the filed one)
 	7 GSTR-3B filed                  done once India Compliance shows it filed, else its due date
 	8 Tie-out                        Tied / Explained done; Gap blocked; filed figures missing
-A quarterly filer's periods are quarter ends only: a mid-quarter month means its quarter.
+A quarterly filer's periods are quarter ends only: a mid-quarter month means its quarter. Every step has links:
+more pages its work is on, each {label, page, params}, next to its main link.
 """
 
 import json
@@ -46,6 +49,7 @@ def _step(ctx, key, number, title, state, count, detail, page, **params) -> dict
 		"count": count,
 		"detail": detail,
 		"link": {"page": page, "params": {"gstin": ctx.gstin, "period": ctx.period, **params}},
+		"links": [],
 	}
 
 
@@ -65,23 +69,46 @@ def portal_step(ctx):
 
 
 def matched_step(ctx):
-	documents = [d for d in ctx.portal_only if d["month"] in ctx.months]
-	unmatched = [
+	"""Each kind counted as the page it is worked on counts it: IMS documents with no bill (IMS view unmatched),
+	bills with no supplier document (Claims, Stuck at step 1), documents only in GSTR-2B with no bill, such as
+	imports and ISD (Claims, Portal only). The main link is the largest count's; the others are in links."""
+	in_ims = [
+		r
+		for r in ctx.ims
+		if not r["link_name"]
+		and (r["return_period_2b"] in ctx.months or r["sup_return_period"] in ctx.months)
+	]
+	bills_alone = [
 		r
 		for r in ctx.unclaimed
 		if not r["document"]
 		and r["cls"] in NEEDS_DOCUMENT
 		and periods.period_of(r["posting_date"]) in ctx.months
 	]
-	count = len(documents) + len(unmatched)
+	only_2b = [d for d in ctx.only_2b if d["month"] in ctx.months]
+	kinds = [
+		(len(in_ims), _plural(len(in_ims), "IMS document") + " with no bill", "ims", {"view": "unmatched"}),
+		(len(bills_alone), _plural(len(bills_alone), "bill") + " with no supplier document", "claims",
+		 {"tab": "stuck", "step": "1"}),
+		(len(only_2b), _plural(len(only_2b), "GSTR-2B document") + " not in IMS with no bill", "claims",
+		 {"tab": "portal"}),
+	]  # fmt: skip
+	count = sum(k[0] for k in kinds)
 	detail = (
-		f"{_plural(len(documents), 'supplier document')} with no bill; "
-		f"{_plural(len(unmatched), 'bill')} with no supplier document."
+		"; ".join(k[1] for k in kinds) + "."
 		if count
 		else "Every bill and supplier document of the period is matched."
 	)
-	return _step(ctx, "matched", 4, _("Purchases matched"), TODO if count else DONE, count, detail, "ims",
-				 view="unmatched")  # fmt: skip
+	main = max(kinds, key=lambda k: k[0])  # the first of equal counts: IMS when nothing is left
+	step = _step(ctx, "matched", 4, _("Purchases matched"), TODO if count else DONE, count, detail, main[2],
+				 **main[3])  # fmt: skip
+	own = {"gstin": ctx.gstin, "period": ctx.period}
+	step["links"] = [
+		{"label": kind[1], "page": kind[2], "params": {**own, **kind[3]}}
+		for kind in kinds
+		if kind[0] and kind is not main
+	]
+	return step
 
 
 def ims_step(ctx):
@@ -99,21 +126,17 @@ def ims_step(ctx):
 
 
 def claims_step(ctx):
-	if ctx.filed:
-		ready = []
-		missed = [r for r in ctx.unclaimed if r["ready_for"] == ctx.period]
-	else:
-		ready = [r for r in ctx.unclaimed if r["ready_kind"] == "open" and r["ready_for"] == ctx.period]
-		missed = [
-			r
-			for r in ctx.unclaimed
-			if r["ready_kind"] == "filed" and r["late_ok"] and r["late_period"] == ctx.period
-		]
+	"""Bills ready for the period, and bills missed in a filed return whose late claim goes into the period. A
+	missed bill counts only there, never in the filed period too: one count everywhere."""
+	ready = [r for r in ctx.unclaimed if r["ready_kind"] == "open" and r["ready_for"] == ctx.period]
+	missed = [
+		r
+		for r in ctx.unclaimed
+		if r["ready_kind"] == "filed" and r["late_ok"] and r["late_period"] == ctx.period
+	]
 	count = len(ready) + len(missed)
 	if not count:
 		detail = "Every bill ready for the period is claimed."
-	elif ctx.filed:
-		detail = f"{_plural(len(missed), 'bill')} ready for {ctx.period} not claimed in it: claim them late."
 	else:
 		detail = (
 			f"{_plural(len(ready), 'bill')} ready to claim; "
@@ -235,24 +258,21 @@ def selectable(gstin: str) -> list[str]:
 	return found[::-1]
 
 
-def _portal_only(gstin) -> list[dict]:
-	"""Supplier documents of the GSTIN in GSTR-2B or IMS with no bill, with the month they belong to."""
+def _only_2b(gstin) -> list[dict]:
+	"""Supplier documents of the GSTIN in GSTR-2B but not in IMS (imports, ISD and the like) with no bill, with
+	the month they belong to (the Claims tab Portal only's)."""
 	found = []
 	for doc in frappe.get_all(
 		"GST Inward Supply",
-		filters={"company_gstin": gstin, "link_name": ["in", ["", None]]},
-		fields=[
-			"name",
-			"return_period_2b",
-			"sup_return_period",
-			"is_downloaded_from_2b",
-			"is_downloaded_from_ims",
-		],
+		filters={
+			"company_gstin": gstin,
+			"link_name": ["in", ["", None]],
+			"is_downloaded_from_2b": 1,
+			"is_downloaded_from_ims": 0,
+		},
+		fields=["name", "return_period_2b", "sup_return_period"],
 	):
-		if doc.is_downloaded_from_2b and doc.return_period_2b:
-			found.append({"name": doc.name, "month": doc.return_period_2b})
-		elif doc.is_downloaded_from_ims or doc.is_downloaded_from_2b:
-			found.append({"name": doc.name, "month": doc.sup_return_period})
+		found.append({"name": doc.name, "month": doc.return_period_2b or doc.sup_return_period})
 	return found
 
 
@@ -266,7 +286,7 @@ def _data(gstin: str):
 		gstr1={row["period"]: row for row in gstr1.periods_list(gstin)},
 		missing=[i for i in missing.items(gstin) if i["gstin"] == gstin],
 		unclaimed=views.claims("Unclaimed", gstin)["rows"],
-		portal_only=_portal_only(gstin),
+		only_2b=_only_2b(gstin),
 		ims=ims.rows(gstin)["rows"],
 		records={
 			r.period: r
@@ -307,7 +327,8 @@ def steps(gstin: str, period: str) -> dict:
 
 def next_actions(gstin: str | None = None) -> list[dict]:
 	"""The first step not done of every period of every GSTIN (start period to the open one): data missing
-	first, then blocked periods, then work to do; earlier periods first within each."""
+	first, then blocked periods, then work to do; earlier periods first within each. Missing-data items of no
+	period (of the GSTIN as a whole) count once, on the GSTIN's latest open period, not on every period."""
 	if not gst.enabled():
 		return []
 	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
@@ -315,8 +336,10 @@ def next_actions(gstin: str | None = None) -> list[dict]:
 	with periods.cached():
 		for g in gstins:
 			data = _data(g)
-			for period in selectable(g):
-				result = _result(g, period, data)
+			dated = frappe._dict(data, missing=[i for i in data.missing if i["period"]])
+			listed = selectable(g)
+			for period in listed:
+				result = _result(g, period, data if period == listed[0] else dated)
 				step = next((s for s in result["steps"] if s["state"] in URGENCY), None)
 				if step:
 					found.append(
