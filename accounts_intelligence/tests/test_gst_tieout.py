@@ -14,8 +14,9 @@ def _heads(values):
 	return dict(zip(("iamt", "camt", "samt", "csamt"), values, strict=True))
 
 
-def retsum(oth=ZERO, isrc=ZERO, rul=ZERO, oth_rev=ZERO, net=True):
-	"""A GSTR-3B summary in GSTN's JSON shape (what RETSUM returns and India Compliance's report writes)."""
+def retsum(oth=ZERO, isrc=ZERO, rul=ZERO, oth_rev=ZERO, net=True, full=False):
+	"""A GSTR-3B summary in GSTN's JSON shape (what RETSUM returns and India Compliance's report writes): Table 4,
+	and with full every other table too, each zero (a return whose other tables can all be read)."""
 	avl = [{"ty": ty, **_heads(ZERO)} for ty in ("IMPG", "IMPS", "ISD")]
 	avl += [{"ty": "ISRC", **_heads(isrc)}, {"ty": "OTH", **_heads(oth)}]
 	rev = [{"ty": "RUL", **_heads(rul)}, {"ty": "OTH", **_heads(oth_rev)}]
@@ -26,7 +27,19 @@ def retsum(oth=ZERO, isrc=ZERO, rul=ZERO, oth_rev=ZERO, net=True):
 	}
 	if net:
 		itc["itc_net"] = _heads([oth[i] + isrc[i] - rul[i] - oth_rev[i] for i in range(4)])
-	return {"gstin": COMPANY_GSTIN, "ret_period": this_period(), "itc_elg": itc}
+	data = {"gstin": COMPANY_GSTIN, "ret_period": this_period(), "itc_elg": itc}
+	if full:
+		zero = {"txval": 0, **_heads(ZERO)}
+		data.update(
+			sup_details=dict.fromkeys(("osup_det", "osup_zero", "osup_nil_exmp", "isup_rev", "osup_nongst"), zero),
+			eco_dtls={"eco_sup": zero, "eco_reg_sup": {"txval": 0}},
+			inter_sup={"unreg_details": [], "comp_details": [], "uin_details": []},
+			inward_sup={"isup_details": [{"ty": "GST", "inter": 0, "intra": 0}, {"ty": "NONGST", "inter": 0, "intra": 0}]},
+			intr_ltfee={"intr_details": _heads(ZERO), "ltfee_details": _heads(ZERO)},
+			tx_pmt={"tx_py": [{"trans_typ": 30002, **_heads(ZERO)}, {"trans_typ": 30003, **_heads(ZERO)}],
+					"pdcash": [{"trans_typ": 30002, "ipd": 0, "cpd": 0, "spd": 0, "cspd": 0}], "pditc": {"i_pdi": 0}},
+		)  # fmt: skip
+	return data
 
 
 class TestTieout(GSTTestCase):

@@ -35,7 +35,7 @@ from frappe import _
 from frappe.utils import flt, get_datetime, get_last_day, getdate, now_datetime
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import missing, periods
+from accounts_intelligence.gst import periods
 from accounts_intelligence.gst.sales import GSTR1, HEADS, IC_LOG, filed_gstr1, invoice_heads, issue
 
 DOCTYPE = "Accounts Intelligence GST Return"
@@ -85,11 +85,15 @@ def filing_preference(gstin: str, period: str, preference: str | None = None) ->
 	return "Quarterly" if periods.is_quarterly(gstin, period) else "Monthly"
 
 
-def due_date(gstin: str, period: str, preference: str | None = None):
-	"""GSTR-1 due date: the 11th of the next month; a quarterly filer's the 13th of the month after the quarter."""
+def due_date(gstin: str, period: str, preference: str | None = None, ignore_override: bool = False):
+	"""GSTR-1 due date: the 11th of the next month; a quarterly filer's the 13th of the month after the quarter; or
+	the date set for the period when a notification extended it (due.py)."""
+	from accounts_intelligence.gst import due
+
 	period = periods.return_period(gstin, period)
-	quarterly = filing_preference(gstin, period, preference) == "Quarterly"
-	return missing._following(period, 13 if quarterly else 11)
+	if not ignore_override and (extended := due.overrides(RETURN_TYPE, gstin).get(period)):
+		return extended
+	return due.gstr1_statutory(period, filing_preference(gstin, period, preference) == "Quarterly")
 
 
 def return_periods(gstin: str, day=None) -> list[str]:

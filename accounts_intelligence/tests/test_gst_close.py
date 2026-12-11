@@ -215,7 +215,7 @@ class TestClose(GSTTestCase):
 			self.downloaded(period)
 			self.file_gstr1(period)
 			self.assertEqual(
-				tieout.store_filed(COMPANY_GSTIN, period, retsum(oth=(0, 9, 9, 0))).status, "Gap"
+				tieout.store_filed(COMPANY_GSTIN, period, retsum(oth=(0, 9, 9, 0), full=True)).status, "Gap"
 			)
 		gaps = [a["period"] for a in close.next_actions(COMPANY_GSTIN) if a["key"] == "tieout"]
 		self.assertEqual(gaps, ["082026", "092026"])
@@ -229,7 +229,7 @@ class TestClose(GSTTestCase):
 		self.file("102026")
 		self.downloaded("102026")
 		self.file_gstr1("102026")  # GSTR-1 filed and tying: the tie-out is the first step not done
-		doc = tieout.store_filed(COMPANY_GSTIN, "102026", retsum(oth=(0, 9, 9, 0)))
+		doc = tieout.store_filed(COMPANY_GSTIN, "102026", retsum(oth=(0, 9, 9, 0), full=True))
 		self.assertEqual(doc.status, "Gap")
 		result = close.steps(COMPANY_GSTIN, "102026")
 		self.assertEqual((result["filed"], result["locked"]), (True, False))

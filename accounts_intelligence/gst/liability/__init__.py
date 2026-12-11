@@ -30,3 +30,10 @@ def issue(code, gstin, period, message, action, **kwargs) -> dict:
 	from accounts_intelligence.gst.sales import issue as common
 
 	return common(code, gstin, period, message, action, area="liability", **kwargs)
+
+
+def issue_sources() -> list:
+	"""The liability area's issue sources, each (gstin=None) -> [issue]."""
+	from accounts_intelligence.gst.liability import gstr3b
+
+	return [gstr3b.issues]

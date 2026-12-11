@@ -298,8 +298,12 @@ scheduler_events = {
 		# GST: tie every filed GSTR-3B period out again (gst/tieout.py), so later changes show as drift.
 		"accounts_intelligence.gst.tieout.check_all",
 	],
-	# GST: work out GSTR-1 books against the filed return again where needed (gst/sales/gstr1.py).
-	"daily_long": ["accounts_intelligence.gst.sales.gstr1.scheduled_compute"],
+	# GST: work out GSTR-1 books against the filed return again where needed (gst/sales/gstr1.py), and every table of
+	# each filed GSTR-3B against the books (gst/liability/gstr3b.py).
+	"daily_long": [
+		"accounts_intelligence.gst.sales.gstr1.scheduled_compute",
+		"accounts_intelligence.gst.liability.gstr3b.scheduled_compute",
+	],
 }
 
 # The reconciliation frontend (frontend/) is a single page app: every path under /intelligence serves it.
@@ -328,11 +332,20 @@ _GST_BILL_EVENTS = {
 	"on_update_after_submit": "accounts_intelligence.gst.bill_hooks.on_update_after_submit",
 	"on_cancel": "accounts_intelligence.gst.bill_hooks.on_cancel",
 }
+# GSTR-3B (gst/liability/gstr3b.py): a sales or purchase document, or a GST journal entry, of a filed GSTR-3B period
+# marks the period's books stale and works them out again.
+_GSTR3B_STALE = "accounts_intelligence.gst.liability.gstr3b.mark_stale"
 doc_events = {
 	"Account": {"validate": "accounts_intelligence.account.validate"},
-	"Purchase Invoice": _GST_BILL_EVENTS,
+	"Purchase Invoice": {
+		**_GST_BILL_EVENTS,
+		"on_submit": _GSTR3B_STALE,
+		"on_cancel": [_GST_BILL_EVENTS["on_cancel"], _GSTR3B_STALE],
+		"on_update_after_submit": [_GST_BILL_EVENTS["on_update_after_submit"], _GSTR3B_STALE],
+	},
 	"Bill of Entry": _GST_BILL_EVENTS,
 	"ISD Recipient Invoice": _GST_BILL_EVENTS,
+	"Journal Entry": {"on_submit": _GSTR3B_STALE, "on_cancel": _GSTR3B_STALE},
 	# When IMS rows last arrived for each GSTIN (gst/stamps.py): India Compliance keeps no such time.
 	"GST Inward Supply": {"on_update": "accounts_intelligence.gst.stamps.on_inward_update"},
 	# Sales (gst/sales/): no submit, cancel or GST-relevant change in a filed GSTR-1 period (block.py); a changed
@@ -341,8 +354,8 @@ doc_events = {
 		"before_submit": "accounts_intelligence.gst.sales.block.before_submit",
 		"before_cancel": "accounts_intelligence.gst.sales.block.before_cancel",
 		"before_update_after_submit": "accounts_intelligence.gst.sales.block.before_update_after_submit",
-		"on_submit": "accounts_intelligence.gst.sales.gstr1.mark_stale",
-		"on_cancel": "accounts_intelligence.gst.sales.gstr1.mark_stale",
-		"on_update_after_submit": "accounts_intelligence.gst.sales.gstr1.mark_stale",
+		"on_submit": ["accounts_intelligence.gst.sales.gstr1.mark_stale", _GSTR3B_STALE],
+		"on_cancel": ["accounts_intelligence.gst.sales.gstr1.mark_stale", _GSTR3B_STALE],
+		"on_update_after_submit": ["accounts_intelligence.gst.sales.gstr1.mark_stale", _GSTR3B_STALE],
 	},
 }

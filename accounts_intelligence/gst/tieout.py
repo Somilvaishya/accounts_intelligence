@@ -250,6 +250,10 @@ def check(gstin: str, period: str):
 			elif doc.status != "Reopened":
 				doc.status, doc.locked, doc.books_at_lock, doc.drift = "Tied", 1, doc.books, None
 	doc.save(ignore_permissions=True)
+	# every other table of the period's GSTR-3B keeps this Table 4 (gst/liability/gstr3b.py)
+	from accounts_intelligence.gst.liability import gstr3b
+
+	gstr3b.after_tieout(gstin, period, now)
 	return doc
 
 

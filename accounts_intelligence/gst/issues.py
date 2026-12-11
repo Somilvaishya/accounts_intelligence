@@ -26,8 +26,14 @@ def _sales_checks(gstin=None):
 	return [item for source in sales.check_sources() for item in source(gstin)]
 
 
+def _liability(gstin=None):
+	from accounts_intelligence.gst import liability
+
+	return [item for source in liability.issue_sources() for item in source(gstin)]
+
+
 # Later areas are imported when called: they need India Compliance, which a site may not have.
-SOURCES: list = [red.items, missing.items, _gstr1, _sales_checks]
+SOURCES: list = [red.items, missing.items, _gstr1, _sales_checks, _liability]
 DEFAULTS = {
 	"severity": "red",
 	"section": "current",

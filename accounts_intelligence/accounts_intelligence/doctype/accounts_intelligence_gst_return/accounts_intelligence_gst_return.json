@@ -13,6 +13,8 @@
   "column_break",
   "due_date",
   "filing_date",
+  "due_override",
+  "days_late",
   "checked_on",
   "last_fetch",
   "figures_section",
@@ -24,7 +26,13 @@
   "books_summary",
   "filed_summary",
   "rows_section",
-  "rows"
+  "rows",
+  "liability_section",
+  "tables",
+  "interest",
+  "late_fee",
+  "column_break_3",
+  "hand_tables"
  ],
  "fields": [
   {
@@ -87,6 +95,19 @@
    "fieldname": "filing_date",
    "fieldtype": "Date",
    "label": "Filing Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "due_override",
+   "fieldtype": "Date",
+   "label": "Due Date Set by Hand",
+   "read_only": 1,
+   "description": "A due date the government extended by notification: days late, interest and late fee follow it"
+  },
+  {
+   "fieldname": "days_late",
+   "fieldtype": "Int",
+   "label": "Days Late",
    "read_only": 1
   },
   {
@@ -157,11 +178,46 @@
    "fieldtype": "JSON",
    "label": "Rows",
    "read_only": 1
+  },
+  {
+   "fieldname": "liability_section",
+   "fieldtype": "Section Break",
+   "label": "GSTR-3B Tables, Interest and Late Fee"
+  },
+  {
+   "fieldname": "tables",
+   "fieldtype": "JSON",
+   "label": "Tables",
+   "read_only": 1,
+   "description": "Per table: books, filed, filed − books and its state"
+  },
+  {
+   "fieldname": "interest",
+   "fieldtype": "JSON",
+   "label": "Interest",
+   "read_only": 1
+  },
+  {
+   "fieldname": "late_fee",
+   "fieldtype": "JSON",
+   "label": "Late Fee",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "hand_tables",
+   "fieldtype": "JSON",
+   "label": "Tables Typed by Hand",
+   "read_only": 1,
+   "description": "Tables 5.1 and 6.1 typed from the filed return when the portal's data could not be read"
   }
  ],
  "in_create": 1,
  "links": [],
- "modified": "2026-12-12 12:00:00.000000",
+ "modified": "2026-12-12 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence GST Return",

@@ -10,7 +10,8 @@
 	D8  a GSTIN of another PAN on a company address: not counted as the company's (company-wide list only)
 	D9  a filed GSTR-1 whose figures India Compliance has not downloaded (or whose file is gone or unreadable):
 	    the books cannot be compared with it
-D3 (filed GSTR-3B figures not downloaded) comes with the filed-period record. Any D item on a period means
+D3 (filed GSTR-3B figures not downloaded, or a table of them that cannot be read) comes with the filed-period
+record. Any D item on a period means
 that period cannot show as fine.
 """
 
@@ -186,6 +187,8 @@ def _due_items(out, gstin, period, today, downloaded, returns):
 					"expected GSTR-3B JSON).", "Check the stored filed return, or enter its Table 4 by hand.",
 				)
 			)  # fmt: skip
+		else:
+			_d3_tables(out, gstin, period)
 	if not log or log.filing_status != "Filed":
 		out.append(
 			_item(
@@ -201,6 +204,28 @@ def _due_items(out, gstin, period, today, downloaded, returns):
 				"Fetch the filing status from the portal.", severity="amber",
 			)
 		)  # fmt: skip
+
+
+def _d3_tables(out, gstin, period):
+	"""D3 for the tables of a filed GSTR-3B (Table 4 read) that cannot be had: the portal's data has them in a form
+	that cannot be read (or a Table 4 typed by hand has nothing else), and they were not typed by hand."""
+	from accounts_intelligence.gst.liability import gstr3b
+
+	raw = frappe.db.get_value("Accounts Intelligence GST Period", f"{gstin}-{period}", "filed_json")
+	hand = frappe.db.get_value(gstr3b.DOCTYPE, gstr3b.name_of(gstin, period), "hand_tables")
+	tables = gstr3b.unreadable_tables(raw, gstr3b._json(hand))
+	if not tables:
+		return
+	names = ", ".join(tables)
+	out.append(
+		_item(
+			"D3", gstin, period,
+			f"Filed GSTR-3B {period} of {gstin}: table{'s' if len(tables) > 1 else ''} {names} could not be read "
+			"from the filed figures, so cannot be compared with the books.",
+			"Pull the filed return again" + (", or type 5.1 / 6.1 by hand on the GSTR-3B page."
+											 if set(tables) & {"5.1", "6.1"} else "."),
+		)
+	)  # fmt: skip
 
 
 def _gstin_items(out, gstin, now, today, status, credential):
