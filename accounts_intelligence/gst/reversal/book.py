@@ -2,7 +2,8 @@
 that move a register row's status.
 
 	reversal journal entry submitted   Draft -> Reversed
-	reversal journal entry cancelled   any -> Cancelled (the bill is due again)
+	reversal journal entry cancelled   any -> Cancelled (the bill is due again); refused while its reclaim journal
+	                                   entry stands (draft or submitted)
 	reclaim journal entry submitted    -> Reclaimed
 	reclaim journal entry cancelled    Reclaimed -> Reversed, the reclaim link cleared
 	a draft journal entry deleted      its Draft rows go; a draft reclaim's link is cleared
@@ -30,6 +31,25 @@ def _set(names, values):
 def on_submit(doc, method=None):
 	_set(_rows("journal_entry", doc.name), {"status": REVERSED})
 	_set(_rows("reclaim_journal_entry", doc.name), {"status": RECLAIMED})
+
+
+def before_cancel(doc, method=None):
+	"""A reversal whose reclaim journal entry stands (draft or submitted) cannot be cancelled: the credit would come back
+	twice, once by the cancel and once by the reclaim."""
+	if not frappe.db.table_exists(DOCTYPE):
+		return
+	for row in frappe.get_all(
+		DOCTYPE,
+		filters={"journal_entry": doc.name, "reclaim_journal_entry": ["is", "set"]},
+		fields=["reference_name", "rule", "reclaim_journal_entry"],
+	):
+		if frappe.db.get_value("Journal Entry", row.reclaim_journal_entry, "docstatus") in (0, 1):
+			frappe.throw(
+				_(
+					"{0} reverses the {1} credit of {2}, whose reclaim journal entry {3} stands: cancel (or delete) {3} "
+					"first."
+				).format(doc.name, row.rule, row.reference_name or _("the period"), row.reclaim_journal_entry)
+			)
 
 
 def on_cancel(doc, method=None):
@@ -130,6 +150,14 @@ def _journal(company, gstin, voucher_type, reason, period, amounts, remark):
 		total = flt(total + amount, 2)
 	if not total:
 		frappe.throw(_("Nothing to post: every head is nil."))
+	if not frappe.has_permission("Journal Entry", "create"):
+		frappe.throw(
+			_(
+				"You ({0}) may not make journal entries: a reversal or reclaim is booked as a draft journal entry. Ask "
+				"for the Accounts User or Accounts Manager role."
+			).format(frappe.session.user),
+			frappe.PermissionError,
+		)
 	rows.insert(
 		0,
 		{
@@ -166,10 +194,12 @@ def _sync():
 	rule37a.sync()
 
 
-def book_reversal(rule: str, gstin: str, items, period: str) -> dict:
+def book_reversal(rule: str, gstin: str, items, period: str | None = None) -> dict:
 	"""One draft "Reversal Of ITC" journal entry for the items (bills for Rules 37 / 37A; for Rules 42 / 43 nothing,
 	meaning every period up to period with more to reverse, or [{"period": P}]), posted on the last day of period, and a
-	Draft register row for each. Returns {"journal_entry": name, "rows": [register names]}. The user submits it."""
+	Draft register row for each, which keeps the period it was due for (due_period). period: an open GSTR-3B period; by
+	default the first open one from the period the reversal is due in (a reversal due in a filed return goes in the
+	open one). Returns {"journal_entry": name, "rows": [register names]}. The user submits it."""
 	from frappe.utils import flt
 
 	from accounts_intelligence import gst
@@ -191,9 +221,10 @@ def book_reversal(rule: str, gstin: str, items, period: str) -> dict:
 	if rule not in RULES:
 		frappe.throw(_("{0} is not a rule a reversal can be booked under ({1}).").format(rule, ", ".join(RULES)))
 	with periods.cached():
+		_sync()
+		period = period or _default_period(rule, gstin, items)
 		if why := _period_refusal(gstin, period):
 			frappe.throw(why)
-		_sync()
 		planned, refused = [], {}  # [(reference doctype, reference name, due period, heads, note)]
 		if rule in (RULE_37, RULE_37A):
 			wanted = [(i.get("doctype"), i.get("name")) for i in items or []]
@@ -257,9 +288,35 @@ def _bills(rule, gstin, wanted, period):
 	return planned, refused
 
 
+def _default_period(rule, gstin, items) -> str:
+	"""The first open GSTR-3B period (neither filed nor locked) from the one the reversal is due in: the latest due
+	period of the bills (Rules 37 / 37A), or of the periods named (Rules 42 / 43), else the open return."""
+	from accounts_intelligence.gst import periods
+	from accounts_intelligence.gst.reversal import RULE_37, RULE_37A, rule37, rule37a
+
+	latest = periods.return_period(gstin, periods.latest_open_period())
+	if rule in (RULE_37, RULE_37A):
+		found = rule37.work_out([gstin]) if rule == RULE_37 else rule37a.work_out([gstin])[0]
+		found = {b.name: b for b in found}
+		dues = [_earliest(rule, gstin, found[i.get("name")]) for i in items or [] if i.get("name") in found]
+	else:
+		dues = [i.get("period") for i in items or [] if periods.is_valid(i.get("period"))]
+	start = max(dues, key=periods.key) if dues else latest
+	period = periods.return_period(gstin, start)
+	while periods.key(period) <= periods.key(latest):
+		if _period_refusal(gstin, period) is None:
+			return period
+		period = periods.return_period(gstin, periods.shift(period, 1))
+	frappe.throw(
+		_("{0} has no open GSTR-3B period from {1} to {2} to post the reversal in.").format(
+			gstin, start, latest
+		)
+	)
+
+
 def _earliest(rule, gstin, bill) -> str:
-	"""The first period a reversal can be posted in: Rule 37's due period (day 180 falls in it); Rule 37A's return
-	filed after 30 September of Y+1, the September return (its quarter for a quarterly filer)."""
+	"""The first period a reversal can be posted in: Rule 37's due period (the one after the period day 180 falls in);
+	Rule 37A's return filed after 30 September of Y+1, the September return (its quarter for a quarterly filer)."""
 	from accounts_intelligence.gst import periods
 	from accounts_intelligence.gst.reversal import RULE_37
 
@@ -340,8 +397,9 @@ def book_reclaim(register_names, period: str | None = None) -> dict:
 	from accounts_intelligence.gst.api import _own_gstin
 
 	refused = {name: _("not found") for name in names if name not in rows}
-	if gstin:
-		_own_gstin(gstin)
+	if not rows:
+		_refuse_all(refused)
+	_own_gstin(gstin)
 	with periods.cached():
 		period = period or periods.return_period(gstin, periods.latest_open_period())
 		if why := _period_refusal(gstin, period):
@@ -352,9 +410,15 @@ def book_reclaim(register_names, period: str | None = None) -> dict:
 		for name, row in rows.items():
 			bill = live.get(name)
 			if row.rule not in (RULE_37, RULE_37A):
-				refused[name] = _("{0} reversals are trued up for the year, not reclaimed row by row.").format(row.rule)
+				refused[name] = _(
+					"{0} reversals are trued up for the year, not reclaimed row by row."
+				).format(row.rule)
 			elif row.reclaim_journal_entry:
 				refused[name] = _("already reclaimed in journal entry {0}.").format(row.reclaim_journal_entry)
+			elif row.period and periods.key(period) < periods.key(row.period):
+				refused[name] = _(
+					"{0} is before the reversal's period {1}: a reclaim is posted in it or later."
+				).format(period, row.period)
 			elif not bill or bill.state != STATE_RECLAIM_DUE:
 				refused[name] = _("{0} of {1} is not due for reclaim ({2}).").format(
 					row.rule, row.reference_name, bill.state if bill else row.status

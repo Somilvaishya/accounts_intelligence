@@ -659,15 +659,16 @@ def _json_list(value) -> list:
 
 
 @frappe.whitelist(methods=["POST"])
-def book_reversal(rule: str, gstin: str, items: str | list, period: str) -> dict:
+def book_reversal(rule: str, gstin: str, items: str | list, period: str | None = None) -> dict:
 	"""A draft "Reversal Of ITC" journal entry for the bills (Rules 37 / 37A: [{doctype, name}]) or periods (Rules 42 / 43:
-	[] for every period up to period with more to reverse, or [{period}]), posted on period's last day, tied to new
-	register rows. The user submits it. Returns {"journal_entry", "rows"}."""
+	[] for every period up to period with more to reverse, or [{period}]), posted on the last day of period (an open
+	GSTR-3B period; by default the first open one from the period it is due in), tied to new register rows that keep
+	the period each was due for. The user submits it. Returns {"journal_entry", "rows"}."""
 	require(ACT_ROLES)
 	_own_gstin(gstin)
 	from accounts_intelligence.gst.reversal import book
 
-	return book.book_reversal(rule, gstin, _json_list(items), period)
+	return book.book_reversal(rule, gstin, _json_list(items), period or None)
 
 
 @frappe.whitelist(methods=["POST"])

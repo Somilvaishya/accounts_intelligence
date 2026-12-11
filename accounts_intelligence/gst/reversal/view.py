@@ -118,9 +118,9 @@ def rule37_rows(gstins, today=None) -> tuple[list[dict], list[dict]]:
 	return rows, notes
 
 
-def rule37a_rows(gstins, today=None) -> list[dict]:
+def rule37a_rows(gstins, today=None, judged=None) -> list[dict]:
 	rows = []
-	for bill in rule37a.work_out(gstins, today)[0]:
+	for bill in rule37a.work_out(gstins, today)[0] if judged is None else judged:
 		row = _row(RULE_37A, bill.gstin, bill.period_due, bill.state, _amounts(bill), rule37a.why(bill), bill.register,
 				   **_bill_fields(bill), supplier_gstin=bill.supplier_gstin, sup_return_period=bill.sup_return_period,
 				   supplier_filed=bill.supplier_filed)  # fmt: skip
@@ -228,8 +228,9 @@ def reversals(gstin: str | None = None, rule: str | None = None, state: str | No
 			rows += found
 			notes += notes37
 		if rule in (None, RULE_37A):
-			rows += rule37a_rows(gstins, today)
-			notes += rule37a.notes(gstins, today)
+			judged, unknown = rule37a.work_out(gstins, today)  # once for the rows and the notes
+			rows += rule37a_rows(gstins, today, judged)
+			notes += rule37a.notes(gstins, today, unknown)
 		if rule in (None, RULE_42, RULE_43):
 			rows += [r for r in rule42_rows(gstins, today) if not rule or r["rule"] == rule or r["register"] is None]
 		if rule in (None, RULE_17_5):

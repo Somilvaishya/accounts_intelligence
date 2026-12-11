@@ -22,9 +22,10 @@ As worked out here, per GSTIN and GSTR-3B period (a quarterly filer's quarter):
 	            compared together
 A year with no exempt turnover is "not applicable": nothing is required and no V4 is raised.
 
-V4  a period with exempt turnover whose required reversal differs from the booked one by the tolerance or more on a head
-    (red once the period's GSTR-3B is filed or past its due date, amber before); or with exempt turnover and no common
-    credit marked at all (amber: mark the bills, or explain)
+V4  a period with exempt turnover whose required reversal is more than the booked one by the tolerance or more on a
+    head (red once the period's GSTR-3B is filed or past its due date, amber before); or with exempt turnover and no
+    common credit marked at all (amber: mark the bills, or explain). More booked than required (a true-up or a late entry
+    booked by hand) is the state "over" on the period, not an issue.
 """
 
 import json
@@ -99,18 +100,31 @@ def months_of(gstin: str, period: str) -> list[str]:
 
 
 def exempt_months(gstin: str) -> set[str]:
-	"""Months (MMYYYY) in which the GSTIN has submitted sales with nil-rated, exempt or non-GST items (one query; India
-	Compliance builds 3.1(c) and (e) from these alone)."""
-	return set(
-		frappe.db.sql_list(
-			"""
-			select distinct date_format(si.posting_date, '%%m%%Y') from `tabSales Invoice` si
-			join `tabSales Invoice Item` item on item.parent = si.name and item.parenttype = 'Sales Invoice'
-			where si.company_gstin = %(gstin)s and si.docstatus = 1 and item.gst_treatment in %(treatments)s
-			""",
-			{"gstin": gstin, "treatments": EXEMPT_TREATMENTS},
-		)
+	"""Months (MMYYYY) in which the GSTIN has submitted sales with nil-rated, exempt or non-GST items (India Compliance
+	builds 3.1(c) and (e) from these alone). Inside periods.cached(), read once for every GSTIN of the company in one
+	query."""
+	cache = periods._cache()
+	key = ("exempt_months", gstin)
+	if cache is not None and key in cache:
+		return cache[key]
+	gstins = list(
+		dict.fromkeys([gstin, *(gst.company_gstins(gst.site_company()) if cache is not None else [])])
 	)
+	found = {g: set() for g in gstins}
+	for row in frappe.db.sql(
+		"""
+		select distinct si.company_gstin as gstin, date_format(si.posting_date, '%%m%%Y') as month
+		from `tabSales Invoice` si
+		join `tabSales Invoice Item` item on item.parent = si.name and item.parenttype = 'Sales Invoice'
+		where si.company_gstin in %(gstins)s and si.docstatus = 1 and item.gst_treatment in %(treatments)s
+		""",
+		{"gstins": gstins, "treatments": EXEMPT_TREATMENTS},
+		as_dict=True,
+	):
+		found[row.gstin].add(row.month)
+	if cache is not None:
+		cache.update({("exempt_months", g): months for g, months in found.items()})
+	return found[gstin]
 
 
 def exempt_years(gstin: str) -> set[int]:
@@ -298,7 +312,9 @@ def work_out(gstin: str, year: int, cache: dict | None = None, lazy: bool = Fals
 		rows.append(row)
 		by_period[period] = row
 
-	# Rule 43: each month of each capital good's 60, at its own period's ratio, counted in its period or the claim period
+	# Rule 43: each month of each capital good's 60, at its own period's ratio, counted in its period or the claim
+	# period; Tm and Te are summed unrounded and the period's sums rounded
+	sums = {}
 	for bill in bills:
 		if not any(bill.assets.values()):
 			continue
@@ -311,12 +327,19 @@ def work_out(gstin: str, year: int, cache: dict | None = None, lazy: bool = Fals
 			if period not in by_period:
 				continue
 			share, _from = ratio(gstin, periods.return_period(gstin, month), cache)
-			row = by_period[period]
-			add(row["common_43"], {h: flt(v, 2) for h, v in monthly.items()})
+			common_43, required_43 = sums.setdefault(
+				period, (dict.fromkeys(monthly, 0.0), dict.fromkeys(monthly, 0.0))
+			)
+			for h, v in monthly.items():
+				common_43[h] += v
+				if share is not None and required_43 is not None:
+					required_43[h] += v * share
 			if share is None:
-				row["required_43"] = None
-			elif row["required_43"] is not None:
-				add(row["required_43"], {h: flt(v * share, 2) for h, v in monthly.items()})
+				sums[period] = (common_43, None)
+	for period, (common_43, required_43) in sums.items():
+		row = by_period[period]
+		row["common_43"] = {h: flt(v, 2) for h, v in common_43.items()}
+		row["required_43"] = None if required_43 is None else {h: flt(v, 2) for h, v in required_43.items()}
 
 	applicable = any(flt(r["exempt_turnover"]) > 0 for r in rows)
 	for row in rows:
@@ -389,6 +412,12 @@ def _off(row) -> bool:
 	return diff is not None and any(abs(flt(diff[h])) >= gst.tolerance() for h in diff)
 
 
+def _short(row) -> bool:
+	"""More to reverse than booked, by the tolerance or more on a head."""
+	diff = row["difference"]
+	return diff is not None and any(flt(diff[h]) >= gst.tolerance() for h in diff)
+
+
 def _no_common(row) -> bool:
 	return not any(row["common"].values()) and not any(row["common_43"].values())
 
@@ -456,7 +485,7 @@ def _items(gstin, row, today) -> list[dict]:
 		+ (f", from {row['ratio_from']}" if row["ratio_from"] and row["ratio_from"] != period else "")
 		+ ")"
 	)
-	if _off(row):
+	if _short(row):  # over-reversed is the period's state "over", not an issue
 		reference = _reference(gstin, period)
 		return [
 			issue(

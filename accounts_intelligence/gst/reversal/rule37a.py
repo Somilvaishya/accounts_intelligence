@@ -248,10 +248,11 @@ NOTE_TEXT = {
 }
 
 
-def notes(gstins, today=None) -> list[dict]:
+def notes(gstins, today=None, unknown=None) -> list[dict]:
 	"""Amber notes per GSTIN with bills Rule 37A should judge but cannot: no GSTR-2A, or only one downloaded before the
-	deadline."""
-	unknown = work_out(gstins, today)[1]
+	deadline (unknown: work_out's second part, when already worked out)."""
+	if unknown is None:
+		unknown = work_out(gstins, today)[1]
 	found = {}
 	for bill in unknown:
 		found.setdefault((bill.gstin, bool(bill.has_2a)), []).append(bill.name)

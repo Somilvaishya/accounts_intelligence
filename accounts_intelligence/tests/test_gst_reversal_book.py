@@ -106,6 +106,68 @@ class TestBook(Rule37Case):
 		with self.assertRaisesRegex(frappe.ValidationError, "already has a reversal booked"):
 			self.book(due)
 
+	def test_a_red_reversal_is_posted_in_the_first_open_period(self):
+		"""Final review M9 1: a reversal due in a filed period is posted in an open one (by default the first open
+		period from its due period), and keeps the period it was due for."""
+		bill = self.bill()
+		self.file("112026")
+		with self.assertRaisesRegex(frappe.ValidationError, "is filed"):
+			self.book(bill, "112026")
+		result = api.book_reversal("Rule 37", COMPANY_GSTIN, item(bill))  # no period: the first open one
+		row = frappe.get_doc(DOCTYPE, result["rows"][0])
+		self.assertEqual((row.period, row.due_period), (OPEN, "112026"))
+		self.assertEqual(
+			str(frappe.db.get_value("Journal Entry", result["journal_entry"], "posting_date")), "2026-12-31"
+		)
+
+	def test_a_reversal_with_a_reclaim_cannot_be_cancelled(self):
+		"""Final review M9 6: cancelling the reversal while its reclaim journal entry stands would leave the credit
+		reclaimed twice: refused until the reclaim is cancelled or deleted."""
+		bill = self.bill()
+		result = self.book(bill)
+		reversal = frappe.get_doc("Journal Entry", result["journal_entry"])
+		reversal.submit()
+		self.pay(bill, 118, "2026-12-05")
+		reclaim = api.book_reclaim(result["rows"])["journal_entry"]
+		with self.assertRaisesRegex(frappe.ValidationError, reclaim):
+			frappe.get_doc("Journal Entry", reversal.name).cancel()
+		frappe.delete_doc("Journal Entry", reclaim)
+		frappe.get_doc("Journal Entry", reversal.name).cancel()
+		self.assertEqual(frappe.db.get_value(DOCTYPE, result["rows"][0], "status"), "Cancelled")
+
+	def test_a_reclaim_is_not_posted_before_its_reversal(self):
+		"""Final review M9 7."""
+		bill = self.bill()
+		result = self.book(bill)  # reversed in December
+		frappe.get_doc("Journal Entry", result["journal_entry"]).submit()
+		self.pay(bill, 118, "2026-12-05")
+		with self.assertRaisesRegex(frappe.ValidationError, "before the reversal"):
+			api.book_reclaim(result["rows"], "112026")
+
+	def test_reclaim_of_unknown_rows_names_them(self):
+		"""Final review M9 (minor): every name unknown is refused as such, before anything else."""
+		with self.assertRaisesRegex(frappe.ValidationError, "NOPE: not found"):
+			api.book_reclaim(["NOPE"])
+
+	def test_one_standing_row_per_bill_and_rule(self):
+		"""Final review M9 (minor): the register keeps one standing row per bill and rule."""
+		bill = self.bill()
+		self.booked(bill)
+		with self.assertRaisesRegex(frappe.ValidationError, "already has"):
+			self.booked(bill, status="Draft")
+
+	def test_booking_without_journal_entry_rights_says_so(self):
+		"""Final review M9 (minor): a user with the claim roles but no right to make journal entries is told so."""
+		from accounts_intelligence.tests.test_gst_api import _user
+
+		bill = self.bill()
+		frappe.set_user(_user("ai-gst-sysmanager@example.com", ["System Manager"]))
+		try:
+			with self.assertRaisesRegex(frappe.PermissionError, "may not make journal entries"):
+				self.book(bill)
+		finally:
+			frappe.set_user("Administrator")
+
 	def test_cancelled_reversal_is_due_again(self):
 		bill = self.bill()
 		entry = frappe.get_doc("Journal Entry", self.book(bill)["journal_entry"])
@@ -166,7 +228,9 @@ class TestBook(Rule37Case):
 			{r["reference_name"]: r["state"] for r in mine}, {due.name: "due", booked.name: "booked"}
 		)
 		row = next(r for r in mine if r["reference_name"] == due.name)
-		self.assertEqual((row["day_180"], row["unpaid"], row["register"], row["cgst"]), ("2026-11-04", 118, None, 9))
+		self.assertEqual(
+			(row["day_180"], row["unpaid"], row["register"], row["cgst"]), ("2026-10-07", 118, None, 9)
+		)
 		self.assertIn(row["severity"], ("amber", "red"))
 		self.assertGreaterEqual(result["counts"]["due"], 1)
 		self.assertGreaterEqual(result["counts"]["rules"]["Rule 37"], 2)
@@ -244,12 +308,26 @@ class TestBookRule42(Rule42Case):
 		with self.assertRaisesRegex(frappe.ValidationError, "Nothing to reverse"):
 			api.book_reversal("Rule 43", COMPANY_GSTIN, [], OPEN)
 
+	def test_rule_42_due_in_a_filed_period_is_posted_in_an_open_one(self):
+		"""Final review M9 1: Rules 42/43 the same: due for November (filed), posted in the open period."""
+		self.sales()
+		self.common()
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "company": COMPANY,
+			 "return_period": "112026", "filing_status": "Filed", "acknowledgement_number": "AA1", "filing_date": "2026-12-10"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		result = api.book_reversal("Rule 42", COMPANY_GSTIN, [{"period": "112026"}])
+		self.assertEqual(
+			frappe.db.get_value(DOCTYPE, result["rows"][0], ["period", "due_period"]), (OPEN, "112026")
+		)
+
 	def test_rule_43_with_named_periods(self):
 		self.sales()
 		self.common(asset=True, rate=10000)  # CGST 900: 15 a month, 7.50 of it exempt
 		result = api.book_reversal("Rule 43", COMPANY_GSTIN, [{"period": "112026"}], OPEN)
 		self.assertEqual(
-			frappe.db.get_value(DOCTYPE, result["rows"][0], ["rule", "due_period", "cgst"]), ("Rule 43", "112026", 7.5)
+			frappe.db.get_value(DOCTYPE, result["rows"][0], ["rule", "due_period", "cgst"]),
+			("Rule 43", "112026", 7.5),
 		)
 		with self.assertRaisesRegex(frappe.ValidationError, "Nothing more to reverse"):
 			api.book_reversal("Rule 43", COMPANY_GSTIN, [{"period": "102026"}], OPEN)

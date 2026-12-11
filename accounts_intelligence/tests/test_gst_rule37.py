@@ -1,7 +1,9 @@
 """Tests for Rule 37: a claimed bill not paid 180 days after the supplier's invoice date has the unpaid share of its ITC
-reversed (V1) in the GSTR-3B period day 180 falls in; a part payment reverses the unpaid share only; paying in full
-later makes the reversal "reclaim due"; a reclaim while the bill is unpaid is V2; reverse-charge bills, returns and
-unclaimed bills are outside the rule; a bill the payment ledger has nothing for is not judged (None, never 0)."""
+reversed (V1) in the GSTR-3B period after the one day 180 falls in; a part payment reverses the unpaid share only;
+payments, debit notes and journal entries against the bill count on their own date, and the supplier's unallocated
+payments are applied to its bills oldest first; paying in full later makes the reversal "reclaim due"; a reclaim
+while the bill is unpaid is V2; reverse-charge bills, returns and unclaimed bills are outside the rule; a bill the
+payment ledger has nothing for is not judged (None, never 0)."""
 
 import frappe
 
@@ -12,7 +14,10 @@ from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTT
 from accounts_intelligence.tests.test_gst_reversal_register import journal
 
 TODAY = "2026-12-12"
-INVOICE = "2026-05-08"  # day 180: 4 Nov 2026, period 112026 (GSTR-3B due 20 Dec 2026)
+INVOICE = (
+	"2026-04-10"  # day 180: 7 Oct 2026; due in the period after October's: 112026 (GSTR-3B due 20 Dec 2026)
+)
+DAY_180 = "2026-10-07"
 
 
 class Rule37Case(GSTTestCase):
@@ -46,6 +51,42 @@ class Rule37Case(GSTTestCase):
 		entry.submit()
 		return entry
 
+	def advance(self, bill, amount, posting_date):
+		"""A payment to the bill's supplier allocated to no bill (an advance / on-account payment)."""
+		from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+		entry = get_payment_entry("Purchase Invoice", bill.name)
+		entry.set("references", [])
+		entry.posting_date = posting_date
+		entry.paid_amount = entry.received_amount = amount
+		entry.reference_no, entry.reference_date = "ADV", posting_date
+		entry.insert()
+		entry.submit()
+		return entry
+
+	def journal_payment(self, bill, amount, posting_date, against_bill=True):
+		"""A journal entry paying the supplier: against the bill, or on account."""
+		row = {"account": bill.credit_to, "party_type": "Supplier", "party": bill.supplier,
+			   "debit_in_account_currency": amount}  # fmt: skip
+		if against_bill:
+			row.update(reference_type="Purchase Invoice", reference_name=bill.name)
+		cash = frappe.get_cached_value("Company", COMPANY, "default_cash_account")
+		entry = frappe.get_doc(
+			{"doctype": "Journal Entry", "company": COMPANY, "posting_date": posting_date,
+			 "accounts": [row, {"account": cash, "credit_in_account_currency": amount}]}
+		).insert()  # fmt: skip
+		entry.submit()
+		return entry
+
+	def only(self, *bills):
+		"""The supplier's other bills (of earlier tests) left out of its payment ledger: they would take its
+		unallocated payments first."""
+		frappe.db.sql(
+			"""delete from `tabPayment Ledger Entry` where party = %s and against_voucher_type = 'Purchase Invoice'
+			and against_voucher_no not in %s""",
+			(bills[0].supplier, [b.name for b in bills]),
+		)
+
 	def booked(self, bill, status="Reversed", **values):
 		entry = journal(submit=status != "Draft")
 		return frappe.get_doc(
@@ -69,10 +110,12 @@ class Rule37Case(GSTTestCase):
 
 
 class TestRule37(Rule37Case):
-	def test_unpaid_bill_is_v1_in_the_period_day_180_falls_in(self):
+	def test_unpaid_bill_is_v1_in_the_period_after_day_180(self):
+		"""Final review M9 2: the tax period immediately following the period of 180 days (Notification 19/2022): day
+		180 falls in October, the reversal is due in November's GSTR-3B."""
 		bill = self.bill()
 		row = self.found(bill)
-		self.assertEqual((str(row.day_180), row.period_due, row.state), ("2026-11-04", "112026", "due"))
+		self.assertEqual((str(row.day_180), row.period_due, row.state), (DAY_180, "112026", "due"))
 		self.assertEqual((row.amount, row.unpaid, row.share), (118, 118, 1))
 		self.assertEqual(row.reversal, {"igst": 0, "cgst": 9, "sgst": 9, "cess": 0})
 		item = self.items("V1", bill)[0]
@@ -89,8 +132,8 @@ class TestRule37(Rule37Case):
 
 	def test_not_judged_before_day_180(self):
 		bill = self.bill()
-		self.assertIsNone(self.found(bill, today="2026-11-03"))
-		self.assertIsNotNone(self.found(bill, today="2026-11-04"))
+		self.assertIsNone(self.found(bill, today="2026-10-06"))
+		self.assertIsNotNone(self.found(bill, today=DAY_180))
 
 	def test_part_payment_reverses_the_unpaid_share(self):
 		bill = self.bill()
@@ -102,13 +145,13 @@ class TestRule37(Rule37Case):
 
 	def test_paid_by_day_180_is_nothing(self):
 		bill = self.bill()
-		self.pay(bill, 118, "2026-11-04")
+		self.pay(bill, 118, DAY_180)
 		self.assertIsNone(self.found(bill))
 		self.assertEqual(self.items("V1", bill), [])
 
 	def test_paid_after_day_180_is_still_due(self):
 		bill = self.bill()
-		self.pay(bill, 118, "2026-11-05")
+		self.pay(bill, 118, "2026-10-08")
 		row = self.found(bill)
 		self.assertEqual((row.unpaid, row.unpaid_today, row.state), (118, 0, "due"))
 		self.assertEqual(len(self.items("V1", bill)), 1)
@@ -181,7 +224,54 @@ class TestRule37(Rule37Case):
 			 "filing_preference": "Quarterly"}
 		).insert(ignore_permissions=True)  # fmt: skip
 		bill = self.bill(claimed_in="062026")
+		self.assertEqual(
+			self.found(bill).period_due, "032027"
+		)  # day 180 in the Oct-Dec quarter: the next one
+
+	def test_due_period_is_never_before_the_claim(self):
+		"""Final review M9 (minor): a bill claimed late is reversed in its claim period at the earliest."""
+		bill = self.bill(claimed_in="122026")
 		self.assertEqual(self.found(bill).period_due, "122026")
+
+	def test_an_unallocated_payment_is_applied_to_the_oldest_bills_first(self):
+		"""Final review M9 3: a payment (or journal entry) to the supplier allocated to no bill pays its bills oldest
+		first; only what was paid by day 180 counts for the reversal, a later one lowers what is unpaid today."""
+		older, bill = self.bill(invoice_date="2026-04-05"), self.bill()
+		self.only(older, bill)
+		advance = self.advance(bill, 118, "2026-06-01")
+		self.assertIsNone(self.found(older))  # the advance paid the older bill
+		row = self.found(bill)
+		self.assertEqual((row.unpaid, row.state), (118, "due"))
+		on_account = self.journal_payment(bill, 100, "2026-08-01", against_bill=False)
+		row = self.found(bill)
+		self.assertEqual((row.unpaid, row.unpaid_today), (18, 18))
+		self.assertIn(on_account.name, rule37.why(row))
+		late = self.advance(bill, 18, "2026-11-01")  # after day 180: what is owed today only
+		row = self.found(bill)
+		self.assertEqual((row.unpaid, row.unpaid_today, row.state), (18, 0, "due"))
+		self.assertNotIn(late.name, rule37.why(row).split("unpaid today")[0])
+		self.assertTrue(advance.name)
+
+	def test_a_payment_counts_on_its_own_date(self):
+		"""Final review M9 4: a payment made before day 180 and reconciled later counts on the payment's date, not
+		on the date its reconciliation took effect in the payment ledger."""
+		bill = self.bill()
+		payment = self.pay(bill, 118, "2026-06-01")
+		frappe.db.sql("update `tabPayment Ledger Entry` set posting_date = '2026-11-20' where voucher_no = %s",
+					  payment.name)  # fmt: skip
+		self.assertIsNone(self.found(bill))
+
+	def test_debit_note_and_journal_payment_settle_the_bill(self):
+		"""Final review M9 8: a debit note and a journal entry against the bill count as paid; a payment cancelled
+		before day 180 does not."""
+		noted, journaled, cancelled = self.bill(), self.bill(), self.bill()
+		self.make_pi(is_return=1, return_against=noted.name, qty=-1, posting_date="2026-06-01", set_posting_time=1,
+					 bill_date="2026-06-01")  # fmt: skip
+		self.journal_payment(journaled, 118, "2026-06-01")
+		self.pay(cancelled, 118, "2026-06-01").cancel()
+		self.assertIsNone(self.found(noted))
+		self.assertIsNone(self.found(journaled))
+		self.assertEqual(self.found(cancelled).unpaid, 118)
 
 	def test_due_before_the_start_period_is_not_listed(self):
 		bill = self.bill(invoice_date="2025-09-01", claimed_in="092025")  # day 180: Feb 2026

@@ -76,6 +76,24 @@ class TestRule42(Rule42Case):
 		journal(amount=2, posting_date=NOV, submit=True, reason="Others")  # 4(B)(2): not a rules 42/43 reversal
 		self.assertEqual(self.month()["booked"]["cgst"], 4.5)
 
+	def test_over_reversed_is_shown_not_raised(self):
+		"""Final review M9 5: more booked than required (a true-up or a late entry by hand) is state "over", no V4."""
+		self.sales()
+		self.common()
+		journal(amount=6, posting_date=NOV, submit=True, reason=RULES)
+		self.assertEqual(self.month()["state"], "over")
+		self.assertEqual(self.v4(), [])
+
+	def test_rule_43_months_are_summed_before_rounding(self):
+		"""Final review M9 (minor): Tm and Te of each month are kept unrounded until the period's sum."""
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR1", "return_period": "062026",
+			 "filing_preference": "Quarterly"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		self.sales()
+		self.common(claimed_in="122026", asset=True)  # November and December in the quarter: 2 x 0.075
+		self.assertEqual(self.month("122026")["required_43"]["cgst"], 0.15)
+
 	def test_booked_through_the_register_counts_for_its_due_period(self):
 		self.sales()
 		self.common()

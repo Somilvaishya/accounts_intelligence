@@ -351,7 +351,10 @@ doc_events = {
 	# Reversal register rows follow their journal entries (gst/reversal/book.py).
 	"Journal Entry": {
 		"before_submit": "accounts_intelligence.gst.liability.block.before_submit",
-		"before_cancel": "accounts_intelligence.gst.liability.block.before_cancel",
+		"before_cancel": [
+			"accounts_intelligence.gst.liability.block.before_cancel",
+			"accounts_intelligence.gst.reversal.book.before_cancel",
+		],
 		"on_submit": [_GSTR3B_STALE, "accounts_intelligence.gst.reversal.book.on_submit"],
 		"on_cancel": [_GSTR3B_STALE, "accounts_intelligence.gst.reversal.book.on_cancel"],
 		"on_trash": "accounts_intelligence.gst.reversal.book.on_trash",

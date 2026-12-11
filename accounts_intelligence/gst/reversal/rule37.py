@@ -14,12 +14,16 @@ What is worked out here, per claimed Purchase Invoice of the company's GSTINs (n
 	invoice date     the supplier's bill date (periods.invoice_date), else the posting date
 	day 180          invoice date + 180 days; a bill is judged once that day has come
 	unpaid           the bill's own amount in ERPNext's Payment Ledger (payable: credit − debit, so the bill is positive and
-	                 every payment, debit note, journal or write-off against it negative) less everything against it posted
-	                 on or before day 180; share = unpaid ÷ the bill's amount, between 0 and 1
+	                 every payment, debit note, journal or write-off against it negative) less everything against it made
+	                 on or before day 180, each on its own voucher's posting date (not the date a later reconciliation
+	                 takes effect on); a debit note against the bill whose ledger entry stays on the note itself (ERPNext's
+	                 "update outstanding for self") counts against the bill. Then the supplier's unallocated payments
+	                 (Payment or Journal Entries in the ledger against themselves) made by that day pay its bills oldest
+	                 first by invoice date; what is left of this bill is unpaid. share = unpaid ÷ the bill's amount, 0 to 1
 	reversal         the ITC claimed on the bill per head × share (2 decimals)
-	period due       the GSTR-3B period day 180 falls in (a quarterly filer's quarter). The rule's "tax period immediately
-	                 following the period of 180 days" can be read as that period or the one after it; the earlier is
-	                 taken (ledger Ruling), so the reversal is never shown late
+	period due       the GSTR-3B period after the one day 180 falls in ("the tax period immediately following the period
+	                 of one hundred and eighty days"; a quarterly filer's next quarter), never before the bill's claim
+	                 period
 A bill with nothing in the Payment Ledger cannot be judged: its unpaid amount is None (a note, never zero).
 
 V1  a bill due for reversal with none booked (no register row Reversed, Reclaim due or Reclaimed): red once the due
@@ -66,40 +70,125 @@ def _today(today=None) -> datetime.date:
 # ── payment ledger ──────────────────────────────────────────────────────────
 
 
-def ledger(names) -> dict[str, frappe._dict]:
-	"""{bill: {amount, entries: [(posting_date, amount)]}} from ERPNext's Payment Ledger (one query): amount is the bill's
-	own credit to the supplier, entries everything else against it (payments, debit notes, journals, the bill's own
-	paid part). A bill with no own entry is left out."""
-	names = list(dict.fromkeys(names or []))
-	if not names:
-		return {}
-	rows = frappe.db.sql(
-		"""
-		select against_voucher_no as bill, voucher_type, voucher_no, posting_date, amount
-		from `tabPayment Ledger Entry`
-		where against_voucher_type = 'Purchase Invoice' and against_voucher_no in %(names)s
-			and delinked = 0 and docstatus = 1
-		""",
-		{"names": names},
-		as_dict=True,
-	)
-	found = {}
+class Ledger:
+	"""What the bills' suppliers were owed, from ERPNext's Payment Ledger, in four queries however many bills: every
+	ledger entry of the suppliers in the company, the Purchase Invoices they are against, and the posting dates of the
+	vouchers behind them.
+		bills     {bill: {amount, supplier, entries: [(date, amount)]}}: amount the bill's own credit to the supplier,
+		          entries everything against it (payments, debit notes, journals, write-offs, its own paid part)
+		advances  {supplier: [(date, amount, voucher)]}: Payment and Journal Entries in the ledger against themselves
+		          (an advance or on-account payment, allocated to no bill), negative when paid to the supplier
+		order     {supplier: [bills by invoice date]}: the order unallocated payments pay them in (oldest first)"""
+
+	def __init__(self, suppliers):
+		self.bills, self.advances, self.order, self.rank, self._owed = {}, {}, {}, {}, {}
+		suppliers = [s for s in dict.fromkeys(suppliers or []) if s]
+		if not suppliers:
+			return
+		rows = frappe.db.sql(
+			"""
+			select party, voucher_type, voucher_no, against_voucher_type, against_voucher_no, posting_date, amount
+			from `tabPayment Ledger Entry`
+			where company = %(company)s and party_type = 'Supplier' and party in %(suppliers)s
+				and delinked = 0 and docstatus = 1
+			""",
+			{"company": gst.site_company(), "suppliers": suppliers},
+			as_dict=True,
+		)
+		invoices = {
+			r.name: r
+			for r in frappe.get_all(
+				"Purchase Invoice",
+				filters={"name": ["in", list({r.against_voucher_no for r in rows
+											   if r.against_voucher_type == "Purchase Invoice"}) or [""]]},
+				fields=["name", "supplier", "bill_date", "posting_date", "is_return", "return_against"],
+			)
+		}  # fmt: skip
+		dates = _voucher_dates(rows)
+		for row in rows:
+			on = dates.get((row.voucher_type, row.voucher_no)) or getdate(row.posting_date)
+			amount = flt(row.amount)
+			if row.against_voucher_type in ("Payment Entry", "Journal Entry"):
+				if row.against_voucher_no == row.voucher_no:
+					self.advances.setdefault(row.party, []).append((on, amount, row.voucher_no))
+				continue
+			if row.against_voucher_type != "Purchase Invoice":
+				continue
+			invoice = invoices.get(row.against_voucher_no)
+			if invoice and invoice.is_return:
+				if invoice.return_against and row.voucher_no == invoice.name:
+					# a debit note whose entry stays on the note itself: it settles the bill it is against
+					self._bill(invoice.return_against, row.party).entries.append((on, amount))
+				continue
+			entry = self._bill(row.against_voucher_no, row.party)
+			if (
+				row.voucher_type == "Purchase Invoice"
+				and row.voucher_no == row.against_voucher_no
+				and amount > 0
+			):
+				entry.amount = flt(entry.amount + amount, 2)
+			else:
+				entry.entries.append((on, amount))
+		self.bills = {name: entry for name, entry in self.bills.items() if entry.amount > 0}
+		for name, entry in self.bills.items():
+			invoice = invoices.get(name) or {}
+			entry.invoice_date = periods.invoice_date(invoice) if invoice else None
+			self.order.setdefault(entry.supplier, []).append(name)
+		for names in self.order.values():
+			names.sort(key=lambda n: (getdate(self.bills[n].invoice_date or "2000-01-01"), n))
+		self.rank = {name: i for names in self.order.values() for i, name in enumerate(names)}
+
+	def _bill(self, name, supplier):
+		return self.bills.setdefault(name, frappe._dict(amount=0.0, supplier=supplier, entries=[]))
+
+	def owed(self, name, day) -> float:
+		"""What the bill's own ledger says was still owed at the end of day (never below zero; unrounded, the callers
+		round what they show)."""
+		key = (name, day)
+		if key not in self._owed:
+			entry = self.bills[name]
+			self._owed[key] = max(
+				entry.amount + sum(amount for on, amount in entry.entries if on <= day), 0.0
+			)
+		return self._owed[key]
+
+	def unpaid(self, name, day) -> tuple[float | None, float, list[str]]:
+		"""(what was still owed on the bill at the end of day, the part of it the supplier's unallocated payments made by
+		then paid, those payments); (None, 0, []) when the ledger has no bill."""
+		entry = self.bills.get(name)
+		if not entry:
+			return None, 0.0, []
+		day = getdate(day)
+		own = self.owed(name, day)
+		paid = [
+			(on, amount, voucher)
+			for on, amount, voucher in self.advances.get(entry.supplier, [])
+			if on <= day
+		]
+		pool = -sum(amount for _on, amount, _v in paid)
+		if pool <= 0 or own <= 0:
+			return flt(own, 2), 0.0, []
+		older = self.order[entry.supplier][: self.rank[name]]
+		left = pool - sum(self.owed(other, day) for other in older)
+		covered = flt(min(own, max(left, 0.0)), 2)
+		return flt(own - covered, 2), covered, [voucher for _on, amount, voucher in paid if amount < 0]
+
+
+def _voucher_dates(rows) -> dict[tuple, datetime.date]:
+	"""{(voucher type, voucher): its own posting date}: a payment reconciled later shows in the ledger on the date the
+	reconciliation takes effect, but it was made on its own date."""
+	wanted = {}
 	for row in rows:
-		entry = found.setdefault(row.bill, frappe._dict(amount=0.0, entries=[]))
-		if row.voucher_type == "Purchase Invoice" and row.voucher_no == row.bill and flt(row.amount) > 0:
-			entry.amount = flt(entry.amount + flt(row.amount), 2)
-		else:
-			entry.entries.append((getdate(row.posting_date), flt(row.amount)))
-	return {bill: entry for bill, entry in found.items() if entry.amount > 0}
-
-
-def unpaid_on(entry, day) -> float | None:
-	"""What was still owed on the bill at the end of day (never below zero), or None when the ledger has no bill."""
-	if not entry:
-		return None
-	day = getdate(day)
-	owed = entry.amount + sum(amount for posted, amount in entry.entries if posted <= day)
-	return max(flt(owed, 2), 0.0)
+		wanted.setdefault(row.voucher_type, set()).add(row.voucher_no)
+	found = {}
+	for doctype, names in wanted.items():
+		if doctype not in ("Payment Entry", "Journal Entry", "Purchase Invoice"):
+			continue
+		for row in frappe.get_all(
+			doctype, filters={"name": ["in", list(names)]}, fields=["name", "posting_date"]
+		):
+			found[(doctype, row.name)] = getdate(row.posting_date)
+	return found
 
 
 # ── candidates ──────────────────────────────────────────────────────────────
@@ -109,9 +198,15 @@ def day_180(invoice_date) -> datetime.date:
 	return add_days(getdate(invoice_date), DAYS)
 
 
-def period_due(gstin: str, invoice_date) -> str:
-	"""The GSTR-3B period the reversal is due in: the one day 180 falls in (its quarter for a quarterly filer)."""
-	return periods.return_period(gstin, periods.period_of(day_180(invoice_date)))
+def period_due(gstin: str, invoice_date, claimed_in: str | None = None) -> str:
+	"""The GSTR-3B period the reversal is due in: the one after the period day 180 falls in (Notification 19/2022: "the
+	tax period immediately following the period of one hundred and eighty days"; a quarterly filer's next quarter), and
+	never before the bill's claim period."""
+	falls_in = periods.return_period(gstin, periods.period_of(day_180(invoice_date)))
+	due_in = periods.return_period(gstin, periods.shift(falls_in, 1))
+	if periods.is_valid(claimed_in):
+		due_in = max(due_in, periods.return_period(gstin, claimed_in), key=periods.key)
+	return due_in
 
 
 def _claimed(gstins, last_invoice_date) -> list[str]:
@@ -163,7 +258,7 @@ def work_out(gstins, today=None) -> list[frappe._dict]:
 	if not names:
 		return []
 	rows = bills.load("Purchase Invoice", names)
-	paid = ledger(rows)
+	paid = Ledger(row.supplier for row in rows.values())
 	found = []
 	with periods.cached():
 		for name, row in rows.items():
@@ -177,12 +272,12 @@ def work_out(gstins, today=None) -> list[frappe._dict]:
 					continue
 				if day > today or row.ai_itc_status != gst.STATUS_CLAIMED or row.docstatus != 1:
 					continue
-			due_in = period_due(row.company_gstin, invoice_date)
+			due_in = period_due(row.company_gstin, invoice_date, row.ai_itc_claimed_in)
 			if not register and periods.key(due_in) < start:
 				continue
-			entry = paid.get(name)
-			unpaid = unpaid_on(entry, day)
-			unpaid_today = unpaid_on(entry, today)
+			entry = paid.bills.get(name)
+			unpaid, advanced, advances = paid.unpaid(name, day)
+			unpaid_today = paid.unpaid(name, today)[0]
 			share = None if unpaid is None else min(1.0, unpaid / entry.amount)
 			reversal = None if share is None else {h: flt(flt(row.itc[h]) * share, 2) for h in bills.HEADS}
 			if not register and unpaid is not None and not any(abs(v) >= 0.01 for v in reversal.values()):
@@ -193,7 +288,7 @@ def work_out(gstins, today=None) -> list[frappe._dict]:
 					bill_no=row.bill_no, invoice_date=invoice_date, day_180=day, period_due=due_in,
 					claimed_in=row.ai_itc_claimed_in, itc=heads(row.itc),
 					amount=entry.amount if entry else None, unpaid=unpaid, unpaid_today=unpaid_today,
-					share=share, reversal=reversal, register=register,
+					share=share, reversal=reversal, register=register, advanced=advanced, advances=advances,
 					state=_state(register, unpaid, unpaid_today),
 				)
 			)  # fmt: skip
@@ -252,9 +347,18 @@ def why(bill) -> str:
 			f"Invoice {bill.invoice_date.strftime('%d %b %Y')}, day 180 {bill.day_180.strftime('%d %b %Y')}: the bill has "
 			"no entry in the payment ledger, so what was unpaid cannot be worked out."
 		)
+	advanced = ""
+	if bill.get("advances"):
+		names = ", ".join(bill.advances[:5]) + (
+			f" and {len(bill.advances) - 5} more" if len(bill.advances) > 5 else ""
+		)
+		advanced = (
+			f" after the supplier's unallocated payments made by then ({names}), applied to its bills oldest first, "
+			f"paid {_money(bill.advanced)} of it"
+		)
 	return (
 		f"Invoice {bill.invoice_date.strftime('%d %b %Y')}; day 180 {bill.day_180.strftime('%d %b %Y')}: "
-		f"{_money(bill.unpaid)} of {_money(bill.amount)} unpaid (payment ledger, on or before day 180), so "
+		f"{_money(bill.unpaid)} of {_money(bill.amount)} unpaid (payment ledger, on or before day 180{advanced}), so "
 		f"{flt(bill.share * 100, 2):g}% of the ITC claimed ({_heads_text(bill.itc)}) is reversed in GSTR-3B "
 		f"{bill.period_due} (Rule 37(1)); unpaid today {_money(bill.unpaid_today)}."
 	)
