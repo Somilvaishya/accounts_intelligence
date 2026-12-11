@@ -1,0 +1,87 @@
+"""GSTR-3B periods as India Compliance writes them: "MMYYYY".
+
+Compare periods only through key() ("YYYYMM"); "122025" sorts after "012026" as a plain string.
+A quarterly filer's 3B period is the quarter's last month; India Compliance keeps the filing preference on
+its GST Return Log rows, and the filing status of each 3B there too.
+"""
+
+import re
+
+import frappe
+from frappe.utils import add_months, getdate
+
+PERIOD = re.compile(r"^(0[1-9]|1[0-2])\d{4}$")
+QUARTERLY = "Quarterly"
+
+
+def is_valid(period) -> bool:
+	return bool(period) and isinstance(period, str) and bool(PERIOD.match(period))
+
+
+def key(period: str) -> str:
+	return period[2:] + period[:2]
+
+
+def period_of(date) -> str:
+	return getdate(date).strftime("%m%Y")
+
+
+def to_date(period: str):
+	return getdate(f"{period[2:]}-{period[:2]}-01")
+
+
+def shift(period: str, months: int) -> str:
+	return period_of(add_months(to_date(period), months))
+
+
+def fy_periods(period: str) -> list[str]:
+	"""The twelve periods of the financial year (April to March) that period falls in."""
+	month, year = int(period[:2]), int(period[2:])
+	start = year if month >= 4 else year - 1
+	return [shift(f"04{start}", i) for i in range(12)]
+
+
+def is_quarterly(gstin: str, period: str) -> bool:
+	"""The GSTIN files quarterly in period's financial year, by India Compliance's GST Return Log."""
+	return bool(
+		frappe.db.exists(
+			"GST Return Log",
+			{"gstin": gstin, "return_period": ["in", fy_periods(period)], "filing_preference": QUARTERLY},
+		)
+	)
+
+
+def return_period(gstin: str, period: str) -> str:
+	"""The GSTR-3B period a month belongs to: itself, or the quarter's last month for a quarterly filer."""
+	if not is_quarterly(gstin, period):
+		return period
+	month = int(period[:2])
+	quarter_end = ((month - 1) // 3 + 1) * 3
+	return f"{quarter_end:02d}{period[2:]}"
+
+
+def filed_periods(gstin: str) -> set[str]:
+	"""GSTR-3B periods India Compliance shows as filed for the GSTIN."""
+	return set(
+		frappe.get_all(
+			"GST Return Log",
+			filters={"gstin": gstin, "return_type": "GSTR3B", "filing_status": "Filed"},
+			pluck="return_period",
+		)
+	)
+
+
+def is_filed(gstin: str, period: str) -> bool:
+	return period in filed_periods(gstin)
+
+
+def deadline_16_4(posting_date) -> str:
+	"""Last period ITC on a bill dated posting_date can be claimed in: November after its financial year."""
+	from india_compliance.gst_india.utils.itc_claim import _get_section_16_4_deadline
+
+	return _get_section_16_4_deadline(posting_date)
+
+
+def latest_open_period(today=None) -> str:
+	"""The latest period a claim can go into: the current month."""
+	return period_of(today or getdate())
