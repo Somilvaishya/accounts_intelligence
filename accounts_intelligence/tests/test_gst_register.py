@@ -17,8 +17,12 @@ class TestRegister(GSTTestCase):
 		"""A bill whose chain is complete for this period: matched, accepted, uploaded, in 2B."""
 		pi = self.make_pi()
 		self.make_inward(
-			pi, return_period_2b=this_period(), ims_action="Accepted", previous_ims_action="Accepted",
-			is_downloaded_from_2b=1, is_downloaded_from_ims=1,
+			pi,
+			return_period_2b=this_period(),
+			ims_action="Accepted",
+			previous_ims_action="Accepted",
+			is_downloaded_from_2b=1,
+			is_downloaded_from_ims=1,
 		)
 		return pi
 
@@ -108,7 +112,11 @@ class TestRegister(GSTTestCase):
 		register.claim("Purchase Invoice", [pi.name], this_period())
 		comments = frappe.get_all(
 			"Comment",
-			filters={"reference_doctype": "Purchase Invoice", "reference_name": pi.name, "comment_type": "Info"},
+			filters={
+				"reference_doctype": "Purchase Invoice",
+				"reference_name": pi.name,
+				"comment_type": "Info",
+			},
 			pluck="content",
 		)
 		self.assertIn(f"ITC claimed in {this_period()} (Accounts Intelligence)", comments)
@@ -116,7 +124,9 @@ class TestRegister(GSTTestCase):
 	def test_defer_sets_reason_and_note(self):
 		pi = self.make_pi()
 		register.set_defer("Purchase Invoice", pi.name, "Supplier to amend", "rate wrong on invoice")
-		values = frappe.db.get_value("Purchase Invoice", pi.name, ["ai_itc_defer_reason", "ai_itc_defer_note"])
+		values = frappe.db.get_value(
+			"Purchase Invoice", pi.name, ["ai_itc_defer_reason", "ai_itc_defer_note"]
+		)
 		self.assertEqual(values, ("Supplier to amend", "rate wrong on invoice"))
 		self.assertEqual(frappe.get_last_doc(LOG).action, "Defer")
 

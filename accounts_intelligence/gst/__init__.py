@@ -31,8 +31,8 @@ SOURCES = [SOURCE_CLAIM, SOURCE_OPENING]
 AWAITING_PORTAL = "Awaiting portal"
 DEFER_REASONS = [
 	AWAITING_PORTAL,
-	"Goods/services not received – Sec 16(2)(b)",
-	"Payment pending over 180 days – Rule 37",
+	"Goods/services not received - Sec 16(2)(b)",
+	"Payment pending over 180 days - Rule 37",
 	"Disputed / supplier to issue CN",
 	"Supplier to amend",
 	"Other",
@@ -59,7 +59,9 @@ def site_company() -> str | None:
 
 	Read from the site's own settings, never through the user's defaults or permissions, so every user and
 	every job sees the same set of controlled bills."""
-	company = frappe.db.get_single_value("Global Defaults", "default_company") or frappe.db.get_default("company")
+	company = frappe.db.get_single_value("Global Defaults", "default_company") or frappe.db.get_default(
+		"company"
+	)
 	if company:
 		return company
 	names = frappe.get_all("Company", pluck="name", limit=2)

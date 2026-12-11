@@ -19,8 +19,12 @@ class TestIMSGuard(GSTTestCase):
 	def claimed(self, classification="B2B"):
 		pi = self.make_pi()
 		doc = self.make_inward(
-			pi, return_period_2b=this_period(), ims_action="Accepted", previous_ims_action="Accepted",
-			is_downloaded_from_2b=1, is_downloaded_from_ims=1,
+			pi,
+			return_period_2b=this_period(),
+			ims_action="Accepted",
+			previous_ims_action="Accepted",
+			is_downloaded_from_2b=1,
+			is_downloaded_from_ims=1,
 		)
 		self.assertEqual(register.claim("Purchase Invoice", [pi.name], this_period())["claimed"], [pi.name])
 		if classification != "B2B":
@@ -30,8 +34,12 @@ class TestIMSGuard(GSTTestCase):
 	def unclaimed(self):
 		pi = self.make_pi()
 		doc = self.make_inward(
-			pi, return_period_2b=this_period(), ims_action="No Action", previous_ims_action="No Action",
-			is_downloaded_from_2b=1, is_downloaded_from_ims=1,
+			pi,
+			return_period_2b=this_period(),
+			ims_action="No Action",
+			previous_ims_action="No Action",
+			is_downloaded_from_2b=1,
+			is_downloaded_from_ims=1,
 		)
 		return pi, doc
 
@@ -102,7 +110,9 @@ class TestIMSGuard(GSTTestCase):
 
 	def test_upload_refused_lists_rows(self):
 		pi, doc = self.claimed()
-		frappe.db.set_value("GST Inward Supply", doc.name, "ims_action", "Rejected")  # changed outside the guard
+		frappe.db.set_value(
+			"GST Inward Supply", doc.name, "ims_action", "Rejected"
+		)  # changed outside the guard
 		with patch(f"{IC_IMS}.save_ims_invoices") as upload:
 			with self.assertRaisesRegex(frappe.ValidationError, doc.bill_no):
 				ims_guard.save_invoices(COMPANY_GSTIN)
@@ -134,10 +144,18 @@ class TestIMSGuard(GSTTestCase):
 	def test_whitelisted_overrides_registered(self):
 		overrides = frappe.get_hooks("override_whitelisted_methods")
 		for method in ("save_invoices", "reset_invoices", "sync_with_gstn_and_reupload"):
-			self.assertEqual(overrides[f"{IC_IMS}.{method}"], [f"accounts_intelligence.gst.ims_guard.{method}"])
+			self.assertEqual(
+				overrides[f"{IC_IMS}.{method}"], [f"accounts_intelligence.gst.ims_guard.{method}"]
+			)
 
 	def row(self, pi, doc):
-		return [{"inward_supply_name": doc.name, "purchase_invoice_name": pi.name, "purchase_doctype": "Purchase Invoice"}]
+		return [
+			{
+				"inward_supply_name": doc.name,
+				"purchase_invoice_name": pi.name,
+				"purchase_doctype": "Purchase Invoice",
+			}
+		]
 
 	def test_unlink_of_claimed_bill_refused(self):
 		"""Review #4: unlinking resets the document's IMS action to No Action, which a later upload would send."""
@@ -145,7 +163,10 @@ class TestIMSGuard(GSTTestCase):
 		for tool in ("GST Invoice Management System", "Purchase Reconciliation Tool"):
 			with self.assertRaisesRegex(frappe.ValidationError, f"Unclaim {pi.name} first"):
 				frappe.get_doc(tool).unlink_documents(self.row(pi, doc))
-		self.assertEqual(frappe.db.get_value("GST Inward Supply", doc.name, ["link_name", "ims_action"]), (pi.name, "Accepted"))
+		self.assertEqual(
+			frappe.db.get_value("GST Inward Supply", doc.name, ["link_name", "ims_action"]),
+			(pi.name, "Accepted"),
+		)
 
 	def test_unlink_of_unclaimed_bill_allowed(self):
 		pi, doc = self.unclaimed()
@@ -161,7 +182,9 @@ class TestIMSGuard(GSTTestCase):
 				frappe.get_doc(tool).link_documents(other.name, doc.name, "Purchase Invoice")
 		with self.assertRaisesRegex(frappe.ValidationError, f"Unclaim {pi.name} first"):
 			spare = self.make_inward(other, ims_action="No Action", previous_ims_action="No Action")
-			frappe.get_doc("Purchase Reconciliation Tool").link_documents(pi.name, spare.name, "Purchase Invoice")
+			frappe.get_doc("Purchase Reconciliation Tool").link_documents(
+				pi.name, spare.name, "Purchase Invoice"
+			)
 		self.assertEqual(frappe.db.get_value("GST Inward Supply", doc.name, "link_name"), pi.name)
 
 	def test_prt_override_registered(self):
@@ -170,12 +193,16 @@ class TestIMSGuard(GSTTestCase):
 	def test_blocked_log_survives_the_request_rollback(self):
 		"""Review #5: a refusal rolls the request back; its GST Log row must still be kept."""
 		_, doc = self.claimed()
-		with patch("frappe.db.commit"):  # keep the test database clean: the row is checked before class rollback
+		with patch(
+			"frappe.db.commit"
+		):  # keep the test database clean: the row is checked before class rollback
 			with self.assertRaises(frappe.ValidationError):
 				self.ims().update_action([doc.name], "Rejected")
 			frappe.db.rollback()
 			self.assertTrue(
-				frappe.db.exists("Accounts Intelligence GST Log", {"action": "Blocked", "message": ["like", "%Rejected%"]})
+				frappe.db.exists(
+					"Accounts Intelligence GST Log", {"action": "Blocked", "message": ["like", "%Rejected%"]}
+				)
 			)
 
 	def test_upload_guard_checks_permission_first(self):

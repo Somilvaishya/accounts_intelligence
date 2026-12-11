@@ -77,7 +77,7 @@ def _rp(bill, period: str | None) -> str | None:
 
 
 def steps(doctype: str, bill, inward, period: str) -> list[dict]:
-	"""Steps 1–4 for the bill against period P, each with ok and why."""
+	"""Steps 1-4 for the bill against period P, each with ok and why."""
 	if not inward:
 		missing = "No supplier document is linked."
 		return [
@@ -111,7 +111,9 @@ def steps(doctype: str, bill, inward, period: str) -> list[dict]:
 		{
 			"step": 3,
 			"ok": confirmed,
-			"why": (f"{doc} is in GSTR-2B." if in_2b else f"The portal shows {portal or 'No Action'} for {doc}.")
+			"why": (
+				f"{doc} is in GSTR-2B." if in_2b else f"The portal shows {portal or 'No Action'} for {doc}."
+			)
 			+ ("" if confirmed else f" Upload the IMS action for {doc}, then download IMS again."),
 		},
 		_step_4(bill, inward, period),
@@ -180,7 +182,10 @@ def claim_refusal(doctype: str, bill, inward, period: str) -> str | None:
 		return f"{name} is posted in {periods.period_of(bill.posting_date)}; it cannot be claimed in an earlier period ({period})."
 
 	if inward:
-		for value, where in ((inward.get("ims_action"), ""), (inward.get("previous_ims_action"), " on the portal")):
+		for value, where in (
+			(inward.get("ims_action"), ""),
+			(inward.get("previous_ims_action"), " on the portal"),
+		):
 			if value in BLOCKING_IMS:
 				return (
 					f"Step 2: supplier document {_doc(inward)} for {name} is {value} in IMS{where}. "

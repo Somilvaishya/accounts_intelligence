@@ -26,8 +26,12 @@ class TestCoupling(GSTTestCase):
 	def bill_and_doc(self):
 		pi = self.make_pi()
 		doc = self.make_inward(
-			pi, return_period_2b=this_period(), ims_action="No Action", previous_ims_action="No Action",
-			is_downloaded_from_2b=1, is_downloaded_from_ims=1,
+			pi,
+			return_period_2b=this_period(),
+			ims_action="No Action",
+			previous_ims_action="No Action",
+			is_downloaded_from_2b=1,
+			is_downloaded_from_ims=1,
 		)
 		return pi, doc
 
@@ -91,7 +95,9 @@ class TestCoupling(GSTTestCase):
 
 	def test_sweep_fixes_claimed_bill_drift(self):
 		pi, doc = self.bill_and_doc()
-		frappe.db.set_value("GST Inward Supply", doc.name, {"ims_action": "Accepted", "previous_ims_action": "Accepted"})
+		frappe.db.set_value(
+			"GST Inward Supply", doc.name, {"ims_action": "Accepted", "previous_ims_action": "Accepted"}
+		)
 		register.claim("Purchase Invoice", [pi.name], this_period())
 		frappe.db.set_value("Purchase Invoice", pi.name, "itc_claim_period", gst.DEFERRED)
 		self.assertIn(pi.name, coupling.sweep()["fixed"])
@@ -99,7 +105,9 @@ class TestCoupling(GSTTestCase):
 
 	def test_sweep_reports_locked_drift_without_change(self):
 		pi, doc = self.bill_and_doc()
-		frappe.db.set_value("GST Inward Supply", doc.name, {"ims_action": "Accepted", "previous_ims_action": "Accepted"})
+		frappe.db.set_value(
+			"GST Inward Supply", doc.name, {"ims_action": "Accepted", "previous_ims_action": "Accepted"}
+		)
 		register.claim("Purchase Invoice", [pi.name], this_period())
 		frappe.db.set_single_value(gst.SETTINGS, "gst_start_period", periods.shift(this_period(), 1))
 		frappe.db.set_value("Purchase Invoice", pi.name, "itc_claim_period", gst.DEFERRED)
@@ -127,7 +135,9 @@ class TestCoupling(GSTTestCase):
 		self.assertTrue(coupling.is_active())
 
 	def test_hooks_registered(self):
-		self.assertIn("accounts_intelligence.gst.coupling.ensure_installed", frappe.get_hooks("before_request"))
+		self.assertIn(
+			"accounts_intelligence.gst.coupling.ensure_installed", frappe.get_hooks("before_request")
+		)
 		self.assertIn("accounts_intelligence.gst.coupling.ensure_installed", frappe.get_hooks("before_job"))
 		cron = frappe.get_hooks("scheduler_events")["cron"]["*/10 * * * *"]
 		self.assertIn("accounts_intelligence.gst.coupling.scheduled_sweep", cron)
@@ -157,7 +167,9 @@ class TestCoupling(GSTTestCase):
 	def test_sweep_updates_modified(self):
 		"""Review #12: a form opened before the sweep must not be saved back over it."""
 		pi, _ = self.bill_and_doc()
-		frappe.db.set_value("Purchase Invoice", pi.name, "itc_claim_period", this_period(), update_modified=False)
+		frappe.db.set_value(
+			"Purchase Invoice", pi.name, "itc_claim_period", this_period(), update_modified=False
+		)
 		before = frappe.db.get_value("Purchase Invoice", pi.name, "modified")
 		coupling.sweep()
 		self.assertGreater(frappe.db.get_value("Purchase Invoice", pi.name, "modified"), before)

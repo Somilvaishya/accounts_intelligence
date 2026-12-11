@@ -117,7 +117,9 @@ def _permitted(doctype: str, names) -> set[str]:
 	frappe.has_permission(doctype, "submit", throw=True)
 	if not names:
 		return set()
-	return set(frappe.get_list(doctype, filters={"name": ["in", list(names)]}, pluck="name", limit_page_length=0))
+	return set(
+		frappe.get_list(doctype, filters={"name": ["in", list(names)]}, pluck="name", limit_page_length=0)
+	)
 
 
 def _not_found_or_forbidden(row, name, allowed) -> str | None:
@@ -133,9 +135,9 @@ def _not_controlled(doctype, row, name, allowed) -> str | None:
 	if reason:
 		return reason
 	if row.cls in bills.CLAIMABLE and not bills.is_controlled(doctype, row):
-		return _("{0} is not under GST claim control (another company, an opening entry, or control is off).").format(
-			name
-		)
+		return _(
+			"{0} is not under GST claim control (another company, an opening entry, or control is off)."
+		).format(name)
 	return None
 
 
@@ -143,7 +145,9 @@ def _check_permission(doctype, name):
 	frappe.has_permission(doctype, "submit", doc=name, throw=True)
 
 
-def _write(doctype: str, names, status: str, claimed_in: str | None, source: str | None, comment: bool = True):
+def _write(
+	doctype: str, names, status: str, claimed_in: str | None, source: str | None, comment: bool = True
+):
 	"""Set the register and India Compliance's ITC Claim Period on the bills, with a comment on each."""
 	values = {"ai_itc_status": status, "ai_itc_claimed_in": claimed_in, "ai_itc_claim_source": source}
 	period = mirror(status, claimed_in)

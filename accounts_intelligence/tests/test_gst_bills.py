@@ -36,7 +36,9 @@ class TestBills(GSTTestCase):
 		self.assertEqual(row.itc, {"igst": 0, "cgst": 9, "sgst": 9, "cess": 0})
 
 	def test_rcm_unregistered_is_rcm_unregistered(self):
-		row = _one(self.make_pi(supplier="_Test Unregistered Supplier", is_reverse_charge=1, is_in_state_rcm=1))
+		row = _one(
+			self.make_pi(supplier="_Test Unregistered Supplier", is_reverse_charge=1, is_in_state_rcm=1)
+		)
 		self.assertEqual(row.cls, bills.RCM_UNREGISTERED)
 		self.assertEqual(row.row_3b, "ISRC")
 
@@ -56,7 +58,9 @@ class TestBills(GSTTestCase):
 
 	def test_pos_restricted_is_not_claimable(self):
 		pi = self.make_pi()
-		frappe.db.set_value("Purchase Invoice", pi.name, "ineligibility_reason", "ITC restricted due to PoS rules")
+		frappe.db.set_value(
+			"Purchase Invoice", pi.name, "ineligibility_reason", "ITC restricted due to PoS rules"
+		)
 		row = _one(pi)
 		self.assertEqual(row.cls, bills.POS_RESTRICTED)
 		self.assertNotIn(row.cls, bills.CLAIMABLE)

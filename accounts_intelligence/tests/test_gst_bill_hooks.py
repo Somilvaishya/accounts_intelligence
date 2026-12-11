@@ -12,8 +12,12 @@ class TestBillHooks(GSTTestCase):
 	def ready_bill(self):
 		pi = self.make_pi()
 		self.make_inward(
-			pi, return_period_2b=this_period(), ims_action="Accepted", previous_ims_action="Accepted",
-			is_downloaded_from_2b=1, is_downloaded_from_ims=1,
+			pi,
+			return_period_2b=this_period(),
+			ims_action="Accepted",
+			previous_ims_action="Accepted",
+			is_downloaded_from_2b=1,
+			is_downloaded_from_ims=1,
 		)
 		return self.reload(pi)
 
@@ -44,7 +48,9 @@ class TestBillHooks(GSTTestCase):
 		pi.itc_claim_period = this_period()
 		pi.save()
 		self.assertEqual(self.state(pi), (gst.STATUS_CLAIMED, this_period(), this_period()))
-		self.assertEqual(frappe.db.get_value("Purchase Invoice", pi.name, "ai_itc_claim_source"), gst.SOURCE_CLAIM)
+		self.assertEqual(
+			frappe.db.get_value("Purchase Invoice", pi.name, "ai_itc_claim_source"), gst.SOURCE_CLAIM
+		)
 		self.assertEqual(frappe.get_last_doc("Accounts Intelligence GST Log").action, "Claim")
 
 	def test_edit_itc_claim_period_refused_when_chain_fails(self):
@@ -89,7 +95,9 @@ class TestBillHooks(GSTTestCase):
 		pi = self.ready_bill()
 		pi.ai_itc_defer_reason = "Supplier to amend"
 		pi.save()
-		self.assertEqual(frappe.db.get_value("Purchase Invoice", pi.name, "ai_itc_defer_reason"), "Supplier to amend")
+		self.assertEqual(
+			frappe.db.get_value("Purchase Invoice", pi.name, "ai_itc_defer_reason"), "Supplier to amend"
+		)
 
 	def test_defer_reason_refused_on_claimed_bill(self):
 		pi = self.ready_bill()

@@ -41,7 +41,9 @@ class LinkGuard:
 	def link_documents(self, purchase_invoice_name, inward_supply_name, link_doctype, *args, **kwargs):
 		if gst.enabled():
 			_refuse(link_refusals(purchase_invoice_name, inward_supply_name, link_doctype), _("link"))
-		return super().link_documents(purchase_invoice_name, inward_supply_name, link_doctype, *args, **kwargs)
+		return super().link_documents(
+			purchase_invoice_name, inward_supply_name, link_doctype, *args, **kwargs
+		)
 
 	@frappe.whitelist()
 	def unlink_documents(self, data, exclude_from_reconciliation=False, *args, **kwargs):
@@ -75,9 +77,9 @@ def ims_refusals(inward_names, action: str, ims_period: str | None = None) -> di
 			if row.company_gstin not in filed:
 				filed[row.company_gstin] = periods.is_filed(row.company_gstin, ims_period)
 			if filed[row.company_gstin]:
-				refusals[row.name] = _("{0}: GSTR-3B {1} is already filed for {2}; choose an open IMS period.").format(
-					row.bill_no or row.name, ims_period, row.company_gstin
-				)
+				refusals[row.name] = _(
+					"{0}: GSTR-3B {1} is already filed for {2}; choose an open IMS period."
+				).format(row.bill_no or row.name, ims_period, row.company_gstin)
 	if action in BREAKING_ACTIONS:
 		claimed = _claimed((row.link_doctype, row.link_name) for row in rows)
 		for row in rows:
@@ -122,13 +124,18 @@ def link_refusals(purchase_invoice_name, inward_supply_name, link_doctype) -> di
 		affected.add((current[0], current[1]))
 	if frappe.db.exists(
 		"GST Inward Supply",
-		{"link_doctype": link_doctype, "link_name": purchase_invoice_name, "name": ["!=", inward_supply_name]},
+		{
+			"link_doctype": link_doctype,
+			"link_name": purchase_invoice_name,
+			"name": ["!=", inward_supply_name],
+		},
 	):
 		affected.add((link_doctype, purchase_invoice_name))
 	claimed = _claimed(affected)
 	return {
-		f"{doctype}:{name}": _("{0} is claimed in {1}. Unclaim {0} first, then change the link of its supplier "
-		"document.").format(name, period)
+		f"{doctype}:{name}": _(
+			"{0} is claimed in {1}. Unclaim {0} first, then change the link of its supplier " "document."
+		).format(name, period)
 		for (doctype, name), period in claimed.items()
 	}
 
@@ -182,7 +189,9 @@ def _refuse(refusals: dict, action: str):
 		"refused": refusals,
 		"message": _("IMS {0} refused").format(action),
 	}
-	register.log(entry["action"], entry["doctype"], entry["names"], refused=refusals, message=entry["message"])
+	register.log(
+		entry["action"], entry["doctype"], entry["names"], refused=refusals, message=entry["message"]
+	)
 	# The refusal rolls the request back, and the row above with it; write it again after the rollback.
 	frappe.db.after_rollback.add(lambda: _log_after_rollback(entry))
 	frappe.throw(
@@ -194,7 +203,11 @@ def _refuse(refusals: dict, action: str):
 def _log_after_rollback(entry):
 	try:
 		register.log(
-			entry["action"], entry["doctype"], entry["names"], refused=entry["refused"], message=entry["message"]
+			entry["action"],
+			entry["doctype"],
+			entry["names"],
+			refused=entry["refused"],
+			message=entry["message"],
 		)
 		frappe.db.commit()
 	except Exception:

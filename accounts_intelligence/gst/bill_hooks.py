@@ -44,11 +44,15 @@ def before_update_after_submit(doc, method=None):
 		return
 	if any(_value(doc, f) != _value(before, f) for f in REGISTER_FIELDS):
 		frappe.throw(
-			_("ITC Status, ITC Claimed In and ITC Claim Source are set by claiming or unclaiming the bill, or by "
-			"changing ITC Claim Period; they cannot be edited directly."),
+			_(
+				"ITC Status, ITC Claimed In and ITC Claim Source are set by claiming or unclaiming the bill, or by "
+				"changing ITC Claim Period; they cannot be edited directly."
+			),
 			title=_("ITC claim register"),
 		)
-	if _value(doc, "ai_itc_defer_reason") and _value(doc, "ai_itc_defer_reason") != _value(before, "ai_itc_defer_reason"):
+	if _value(doc, "ai_itc_defer_reason") and _value(doc, "ai_itc_defer_reason") != _value(
+		before, "ai_itc_defer_reason"
+	):
 		if before.get("ai_itc_status") == gst.STATUS_CLAIMED:
 			frappe.throw(_("{0} is claimed; unclaim it before giving a defer reason.").format(doc.name))
 	if _value(doc, "itc_claim_period") == _value(before, "itc_claim_period"):

@@ -10,19 +10,17 @@ from frappe.utils import flt
 
 from accounts_intelligence import gst
 
-RD_B2B = "RD – B2B"
-RD_SEZ = "RD – SEZ / UIN / Overseas goods"
-IMPORTS = "RD – Imports"
-ISD = "RD – ISD"
-RCM_IMPORT_SERVICE = "RCM – import of services"
-RCM_REGISTERED = "RCM – registered"
-RCM_UNREGISTERED = "RCM – unregistered"
-POS_RESTRICTED = "RD – PoS-restricted"
+RD_B2B = "RD - B2B"
+RD_SEZ = "RD - SEZ / UIN / Overseas goods"
+IMPORTS = "RD - Imports"
+ISD = "RD - ISD"
+RCM_IMPORT_SERVICE = "RCM - import of services"
+RCM_REGISTERED = "RCM - registered"
+RCM_UNREGISTERED = "RCM - unregistered"
+POS_RESTRICTED = "RD - PoS-restricted"
 NO_ITC = "URD / Composition / no ITC"
 
-CLAIMABLE = frozenset(
-	{RD_B2B, RD_SEZ, IMPORTS, ISD, RCM_IMPORT_SERVICE, RCM_REGISTERED, RCM_UNREGISTERED}
-)
+CLAIMABLE = frozenset({RD_B2B, RD_SEZ, IMPORTS, ISD, RCM_IMPORT_SERVICE, RCM_REGISTERED, RCM_UNREGISTERED})
 
 # India Compliance's B2B matching set (purchase_reconciliation_tool/__init__.py), plus Deemed Export, which
 # GSTR-2B also reports under B2B.

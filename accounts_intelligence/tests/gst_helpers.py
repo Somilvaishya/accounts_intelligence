@@ -29,7 +29,9 @@ class GSTTestCase(FrappeTestCase):
 		"""A submitted Purchase Invoice from India Compliance's test helper; in-state 9% + 9% by default."""
 		from india_compliance.gst_india.utils.tests import create_purchase_invoice
 
-		if not any(k in kwargs for k in ("is_in_state", "is_out_state", "is_in_state_rcm", "is_out_state_rcm")):
+		if not any(
+			k in kwargs for k in ("is_in_state", "is_out_state", "is_in_state_rcm", "is_out_state_rcm")
+		):
 			kwargs.setdefault("is_in_state", 1)
 		return create_purchase_invoice(**kwargs)
 

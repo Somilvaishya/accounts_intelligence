@@ -14,7 +14,9 @@ class TestOpening(GSTTestCase):
 		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 0, "gst_start_period": "042026"})
 
 	def filed(self, period):
-		if not frappe.db.exists("GST Return Log", {"gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "return_period": period}):
+		if not frappe.db.exists(
+			"GST Return Log", {"gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "return_period": period}
+		):
 			frappe.get_doc(
 				{
 					"doctype": "GST Return Log",
@@ -41,7 +43,9 @@ class TestOpening(GSTTestCase):
 		self.enable()
 		result = opening.run()
 		self.assertGreaterEqual(result["claimed"], 1)
-		self.assertEqual(self.state(pi), (gst.STATUS_CLAIMED, this_period(), gst.SOURCE_OPENING, this_period()))
+		self.assertEqual(
+			self.state(pi), (gst.STATUS_CLAIMED, this_period(), gst.SOURCE_OPENING, this_period())
+		)
 
 	def test_unfiled_period_becomes_unclaimed_deferred(self):
 		pi = self.make_pi()
@@ -123,7 +127,9 @@ class TestOpening(GSTTestCase):
 	def test_ic_period_before_start_kept_as_opening_claim(self):
 		"""Review #7: India Compliance's history before the start period is not wiped to Deferred."""
 		pi = self.make_pi()
-		frappe.db.set_value("Purchase Invoice", pi.name, "itc_claim_period", "032026")  # before 042026, not filed
+		frappe.db.set_value(
+			"Purchase Invoice", pi.name, "itc_claim_period", "032026"
+		)  # before 042026, not filed
 		self.enable()
 		opening.run()
 		self.assertEqual(self.state(pi), (gst.STATUS_CLAIMED, "032026", gst.SOURCE_OPENING, "032026"))
@@ -135,6 +141,8 @@ class TestOpening(GSTTestCase):
 		self.enable()
 		opening.run()
 		logs = frappe.get_all(
-			"Accounts Intelligence GST Log", filters={"action": "Opening", "message": ["like", f"%{pi.name}%"]}, pluck="message"
+			"Accounts Intelligence GST Log",
+			filters={"action": "Opening", "message": ["like", f"%{pi.name}%"]},
+			pluck="message",
 		)
 		self.assertTrue(any("012027" in m for m in logs))

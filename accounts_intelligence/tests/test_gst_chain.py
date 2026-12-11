@@ -63,12 +63,16 @@ class TestChain(GSTTestCase):
 		self.assertIn("PINV-TEST-1", reason)
 
 	def test_no_action_refused_step_2(self):
-		reason = _refusal(inward=_inward(ims_action="No Action", previous_ims_action="No Action", is_downloaded_from_2b=0))
+		reason = _refusal(
+			inward=_inward(ims_action="No Action", previous_ims_action="No Action", is_downloaded_from_2b=0)
+		)
 		self.assertIn("Step 2", reason)
 		self.assertIn("Accept", reason)
 
 	def test_accepted_not_uploaded_refused_step_3(self):
-		reason = _refusal(inward=_inward(previous_ims_action="No Action", is_downloaded_from_2b=0, return_period_2b=None))
+		reason = _refusal(
+			inward=_inward(previous_ims_action="No Action", is_downloaded_from_2b=0, return_period_2b=None)
+		)
 		self.assertIn("Step 3", reason)
 		self.assertIn("upload", reason.lower())
 
@@ -117,8 +121,17 @@ class TestChain(GSTTestCase):
 		bill = _bill(posting_date="2026-10-05")
 		inward = _inward(return_period_2b=EARLIER)
 		self.assertIn("defer reason", _refusal(bill=bill, inward=inward))
-		self.assertIn("defer reason", _refusal(bill=_bill(posting_date="2026-10-05", ai_itc_defer_reason=gst.AWAITING_PORTAL), inward=inward))
-		self.assertIsNone(_refusal(bill=_bill(posting_date="2026-10-05", ai_itc_defer_reason="Supplier to amend"), inward=inward))
+		self.assertIn(
+			"defer reason",
+			_refusal(
+				bill=_bill(posting_date="2026-10-05", ai_itc_defer_reason=gst.AWAITING_PORTAL), inward=inward
+			),
+		)
+		self.assertIsNone(
+			_refusal(
+				bill=_bill(posting_date="2026-10-05", ai_itc_defer_reason="Supplier to amend"), inward=inward
+			)
+		)
 
 	def test_before_posting_month_refused(self):
 		reason = _refusal(period=EARLIER, inward=_inward(return_period_2b=EARLIER))
@@ -133,7 +146,14 @@ class TestChain(GSTTestCase):
 	def test_imports_need_2b(self):
 		bill = _bill(doctype="Bill of Entry", cls=bills.IMPORTS)
 		self.assertIn("Step 4", _refusal(bill=bill, inward=None))
-		self.assertIsNone(_refusal(bill=bill, inward=_inward(classification="IMPG", ims_action=None, previous_ims_action=None, is_downloaded_from_ims=0)))
+		self.assertIsNone(
+			_refusal(
+				bill=bill,
+				inward=_inward(
+					classification="IMPG", ims_action=None, previous_ims_action=None, is_downloaded_from_ims=0
+				),
+			)
+		)
 
 	def test_past_16_4_refused(self):
 		bill = _bill(posting_date="2025-05-10", cls=bills.RCM_UNREGISTERED)
@@ -163,11 +183,16 @@ class TestChain(GSTTestCase):
 	def test_draft_cancelled_claimed_and_not_claimable_refused(self):
 		self.assertIn("Submit", _refusal(bill=_bill(docstatus=0)))
 		self.assertIn("cancelled", _refusal(bill=_bill(docstatus=2)))
-		self.assertIn("already claimed in 102026", _refusal(bill=_bill(ai_itc_status=gst.STATUS_CLAIMED, ai_itc_claimed_in=EARLIER)))
+		self.assertIn(
+			"already claimed in 102026",
+			_refusal(bill=_bill(ai_itc_status=gst.STATUS_CLAIMED, ai_itc_claimed_in=EARLIER)),
+		)
 		self.assertIn("no ITC to claim", _refusal(bill=_bill(cls=bills.NO_ITC)))
 
 	def test_steps_report_each_step(self):
-		result = chain.steps("Purchase Invoice", _bill(), _inward(previous_ims_action="No Action", is_downloaded_from_2b=0), P)
+		result = chain.steps(
+			"Purchase Invoice", _bill(), _inward(previous_ims_action="No Action", is_downloaded_from_2b=0), P
+		)
 		self.assertEqual([s["step"] for s in result], [1, 2, 3, 4])
 		self.assertEqual([s["ok"] for s in result], [True, True, False, False])
 		self.assertTrue(all(s["why"] for s in result))
@@ -176,7 +201,9 @@ class TestChain(GSTTestCase):
 		self.assertIn("not claimed", chain.unclaim_refusal(_bill()))
 		self.assertIsNone(chain.unclaim_refusal(_bill(ai_itc_status=gst.STATUS_CLAIMED, ai_itc_claimed_in=P)))
 		frappe.db.set_single_value(gst.SETTINGS, "gst_start_period", LATER)
-		self.assertIn("locked", chain.unclaim_refusal(_bill(ai_itc_status=gst.STATUS_CLAIMED, ai_itc_claimed_in=P)))
+		self.assertIn(
+			"locked", chain.unclaim_refusal(_bill(ai_itc_status=gst.STATUS_CLAIMED, ai_itc_claimed_in=P))
+		)
 
 	def test_inward_for_reads_linked_rows(self):
 		pi = self.make_pi()
@@ -198,12 +225,14 @@ class TestChain(GSTTestCase):
 			}
 		).insert(ignore_permissions=True)
 		try:
-			# 2B of November belongs to the October–December quarter, whose 3B period is 122026
+			# 2B of November belongs to the October-December quarter, whose 3B period is 122026
 			bill = _bill(posting_date="2026-10-05")
 			self.assertIsNone(_refusal(bill=bill, inward=_inward(return_period_2b="112026"), period=LATER))
 			self.assertIn("quarter", _refusal(bill=bill, inward=_inward(return_period_2b="112026"), period=P))
 		finally:
-			frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN, "return_period": "042026", "return_type": "GSTR1"})
+			frappe.db.delete(
+				"GST Return Log", {"gstin": COMPANY_GSTIN, "return_period": "042026", "return_type": "GSTR1"}
+			)
 
 	def test_16_4_counts_from_invoice_date_not_posting_date(self):
 		"""Review #6: a March 2026 invoice booked in April 2026 is time-barred after 112026."""

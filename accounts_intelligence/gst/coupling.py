@@ -36,7 +36,9 @@ def ensure_installed(*args, **kwargs):
 		if gst.ic_installed():
 			install()
 	except Exception:
-		frappe.log_error(title="Accounts Intelligence: GST coupling could not be installed", defer_insert=True)
+		frappe.log_error(
+			title="Accounts Intelligence: GST coupling could not be installed", defer_insert=True
+		)
 
 
 def install() -> bool:
@@ -81,7 +83,9 @@ def _filter(updates, doctype):
 		controlled = {name for name, row in rows.items() if bills.is_controlled(doctype, row)}
 		if not controlled:
 			return updates
-		return {period: set(group) - controlled for period, group in updates.items() if set(group) - controlled}
+		return {
+			period: set(group) - controlled for period, group in updates.items() if set(group) - controlled
+		}
 	except Exception:
 		# Never break India Compliance's own flow; the sweep repairs what slips through.
 		frappe.log_error(title="Accounts Intelligence: GST coupling filter failed", defer_insert=True)
@@ -120,9 +124,15 @@ def _sweep(doctype, company, gstin, result):
 		fixed.setdefault(target, []).append(name)
 	for target, group in fixed.items():
 		# update_modified: a form opened before the sweep must reload before it can be saved over it.
-		frappe.db.set_value(doctype, {"name": ["in", group]}, "itc_claim_period", target, update_modified=True)
+		frappe.db.set_value(
+			doctype, {"name": ["in", group]}, "itc_claim_period", target, update_modified=True
+		)
 		register._comment(
-			doctype, group, _("ITC Claim Period set back to {0} to match the claim register (Accounts Intelligence)").format(target)
+			doctype,
+			group,
+			_("ITC Claim Period set back to {0} to match the claim register (Accounts Intelligence)").format(
+				target
+			),
 		)
 		register.log("Sweep", doctype, group, message=_("ITC Claim Period set back to {0}").format(target))
 		result["fixed"].extend(group)

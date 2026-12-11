@@ -11,7 +11,13 @@ from accounts_intelligence.gst import fields
 from accounts_intelligence.tests.test_auth import FrappeTestCase
 
 READ_ONLY = {"ai_itc_status", "ai_itc_claimed_in", "ai_itc_claim_source"}
-ALL = ["ai_itc_status", "ai_itc_claimed_in", "ai_itc_claim_source", "ai_itc_defer_reason", "ai_itc_defer_note"]
+ALL = [
+	"ai_itc_status",
+	"ai_itc_claimed_in",
+	"ai_itc_claim_source",
+	"ai_itc_defer_reason",
+	"ai_itc_defer_note",
+]
 
 
 class TestGSTFields(FrappeTestCase):
@@ -31,7 +37,9 @@ class TestGSTFields(FrappeTestCase):
 		self.assertEqual(
 			meta.get_field("ai_itc_status").options.split("\n"), ["", "Unclaimed", "Claimed", "Not claimable"]
 		)
-		self.assertEqual(meta.get_field("ai_itc_claim_source").options.split("\n"), ["", "Claim", "Opening (IC)"])
+		self.assertEqual(
+			meta.get_field("ai_itc_claim_source").options.split("\n"), ["", "Claim", "Opening (IC)"]
+		)
 
 	def test_defer_reason_options_verbatim(self):
 		options = frappe.get_meta("Bill of Entry", cached=False).get_field("ai_itc_defer_reason").options
@@ -40,8 +48,8 @@ class TestGSTFields(FrappeTestCase):
 			[
 				"",
 				"Awaiting portal",
-				"Goods/services not received – Sec 16(2)(b)",
-				"Payment pending over 180 days – Rule 37",
+				"Goods/services not received - Sec 16(2)(b)",
+				"Payment pending over 180 days - Rule 37",
 				"Disputed / supplier to issue CN",
 				"Supplier to amend",
 				"Other",
