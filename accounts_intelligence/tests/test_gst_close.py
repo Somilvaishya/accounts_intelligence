@@ -78,7 +78,7 @@ class TestClose(GSTTestCase):
 			self.assertIn(s["state"], ("done", "todo", "blocked", "missing", "na"))
 			self.assertIn(
 				s["link"]["page"],
-				("overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales"),
+				("overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger"),
 			)
 			self.assertEqual(s["link"]["params"]["gstin"], COMPANY_GSTIN)
 		self.assertEqual(self.step(result, "tieout")["state"], "na")  # not filed yet
@@ -236,7 +236,7 @@ class TestClose(GSTTestCase):
 		tie = self.step(result, "tieout")
 		self.assertEqual(tie["state"], "blocked")
 		self.assertIn("18.00", tie["detail"])  # gross gap
-		self.assertEqual(tie["link"]["page"], "periods")
+		self.assertEqual((tie["link"]["page"], tie["link"]["params"]["tab"]), ("gstr3b", "4"))
 		self.assertEqual(self.step(result, "filed")["state"], "done")
 
 		actions = close.next_actions(COMPANY_GSTIN)
@@ -252,7 +252,11 @@ class TestClose(GSTTestCase):
 
 	def test_tied_period_is_done(self):
 		self.file("102026")
-		self.assertEqual(tieout.store_filed(COMPANY_GSTIN, "102026", retsum()).status, "Tied")
+		from accounts_intelligence.tests.test_gst_gstr3b import books_return
+
+		# filed on time (without a filing date interest and late fee cannot be judged: the tie-out is not done)
+		frappe.db.set_value("GST Return Log", {"gstin": COMPANY_GSTIN, "return_period": "102026"}, "filing_date", "2026-11-18")
+		self.assertEqual(tieout.store_filed(COMPANY_GSTIN, "102026", books_return("102026")).status, "Tied")
 		result = close.steps(COMPANY_GSTIN, "102026")
 		self.assertEqual((self.step(result, "tieout")["state"], result["locked"]), ("done", True))
 

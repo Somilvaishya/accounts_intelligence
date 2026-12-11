@@ -13,8 +13,11 @@ theirs (reversals in 6; every 3B table in 7). A step that returns None is not li
 	5 IMS decided and uploaded       documents to decide (No Action / Pending on a bill), actions to upload
 	6 Claims                         bills ready to claim, bills missed in a filed return to claim late (in the
 	                                 period they are claimed late in, not in the filed one)
-	7 GSTR-3B filed                  done once India Compliance shows it filed, else its due date
-	8 Tie-out                        Tied / Explained done; Gap blocked; filed figures missing
+	7 GSTR-3B                        done once India Compliance shows it filed (with how late), else its due date and
+	                                 the figures to file (tax payable, credit to use, cash to pay)
+	8 Tie-out                        every table of the filed return: Table 4 tied / explained and every other table
+	                                 tying, interest and late fee paid in full, done; a gap or a differing table or a
+	                                 short payment blocked; filed figures or a table that cannot be read missing
 A quarterly filer's periods are quarter ends only: a mid-quarter month means its quarter. Every step has links:
 more pages its work is on, each {label, page, params}, next to its main link. A link to a Claims tab carries the
 range (from, to) that shows the period's bills only.
@@ -166,48 +169,96 @@ def due_date(gstin: str, period: str):
 
 
 def filed_step(ctx):
+	"""Step 7: a filed return is done (how late it was, if it was); an open one is to do, with its figures to file
+	(worked out only for one period's steps, not for next actions)."""
+	from accounts_intelligence.gst.liability import gstr3b
+
+	title = _("GSTR-3B")
+	due = due_date(ctx.gstin, ctx.period)
 	if ctx.filed:
 		when = periods.filing_date(ctx.gstin, ctx.period)
 		detail = f"Filed{' on ' + when.strftime('%d %b %Y') if when else ''}."
-		return _step(ctx, "filed", 7, _("GSTR-3B filed"), DONE, 0, detail, "periods")
-	due = due_date(ctx.gstin, ctx.period)
+		late = (when - due).days if when else 0
+		if late > 0:
+			detail += f" {_plural(late, 'day')} late: interest and late fee are checked in the tie-out."
+		return _step(ctx, "filed", 7, title, DONE, 0, detail, "gstr3b")
 	detail = f"Due {due.strftime('%d %b %Y')}." + (" Overdue." if getdate() > due else "")
-	return _step(ctx, "filed", 7, _("GSTR-3B filed"), TODO, 1, detail, "periods")
+	if ctx.get("detailed"):
+		figures = gstr3b.prepare(ctx.gstin, ctx.period)["6.1"]
+		tax = sum(figures["liability"][kind][h] for kind in ("other", "rcm") for h in bills.HEADS)
+		used = sum(sum(heads.values()) for heads in figures["itc_use"].values())
+		cash = sum(figures["cash"][kind][h] for kind in ("other", "rcm") for h in bills.HEADS)
+		detail += f" Figures to file: tax payable {tax:.2f}, credit to use {used:.2f}, cash to pay {cash:.2f}."
+	else:
+		detail += " Figures to file are on the GSTR-3B page."
+	return _step(ctx, "filed", 7, title, TODO, 1, detail, "gstr3b")
 
 
-def tieout_step(ctx):
-	title = _("Tie-out")
-	if not ctx.filed:
-		return _step(ctx, "tieout", 8, title, NA, 0, "Ties out once GSTR-3B is filed.", "periods")
+TAB_OF = {"4C": "4", "3.1a": "3.1", "3.1b": "3.1", "3.1c": "3.1", "3.1d": "3.1", "3.1e": "3.1", "3.1.1": "3.1",
+		  "3.2": "3.1", "5": "5", "5.1": "5.1", "6.1": "6.1"}  # fmt: skip
+
+
+def _table4_state(ctx):
+	"""(state, detail) of Table 4, round 1's tie-out."""
 	record = ctx.record
 	status = record.status if record else "Awaiting filed data"
 	if status == "Tied":
-		return _step(
-			ctx, "tieout", 8, title, DONE, 0, "Filed net ITC ties with the register; locked.", "periods"
-		)
+		return DONE, "Table 4 (net ITC) ties with the register."
 	if status == "Explained":
-		detail = f"Gap explained: {record.explanation or ''}".rstrip(": ") + "; locked."
-		return _step(ctx, "tieout", 8, title, DONE, 0, detail, "periods")
+		return DONE, f"Table 4 gap explained: {record.explanation or ''}".rstrip(": ") + "."
 	if status == "Gap":
 		diff = json.loads(record.difference or "{}")
 		heads = ", ".join(
 			f"{red.HEAD_LABEL[h]} {flt(diff.get(h)):.2f}" for h in bills.HEADS if flt(diff.get(h))
 		)
 		gross = sum(abs(flt(diff.get(h))) for h in bills.HEADS)
-		detail = (
-			f"Net ITC filed differs from the register: {heads} (gross {gross:.2f}). Correct the register or "
-			"explain the gap."
+		return BLOCKED, (
+			f"Net ITC filed differs from the register: {heads} (gross {gross:.2f}). Correct the register or explain "
+			"the gap."
 		)
-		return _step(ctx, "tieout", 8, title, BLOCKED, 1, detail, "periods")
 	if status == "Reopened":
-		return _step(ctx, "tieout", 8, title, TODO, 1, "Reopened: correct the register, then lock it again.",
-					 "periods")  # fmt: skip
-	detail = (
-		"The filed return could not be read: check it or enter its Table 4 by hand."
-		if status == "Unreadable"
-		else "Filed figures are not downloaded: pull the filed return or enter its Table 4 by hand."
-	)
-	return _step(ctx, "tieout", 8, title, MISSING, 1, detail, "periods")
+		return TODO, "Reopened: correct the register, then lock it again."
+	if status == "Unreadable":
+		return MISSING, "The filed return could not be read: check it or enter its Table 4 by hand."
+	return MISSING, "Filed figures are not downloaded: pull the filed return or enter its Table 4 by hand."
+
+
+def tieout_step(ctx):
+	"""Step 8: every table of the filed return against the books: Table 4 (round 1's tie-out, which locks the
+	period), 3.1 to 6.1 (gstr3b.py), and interest and late fee paid against due."""
+	from accounts_intelligence.gst.liability import gstr3b
+
+	title = _("Tie-out")
+	if not ctx.filed:
+		return _step(ctx, "tieout", 8, title, NA, 0, "Ties out once GSTR-3B is filed.", "gstr3b")
+	state, detail = _table4_state(ctx)
+	if state == MISSING and not (ctx.record and ctx.record.status == "Unreadable"):
+		return _step(ctx, "tieout", 8, title, MISSING, 1, detail, "gstr3b", tab="4")
+	row = gstr3b._row(ctx.gstin, ctx.period, ctx.gstr3b)[0]
+	problems = [] if state == DONE else [("4C", state)]
+	parts = [detail]
+	differing = [t for t in gstr3b.L1_TABLES if row["tables"].get(t, {}).get("state") == gstr3b.T_DIFFERS]
+	unreadable = [t for t in gstr3b.TABLES if t != "4C" and row["tables"].get(t, {}).get("state") == gstr3b.T_UNREADABLE]
+	short = [key for key in ("interest", "late_fee") if (row.get(key) or {}).get("state") == "short"]
+	if differing:
+		parts.append(f"{', '.join(differing)} differ{'s' if len(differing) == 1 else ''} from the books.")
+		problems += [(t, BLOCKED) for t in differing]
+	if short:
+		parts.append(f"{' and '.join(k.replace('_', ' ') for k in short).capitalize()} paid short.")
+		problems += [("5.1", BLOCKED) for _k in short]
+	if unreadable:
+		parts.append(f"{', '.join(unreadable)} could not be read from the filed return.")
+		problems += [(t, MISSING) for t in unreadable]
+	if not problems:
+		step = _step(ctx, "tieout", 8, title, DONE, 0, "Every table ties with the books; locked.", "gstr3b")
+	else:
+		states = {s for _t, s in problems}
+		worst = BLOCKED if BLOCKED in states else (MISSING if MISSING in states else TODO)
+		first = next(t for t, s in problems if s == worst)
+		step = _step(ctx, "tieout", 8, title, worst, len(problems), " ".join(parts), "gstr3b", tab=TAB_OF[first])
+	own = {"gstin": ctx.gstin, "period": ctx.period}
+	step["links"] = [{"label": "Credit ledger", "page": "ledger", "params": own}]
+	return step
 
 
 def sales_step(ctx):
@@ -291,6 +342,12 @@ def _only_2b(gstin) -> list[dict]:
 	return found
 
 
+def gstr3b_data(gstin: str) -> dict:
+	from accounts_intelligence.gst.liability import gstr3b
+
+	return gstr3b._load([gstin])
+
+
 def _data(gstin: str):
 	"""What every period's steps read, loaded once per GSTIN."""
 	from accounts_intelligence.gst import sales
@@ -303,6 +360,7 @@ def _data(gstin: str):
 		unclaimed=views.claims("Unclaimed", gstin)["rows"],
 		only_2b=_only_2b(gstin),
 		ims=ims.rows(gstin)["rows"],
+		gstr3b=gstr3b_data(gstin),
 		records={
 			r.period: r
 			for r in frappe.get_all(
@@ -334,7 +392,7 @@ def steps(gstin: str, period: str) -> dict:
 		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
 	with periods.cached():
 		period = periods.return_period(gstin, period)
-		result = _result(gstin, period, _data(gstin))
+		result = _result(gstin, period, frappe._dict(_data(gstin), detailed=True))
 		result["quarterly"] = periods.is_quarterly(gstin, period)
 		result["periods"] = selectable(gstin)
 	return result

@@ -29,11 +29,50 @@ def _gstn(values):
 			"csamt": values.get("cess", 0)}  # fmt: skip
 
 
+def books_return(period=PERIOD, interest=None, late_fee=None, credit=None):
+	"""A filed GSTR-3B identical to the books: India Compliance's report, the register's Table 4, tax payable
+	paid in cash (or with credit: {credit head: heads used}), interest and late fee as given."""
+	report = copy.deepcopy(gstr3b.ic_report(COMPANY_GSTIN, period))
+	table4 = tieout.books(COMPANY_GSTIN, period)
+	report["itc_elg"] = tieout.to_gstn({"4A": table4["4A"], "4B": table4["4B"], "4C": table4["4C"]})["itc_elg"]
+	parsed = gstr3b.books(COMPANY_GSTIN, period)
+	owed = parsed["6.1"]["liability"]
+	used = {h: 0.0 for h in ("igst", "cgst", "sgst", "cess")}
+	for heads in (credit or {}).values():
+		for h, v in heads.items():
+			used[h] += v
+	interest, late_fee = interest or {}, late_fee or {}
+	report["intr_ltfee"] = {"intr_details": _gstn(interest), "ltfee_details": _gstn(late_fee)}
+	other_cash = {h: owed["other"][h] - used[h] for h in used}
+	report["tx_pmt"] = {
+		"tx_py": [
+			{"trans_typ": 30002, **{h: {"tx": owed["other"][h]} for h in used}},
+			{"trans_typ": 30003, **{h: {"tx": owed["rcm"][h]} for h in used}},
+		],
+		"pdcash": [
+			{"trans_typ": 30002, "ipd": other_cash["igst"], "cpd": other_cash["cgst"], "spd": other_cash["sgst"],
+			 "cspd": other_cash["cess"], "i_intrpd": interest.get("igst", 0), "c_intrpd": interest.get("cgst", 0),
+			 "s_intrpd": interest.get("sgst", 0), "cs_intrpd": interest.get("cess", 0),
+			 "c_lfeepd": late_fee.get("cgst", 0), "s_lfeepd": late_fee.get("sgst", 0)},
+			{"trans_typ": 30003, "ipd": owed["rcm"]["igst"], "cpd": owed["rcm"]["cgst"], "spd": owed["rcm"]["sgst"],
+			 "cspd": owed["rcm"]["cess"]},
+		],
+		"pditc": {
+			"i_pdi": (credit or {}).get("igst", {}).get("igst", 0), "i_pdc": (credit or {}).get("igst", {}).get("cgst", 0),
+			"i_pds": (credit or {}).get("igst", {}).get("sgst", 0), "c_pdi": (credit or {}).get("cgst", {}).get("igst", 0),
+			"c_pdc": (credit or {}).get("cgst", {}).get("cgst", 0), "s_pdi": (credit or {}).get("sgst", {}).get("igst", 0),
+			"s_pds": (credit or {}).get("sgst", {}).get("sgst", 0), "cs_pdcs": (credit or {}).get("cess", {}).get("cess", 0),
+		},
+	}  # fmt: skip
+	return report
+
+
 class LiabilityCase(SalesCase):
 	def setUp(self):
 		super().setUp()
 		frappe.db.delete(gstr3b.DOCTYPE)
 		frappe.db.delete(tieout.DOCTYPE)
+		frappe.db.set_value("Accounts Intelligence GSTIN Status", COMPANY_GSTIN, "ledger_opening", None)
 		frappe.db.sql(
 			"""update `tabPurchase Invoice` set ai_itc_status='Unclaimed', ai_itc_claimed_in=null,
 			itc_claim_period='Deferred' where ai_itc_status='Claimed'"""
@@ -47,41 +86,7 @@ class LiabilityCase(SalesCase):
 		).insert(ignore_permissions=True)  # fmt: skip
 
 	def filed_from_books(self, period=PERIOD, interest=None, late_fee=None, credit=None):
-		"""A filed GSTR-3B identical to the books: India Compliance's report, the register's Table 4, tax payable
-		paid in cash (or with credit: {credit head: heads used}), interest and late fee as given."""
-		report = copy.deepcopy(gstr3b.ic_report(COMPANY_GSTIN, period))
-		table4 = tieout.books(COMPANY_GSTIN, period)
-		report["itc_elg"] = tieout.to_gstn({"4A": table4["4A"], "4B": table4["4B"], "4C": table4["4C"]})["itc_elg"]
-		parsed = gstr3b.books(COMPANY_GSTIN, period)
-		owed = parsed["6.1"]["liability"]
-		used = {h: 0.0 for h in ("igst", "cgst", "sgst", "cess")}
-		for heads in (credit or {}).values():
-			for h, v in heads.items():
-				used[h] += v
-		interest, late_fee = interest or {}, late_fee or {}
-		report["intr_ltfee"] = {"intr_details": _gstn(interest), "ltfee_details": _gstn(late_fee)}
-		other_cash = {h: owed["other"][h] - used[h] for h in used}
-		report["tx_pmt"] = {
-			"tx_py": [
-				{"trans_typ": 30002, **{h: {"tx": owed["other"][h]} for h in used}},
-				{"trans_typ": 30003, **{h: {"tx": owed["rcm"][h]} for h in used}},
-			],
-			"pdcash": [
-				{"trans_typ": 30002, "ipd": other_cash["igst"], "cpd": other_cash["cgst"], "spd": other_cash["sgst"],
-				 "cspd": other_cash["cess"], "i_intrpd": interest.get("igst", 0), "c_intrpd": interest.get("cgst", 0),
-				 "s_intrpd": interest.get("sgst", 0), "cs_intrpd": interest.get("cess", 0),
-				 "c_lfeepd": late_fee.get("cgst", 0), "s_lfeepd": late_fee.get("sgst", 0)},
-				{"trans_typ": 30003, "ipd": owed["rcm"]["igst"], "cpd": owed["rcm"]["cgst"], "spd": owed["rcm"]["sgst"],
-				 "cspd": owed["rcm"]["cess"]},
-			],
-			"pditc": {
-				"i_pdi": (credit or {}).get("igst", {}).get("igst", 0), "i_pdc": (credit or {}).get("igst", {}).get("cgst", 0),
-				"i_pds": (credit or {}).get("igst", {}).get("sgst", 0), "c_pdi": (credit or {}).get("cgst", {}).get("igst", 0),
-				"c_pdc": (credit or {}).get("cgst", {}).get("cgst", 0), "s_pdi": (credit or {}).get("sgst", {}).get("igst", 0),
-				"s_pds": (credit or {}).get("sgst", {}).get("sgst", 0), "cs_pdcs": (credit or {}).get("cess", {}).get("cess", 0),
-			},
-		}  # fmt: skip
-		return report
+		return books_return(period, interest, late_fee, credit)
 
 	def store(self, data, period=PERIOD):
 		tieout.store_filed(COMPANY_GSTIN, period, data)

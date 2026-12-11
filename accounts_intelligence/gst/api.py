@@ -535,3 +535,90 @@ def sales_checks(gstin: str | None = None, code: str | None = None) -> dict:
 	if code and code not in sales.CHECK_CODES:
 		frappe.throw(_("{0} is not a sales check.").format(code))
 	return sales.checks(gstin or None, code or None)
+
+
+# ── GSTR-3B every table, interest and late fee, credit ledger (gst/liability/) ───
+
+
+@frappe.whitelist(methods=["GET"])
+def gstr3b_periods(gstin: str | None = None) -> list:
+	"""Every GSTR-3B period from the start period, newest first: status, due date, days late, every table's books
+	against filed, interest and late fee due against paid."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.liability import gstr3b
+
+	return gstr3b.periods_list(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
+def gstr3b_prepare(gstin: str, period: str) -> dict:
+	"""The figures to file for a GSTR-3B: 3.1, 3.1.1, 3.2 and 5 from the books, 4 from the register, 6.1 from them."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst.liability import gstr3b
+
+	return gstr3b.prepare(gstin, period)
+
+
+@frappe.whitelist(methods=["GET"])
+def credit_ledger(gstin: str) -> dict:
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.liability import ledger
+
+	return ledger.credit_ledger(gstin)
+
+
+@frappe.whitelist(methods=["POST"])
+def set_ledger_opening(gstin: str, values: str | dict) -> dict:
+	"""The electronic credit ledger's balance before the first period under control, per head."""
+	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.liability import ledger
+
+	heads = frappe.parse_json(values) if isinstance(values, str) else values
+	ledger.set_opening(gstin, heads)
+	register.log("Tie-out", ledger.STATUS, [gstin], message=f"Credit ledger opening set: {frappe.as_json(heads)}")
+	return {"ok": True}
+
+
+@frappe.whitelist(methods=["POST"])
+def set_due_date(gstin: str, return_type: str, period: str, due_date: str | None = None) -> dict:
+	"""The due date of one return period as extended by notification (empty: the statutory one again). Returns the
+	period's row (GSTR-1 or GSTR-3B)."""
+	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst import due
+
+	doc = due.set_override(gstin, return_type, period, due_date or None)
+	register.log(
+		"Tie-out", doc.doctype, [doc.name], period=doc.period,
+		message=f"{return_type} due date set by hand: {due_date or 'statutory again'}",
+	)  # fmt: skip
+	if return_type == "GSTR-1":
+		from accounts_intelligence.gst.sales import gstr1
+
+		return gstr1.row_of(gstin, doc.period)
+	from accounts_intelligence.gst.liability import gstr3b
+
+	return gstr3b.row_of(gstin, doc.period)
+
+
+@frappe.whitelist(methods=["POST"])
+def set_filed_tables(gstin: str, period: str, tables: str | dict) -> dict:
+	"""Tables 5.1 / 6.1 typed from the filed GSTR-3B where the portal's data cannot be read. Returns the period row."""
+	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst.liability import gstr3b
+
+	values = frappe.parse_json(tables) if isinstance(tables, str) else tables
+	row = gstr3b.set_hand_tables(gstin, period, values)
+	register.log(
+		"Tie-out", gstr3b.DOCTYPE, [gstr3b.name_of(gstin, row["period"])], period=row["period"],
+		message=f"Filed tables entered by hand: {', '.join(sorted(values))}",
+	)  # fmt: skip
+	return row

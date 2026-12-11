@@ -659,3 +659,116 @@ def set_hand_tables(gstin: str, period: str, tables: dict) -> dict:
 	doc.hand_tables = _dumps(hand)
 	doc.save(ignore_permissions=True)
 	return row_of(gstin, period)
+
+
+# ── figures to file ─────────────────────────────────────────────────────────
+
+
+def use_credit(liability: dict, credit: dict) -> tuple[dict, dict]:
+	"""({credit head: heads it pays}, liability left for cash) by CGST Act section 49(5) and rule 88A: IGST credit
+	first against IGST, and what is left of it used up against CGST and SGST (first where their own credit falls
+	short, so the least cash is paid); then CGST credit against CGST, then IGST; SGST credit against SGST, then
+	IGST; cess credit against cess only. CGST and SGST credit never pay each other."""
+	left = {h: max(flt(liability[h]), 0.0) for h in HEADS}
+	have = {h: max(flt(credit[h]), 0.0) for h in HEADS}
+	use = {h: zero() for h in HEADS}
+
+	def pay(source, target, cap=None):
+		amount = min(have[source], left[target], left[target] if cap is None else max(cap, 0.0))
+		amount = flt(amount, 2)
+		if amount > 0:
+			have[source] = flt(have[source] - amount, 2)
+			left[target] = flt(left[target] - amount, 2)
+			use[source][target] = flt(use[source][target] + amount, 2)
+
+	pay("igst", "igst")
+	pay("igst", "cgst", left["cgst"] - have["cgst"])  # the part CGST credit cannot pay
+	pay("igst", "sgst", left["sgst"] - have["sgst"])
+	pay("igst", "cgst")  # IGST credit is used up before any other (rule 88A)
+	pay("igst", "sgst")
+	pay("cgst", "cgst")
+	pay("cgst", "igst")
+	pay("sgst", "sgst")
+	pay("sgst", "igst")
+	pay("cess", "cess")
+	return use, left
+
+
+def _last_closing(gstin: str, period: str) -> tuple[dict | None, str | None]:
+	"""(the credit ledger's closing after the last filed return before period, that return), when the opening is
+	entered and every closing is known; (None, why) otherwise."""
+	from accounts_intelligence.gst.liability import ledger
+
+	if not frappe.db.get_value(ledger.STATUS, gstin, "ledger_opening"):
+		return None, "the credit ledger's opening is not entered (Credit ledger page)"
+	rows = [r for r in ledger.credit_ledger(gstin)["rows"] if periods.key(r["period"]) < periods.key(period)]
+	if not rows:
+		return ledger.opening(gstin), None
+	if rows[-1]["closing"] is None:
+		return None, f"the credit ledger cannot be rebuilt up to {rows[-1]['period']} (a filed return cannot be read)"
+	return rows[-1]["closing"], None
+
+
+def prepare(gstin: str, period: str) -> dict:
+	"""The figures to file for the GSTIN's GSTR-3B of period: 3.1, 3.1.1, 3.2 and 5 from the books (India
+	Compliance's report by posting date), Table 4 from the claim register, 6.1 from them."""
+	if not periods.is_valid(period):
+		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
+	period = periods.return_period(gstin, period)
+	with periods.cached():
+		figures = books(gstin, period)
+		closing, why = _last_closing(gstin, period)
+		unfiled = [p for p in return_periods(gstin) if periods.key(p) < periods.key(period) and not periods.is_filed(gstin, p)]
+	notes = [
+		"3.1, 3.1.1, 3.2 and 5: India Compliance's GSTR-3B report of the books, by posting date.",
+		"4: the claim register — bills claimed in this period, ITC reversal and reclaim journal entries posted in it.",
+	]
+	t31 = {key: _th(figures[table]) for key, table in (("a", "3.1a"), ("b", "3.1b"), ("d", "3.1d"))}
+	t31["c"] = {"taxable": flt(figures["3.1c"]["taxable"], 2)}
+	t31["e"] = {"taxable": flt(figures["3.1e"]["taxable"], 2)}
+	table4 = figures["4"]
+	reclaim = table4["reclaim"]
+	available = {ty: dict(values) for ty, values in table4["4A"].items()}
+	add(available["OTH"], reclaim)
+	if any(flt(reclaim[h]) for h in HEADS):
+		notes.append(
+			"4(A)(5) includes ITC reclaimed this period (" + _heads_text(reclaim, HEADS) + "), shown again in 4(D)(1)."
+		)
+	ineligible = figures.get("4D") or {}
+	liability = figures["6.1"]["liability"]
+	credit = dict(table4["4C"])
+	if closing is not None:
+		credit = add(dict(credit), closing)
+		notes.append("Credit available: the credit ledger's balance before this return (Credit ledger page) and 4(C).")
+	else:
+		notes.append(f"Credit available is this return's 4(C) only: {why}.")
+	if unfiled:
+		notes.append(
+			f"GSTR-3B {', '.join(unfiled)} not filed: their tax and credit are not in the credit ledger used here."
+		)
+	use, cash = use_credit(liability["other"], credit)
+	notes.append(
+		"Credit used in the order of section 49(5) and rule 88A (IGST credit first and used up, the least cash); "
+		"reverse-charge tax is paid in cash only."
+	)
+	return {
+		"gstin": gstin,
+		"period": period,
+		"3.1": t31,
+		"3.1.1": figures["3.1.1"],
+		"3.2": figures["3.2"],
+		"4": {
+			"A": available,
+			"B": table4["4B"],
+			"C": table4["4C"],
+			"D": {"RUL": dict(reclaim), "OTH": {h: flt(ineligible.get("OTH", {}).get(h), 2) for h in HEADS}},
+		},
+		"5": figures["5"],
+		"6.1": {
+			"liability": liability,
+			"itc_available": credit,
+			"itc_use": use,
+			"cash": {"other": cash, "rcm": dict(liability["rcm"])},
+		},
+		"notes": notes,
+	}
