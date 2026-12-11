@@ -75,6 +75,21 @@ def _fields(anchor: str) -> list[dict]:
 
 
 FIELDS = {doctype: _fields(anchor) for doctype, anchor in ANCHOR.items()}
+# Rules 42 / 43 (gst/reversal/rule42.py): the accountant marks a bill whose credit is used for both taxable and exempt
+# supplies. It may change after submit and is copied to a new bill like any other field.
+FIELDS["Purchase Invoice"].append(
+	{
+		"fieldname": "ai_itc_common",
+		"label": "Common credit (Rules 42/43)",
+		"fieldtype": "Check",
+		"insert_after": "ai_itc_defer_note",
+		"allow_on_submit": 1,
+		"no_copy": 0,
+		"print_hide": 1,
+		"description": "ITC used for both taxable and exempt supplies: its exempt share is reversed under Rule 42 "
+		"(capital goods: Rule 43, over 60 months).",
+	}
+)
 
 
 def setup():

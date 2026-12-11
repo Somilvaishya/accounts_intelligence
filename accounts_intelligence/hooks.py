@@ -346,11 +346,13 @@ doc_events = {
 	"Bill of Entry": _GST_BILL_EVENTS,
 	"ISD Recipient Invoice": _GST_BILL_EVENTS,
 	# GST journal entries cannot change a locked GSTR-3B period (gst/liability/block.py).
+	# Reversal register rows follow their journal entries (gst/reversal/book.py).
 	"Journal Entry": {
 		"before_submit": "accounts_intelligence.gst.liability.block.before_submit",
 		"before_cancel": "accounts_intelligence.gst.liability.block.before_cancel",
-		"on_submit": _GSTR3B_STALE,
-		"on_cancel": _GSTR3B_STALE,
+		"on_submit": [_GSTR3B_STALE, "accounts_intelligence.gst.reversal.book.on_submit"],
+		"on_cancel": [_GSTR3B_STALE, "accounts_intelligence.gst.reversal.book.on_cancel"],
+		"on_trash": "accounts_intelligence.gst.reversal.book.on_trash",
 	},
 	# When IMS rows last arrived for each GSTIN (gst/stamps.py): India Compliance keeps no such time.
 	"GST Inward Supply": {"on_update": "accounts_intelligence.gst.stamps.on_inward_update"},
