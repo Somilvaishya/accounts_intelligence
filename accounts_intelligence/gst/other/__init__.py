@@ -51,3 +51,28 @@ def issue_sources() -> list:
 	from accounts_intelligence.gst.other import isd, itc04, suppliers, tdstcs
 
 	return [suppliers.issues, tdstcs.issues, isd.issues, itc04.issues]
+
+
+def close_data(gstin: str) -> dict:
+	"""What the month close reads of job work, ISD and TDS / TCS for one GSTIN: {"areas": the areas the GSTIN has
+	anything in, "issues": their issues (normalised, explanations marked)}. Nothing is worked out for an area the
+	GSTIN has nothing in."""
+	from accounts_intelligence import gst
+	from accounts_intelligence.gst import issues as registry
+	from accounts_intelligence.gst.other import isd, itc04, tdstcs
+
+	if not gst.enabled():
+		return {"areas": [], "issues": []}
+	areas, found = [], []
+	jobwork = itc04.view(gstin)
+	if jobwork["challans"] or jobwork["itc04"]:
+		areas.append(JOBWORK)
+		found += itc04.issues(gstin)
+	distribution = isd.view(gstin)
+	if distribution["distributor"] or distribution["recipient"]:
+		areas.append(ISD)
+		found += isd.issues(gstin)
+	if tdstcs.rows(gstin):
+		areas.append(TDSTCS)
+		found += tdstcs.issues(gstin)
+	return {"areas": areas, "issues": registry.with_reviews([registry.normalise(i) for i in found])}

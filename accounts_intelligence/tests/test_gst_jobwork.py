@@ -17,7 +17,7 @@ OTHER_GSTIN = "24AAQCA8719H2ZB"  # another registration of the company (India Co
 WORKER = "_Test Registered Supplier"
 
 
-class TestJobwork(GSTTestCase):
+class JobworkCase(GSTTestCase):
 	def setUp(self):
 		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026",
 												  "gst_aato_band": "Above 10 Cr"})  # fmt: skip
@@ -79,6 +79,8 @@ class TestJobwork(GSTTestCase):
 	def codes(self, code, today=TODAY):
 		return [i for i in itc04.issues(COMPANY_GSTIN, today) if i["code"] == code]
 
+
+class TestJobwork(JobworkCase):
 	def test_no_job_work_is_not_applicable(self):
 		"""Review Focus 3."""
 		self.assertEqual(itc04.view(COMPANY_GSTIN, TODAY), {"challans": [], "itc04": []})

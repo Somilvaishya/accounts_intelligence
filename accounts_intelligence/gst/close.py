@@ -9,17 +9,21 @@ theirs (reversals in 6; every 3B table in 7). A step that returns None is not li
 	3 GSTR-1                         the GSTR-1 period's state: Ties done, Differs blocked, Filed – no data
 	                                 missing, Due / Overdue / not compared yet to do, Not due n/a
 	4 Purchases matched              IMS documents with no bill, bills with no supplier document, GSTR-2B
-	                                 documents not in IMS with no bill; each kind links to where it is worked on
+	                                 documents not in IMS with no bill, bills from a supplier GSTIN cancelled on or
+	                                 before their date (A1); each kind links to where it is worked on
 	5 IMS decided and uploaded       documents to decide (No Action / Pending on a bill), actions to upload
 	6 Claims                         bills ready to claim, bills missed in a filed return to claim late (in the
 	                                 period they are claimed late in, not in the filed one), and reversals to book
 	                                 (V1–V4 of the period: Rules 37, 37A, 42 / 43; linked to the Reversals page)
+	  Other returns                  (only when the GSTIN has job work, ISD or TDS / TCS) the period's unexplained J1–J3,
+	                                 I1, I2, T1, T2, linked to the area with the most
 	7 GSTR-3B                        done once India Compliance shows it filed (with how late), else its due date and
 	                                 the figures to file (tax payable, credit to use, cash to pay)
 	8 Tie-out                        every table of the filed return: Table 4 tied / explained and every other table
 	                                 tying, interest and late fee paid in full, done; a gap or a differing table or a
 	                                 short payment blocked; filed figures or a table that cannot be read missing
-A quarterly filer's periods are quarter ends only: a mid-quarter month means its quarter. Every step has links:
+Steps are numbered by position: with "Other returns" listed, GSTR-3B is 8 and the tie-out 9. A quarterly filer's
+periods are quarter ends only: a mid-quarter month means its quarter. Every step has links:
 more pages its work is on, each {label, page, params}, next to its main link. A link to a Claims tab carries the
 range (from, to) that shows the period's bills only.
 """
@@ -96,6 +100,10 @@ def matched_step(ctx):
 		and periods.period_of(r["posting_date"]) in ctx.months
 	]
 	only_2b = [d for d in ctx.only_2b if d["month"] in ctx.months]
+	cancelled = [
+		i for i in ctx.get("suppliers") or []
+		if i["code"] == "A1" and not i["explained"] and (i["period"] == ctx.period or i["period"] in ctx.months)
+	]  # fmt: skip
 	# the Claims tabs show the bills posted, and the documents of, the period's months only; no step filter on
 	# Stuck (a bill of an import with no document is stuck at step 4)
 	months = {"from": ctx.months[0], "to": ctx.period}
@@ -106,6 +114,9 @@ def matched_step(ctx):
 		(len(only_2b), _plural(len(only_2b), "GSTR-2B document") + " not in IMS with no bill", "claims",
 		 {"tab": "portal", **months}),
 	]  # fmt: skip
+	if cancelled:
+		kinds.append((len(cancelled), _plural(len(cancelled), "bill") + " from a cancelled supplier GSTIN", "suppliers",
+					  {"show": "problems"}))  # fmt: skip
 	count = sum(k[0] for k in kinds)
 	detail = (
 		"; ".join(k[1] for k in kinds) + "."
@@ -177,6 +188,38 @@ def claims_step(ctx):
 				 tab="ready" if ready or not missed else "missed", to=ctx.period)  # fmt: skip
 	if reversals:
 		step["links"] = [reversal_link]
+	return step
+
+
+OTHER_PAGES = {"jobwork": "Job work", "isd": "ISD", "tdstcs": "TDS / TCS"}
+
+
+def others_step(ctx):
+	"""Job work, ISD and TDS / TCS: listed only when the GSTIN has any of them; the period's unexplained issues of
+	those areas, the main link to the area with the most (else the first the GSTIN has)."""
+	other = ctx.get("other") or {}
+	areas = other.get("areas") or []
+	if not areas:
+		return None
+	found = [
+		i for i in other.get("issues") or []
+		if not i["explained"] and (i["period"] == ctx.period or i["period"] in ctx.months)
+	]  # fmt: skip
+	by_area = {area: [i for i in found if i["area"] == area] for area in areas}
+	if found:
+		detail = "; ".join(
+			f"{OTHER_PAGES[area]}: {len(items)} ({', '.join(sorted({i['code'] for i in items}))})"
+			for area, items in by_area.items() if items
+		) + "."  # fmt: skip
+	else:
+		detail = f"Nothing due for {', '.join(OTHER_PAGES[a] for a in areas)} in the period."
+	main = max(areas, key=lambda area: len(by_area[area]))  # the first of equal counts
+	step = _step(ctx, "others", 6, _("Other returns"), TODO if found else DONE, len(found), detail, main)
+	own = {"gstin": ctx.gstin, "period": ctx.period}
+	step["links"] = [
+		{"label": f"{OTHER_PAGES[area]}: {len(by_area[area])}", "page": area, "params": own}
+		for area in areas if area != main
+	]  # fmt: skip
 	return step
 
 
@@ -343,7 +386,7 @@ def gstr1_step(ctx):
 	return _step(ctx, "gstr1", 3, title, TODO, 1, detail, "gstr1")
 
 
-STEPS = [portal_step, matched_step, ims_step, claims_step, filed_step, tieout_step, sales_step, gstr1_step]
+STEPS = [portal_step, matched_step, ims_step, claims_step, others_step, filed_step, tieout_step, sales_step, gstr1_step]
 
 
 def selectable(gstin: str) -> list[str]:
@@ -387,12 +430,28 @@ def _reversals(gstin: str) -> list[dict]:
 	return view.open_issues(gstin)
 
 
+def _suppliers(gstin: str) -> list[dict]:
+	"""The GSTIN's A1 issues, explanations marked."""
+	from accounts_intelligence.gst import issues
+	from accounts_intelligence.gst.other import suppliers
+
+	return issues.with_reviews([issues.normalise(i) for i in suppliers.issues(gstin) if i["code"] == "A1"])
+
+
+def _other(gstin: str) -> dict:
+	from accounts_intelligence.gst import other
+
+	return other.close_data(gstin)
+
+
 def _data(gstin: str):
 	"""What every period's steps read, loaded once per GSTIN."""
 	from accounts_intelligence.gst import sales
 	from accounts_intelligence.gst.sales import gstr1
 
 	return frappe._dict(
+		suppliers=_suppliers(gstin),
+		other=_other(gstin),
 		sales=sales.checks(gstin)["rows"],
 		gstr1={row["period"]: row for row in gstr1.periods_list(gstin)},
 		missing=[i for i in missing.items(gstin) if i["gstin"] == gstin],
@@ -422,7 +481,10 @@ def _result(gstin: str, period: str, data) -> dict:
 		locked=chain.is_locked(gstin, period),
 		record=data.records.get(period),
 	)
+	# stable: "Other returns" (6) comes after the claims (6); then each step is numbered by its position
 	steps = sorted((step for step in (fn(ctx) for fn in STEPS) if step), key=lambda step: step["number"])
+	for number, step in enumerate(steps, 1):
+		step["number"] = number
 	return {"gstin": gstin, "period": period, "filed": ctx.filed, "locked": ctx.locked, "steps": steps}
 
 

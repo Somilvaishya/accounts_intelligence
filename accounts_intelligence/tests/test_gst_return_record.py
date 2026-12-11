@@ -34,7 +34,7 @@ class TestGSTReturnRecord(GSTTestCase):
 		for field in ("gstin", "return_type", "period", "status", "due_date", "filing_date", "books", "filed",
 					  "difference", "counts", "rows", "stale", "checked_on", "last_fetch"):  # fmt: skip
 			self.assertTrue(meta.has_field(field), field)
-		self.assertEqual(meta.get_field("return_type").options.split("\n"), ["GSTR-1", "GSTR-3B"])
+		self.assertEqual(meta.get_field("return_type").options.split("\n"), ["GSTR-1", "GSTR-3B", "ITC-04"])  # ITC-04 marked filed (M10)
 		roles = {p.role: p for p in meta.permissions}
 		self.assertTrue(roles["System Manager"].write)
 		self.assertTrue(roles["Accounts Intelligence Manager"].write)
