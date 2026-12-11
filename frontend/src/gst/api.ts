@@ -485,7 +485,10 @@ export interface DueVsPaid {
   due: Heads | null;
   paid: Heads | null;
   state: "ok" | "short" | "cannot compute" | "na";
+  /** Why it cannot be worked out; on the late fee also a late GSTR-1's note, whatever the state. */
   why: string | null;
+  /** Late fee only: the GSTR-1 of the period filed late (levied with the next GSTR-3B). */
+  gstr1?: { source: string; period: string; filing_date: string; due_date: string; days_late: number; due: Heads | null; why: string | null; note: string } | null;
 }
 
 export const GSTR3B_STATUSES = ["Ties", "Differs", "Awaiting filed data", "Partly unreadable", "Not filed"] as const;
@@ -502,6 +505,7 @@ export interface Gstr3bPeriod {
   tables: Partial<Record<Gstr3bTable, Gstr3bTableRow>>;
   interest: DueVsPaid | null;
   late_fee: DueVsPaid | null;
+  checked_on?: string | null;
 }
 
 /** A 3.2 line: supplies to one place of supply. */
@@ -536,14 +540,15 @@ export interface Gstr3bPrepare {
   notes: string[];
 }
 
+/** A period of the credit ledger. A figure that cannot be read from the filed return is null, never zero. */
 export interface LedgerRow {
   period: string;
-  itc_in: Heads;
-  itc_used: Heads;
-  closing: Heads;
-  books_input: Heads;
-  difference: Heads;
-  state: string;
+  itc_in: Heads | null;
+  itc_used: Heads | null;
+  closing: Heads | null;
+  books_input: Heads | null;
+  difference: Heads | null;
+  state: "ties" | "differs" | "unreadable" | string;
 }
 
 export interface CreditLedger {
@@ -666,9 +671,9 @@ export const getGstr3bPrepare = (gstin: string, period: string) => call<Gstr3bPr
 export const getCreditLedger = (gstin: string) => call<CreditLedger>(m("credit_ledger"), { gstin });
 export const setLedgerOpening = (gstin: string, values: Heads) =>
   call<{ ok: boolean }>(m("set_ledger_opening"), { gstin, values: JSON.stringify(values) }, true);
-/** A notified extension: the due date the period is judged by (days late, interest, late fee). */
+/** A notified extension: the due date the period is judged by (days late, interest, late fee). Empty clears it. */
 export const setDueDate = (gstin: string, returnType: string, period: string, dueDate: string) =>
-  call<unknown>(m("set_due_date"), { gstin, return_type: returnType, period, due_date: dueDate }, true);
+  call<Gstr3bPeriod | null>(m("set_due_date"), { gstin, return_type: returnType, period, due_date: dueDate || undefined }, true);
 export const setFiledTables = (gstin: string, period: string, tables: HandTables) =>
   call<Gstr3bPeriod>(m("set_filed_tables"), { gstin, period, tables: JSON.stringify(tables) }, true);
 

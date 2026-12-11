@@ -7,7 +7,7 @@ import { useLoad } from "../../api";
 import { Message } from "../../Layout";
 import { HEADS, getCreditLedger, setLedgerOpening, type CreditLedger, type Heads, type LedgerRow } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
-import { HEAD_LABEL, amount, humanize, periodLabel, byPeriod, rupees, stateTone, taxOf } from "../../gst/format";
+import { HEAD_LABEL, TABLE_STATE_LABEL, TABLE_TONE, amount, humanize, periodLabel, byPeriod, rupees, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { Badge, ErrorText, GstinChooser, OneGstinPicker, PageHead, oneGstin } from "../../gst/ui";
 
@@ -26,7 +26,8 @@ export default function Ledger() {
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
   const data = loaded.data;
-  const pick = (h: Heads | null | undefined) => (!h ? 0 : show === "total" ? taxOf(h) : h[show] ?? 0);
+  // A figure that cannot be read is null: shown as "—", never as zero.
+  const pick = (h: Heads | null | undefined) => (!h ? null : show === "total" ? taxOf(h) : h[show] ?? 0);
 
   return (
     <div className="space-y-5">
@@ -104,12 +105,12 @@ export default function Ledger() {
   );
 }
 
-function Row({ row: r, pick, judged, shell, gstin }: { row: LedgerRow; pick: (h: Heads | null | undefined) => number; judged: boolean; shell: GstShell; gstin: string }) {
+function Row({ row: r, pick, judged, shell, gstin }: { row: LedgerRow; pick: (h: Heads | null | undefined) => number | null; judged: boolean; shell: GstShell; gstin: string }) {
   const diff = pick(r.difference);
-  const off = Math.abs(diff) >= 1;
+  const off = diff != null && Math.abs(diff) >= 1;
   const heads = (h: Heads | null | undefined) => (h ? HEADS.map((x) => `${HEAD_LABEL[x]} ${amount(h[x])}`).join(" · ") : "");
   const cell = (h: Heads | null | undefined, extra = "") => (
-    <td className={`whitespace-nowrap px-3 py-2.5 text-right tabular-nums ${extra}`} title={heads(h)}>{amount(pick(h))}</td>
+    <td className={`whitespace-nowrap px-3 py-2.5 text-right tabular-nums ${h ? extra : "text-ink-3"}`} title={h ? heads(h) : "Cannot be read from the filed return"}>{amount(pick(h))}</td>
   );
   return (
     <tr className="align-top hover:bg-sunken/40">
@@ -122,7 +123,9 @@ function Row({ row: r, pick, judged, shell, gstin }: { row: LedgerRow; pick: (h:
       {cell(r.books_input)}
       {cell(r.difference, off ? (judged ? "font-semibold text-rose-700 dark:text-rose-400" : "text-amber-700 dark:text-amber-400") : "text-ink-3")}
       <td className="px-4 py-2.5">
-        {judged ? <Badge tone={stateTone(r.state)}>{humanize(r.state) || "—"}</Badge> : <Badge tone="muted" >not judged</Badge>}
+        {r.state === "unreadable" ? <Badge tone="warn" title="The filed return's figures are not here, or could not be read: pull them on Portal data">filed figures missing</Badge>
+          : judged ? <Badge tone={TABLE_TONE[r.state] ?? "muted"}>{TABLE_STATE_LABEL[r.state] ?? humanize(r.state)}</Badge>
+          : <Badge tone="muted">not judged</Badge>}
       </td>
     </tr>
   );

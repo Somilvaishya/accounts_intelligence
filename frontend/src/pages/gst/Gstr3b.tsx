@@ -6,7 +6,7 @@ import { Fragment, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
-import { date } from "../../format";
+import { ago, date } from "../../format";
 import { Message } from "../../Layout";
 import {
   GSTR3B_STATUSES, GSTR3B_TABLES, HEADS, ROWS_4A, ROWS_4B, getFiledPeriods, getGstr3bPeriods, getGstr3bPrepare, setDueDate,
@@ -16,7 +16,7 @@ import {
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
   BADGE, DUE_LABEL, DUE_TONE, GSTR3B_TONE, HEAD_LABEL, TABLE_LABEL, TABLE_STATE_LABEL, TABLE_TONE, amount, byPeriod, count,
-  humanize, periodLabel, rupees, taxOf, zeroHeads,
+  humanize, periodLabel, placeOfSupply, rupees, taxOf, zeroHeads,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { LABEL_4A, LABEL_4B } from "../../gst/Table4";
@@ -155,7 +155,13 @@ const total = (x: Heads | null | undefined) => (x == null ? null : taxOf(x));
 
 function DueCell({ value, filed }: { value: DueVsPaid | null; filed: boolean }) {
   if (!filed || !value) return <span className="text-ink-3">—</span>;
-  if (value.state === "na") return <span className="text-ink-3">not late</span>;
+  if (value.state === "na") {
+    return (
+      <div className="text-ink-3" title={humanize(value.why) || undefined}>
+        not late{value.why && <div className="text-[11px] text-amber-700 dark:text-amber-400">GSTR-1 late: see the 5.1 tab</div>}
+      </div>
+    );
+  }
   const due = total(value.due);
   const paid = total(value.paid);
   const tone = DUE_TONE[value.state] ?? "muted";
@@ -163,7 +169,7 @@ function DueCell({ value, filed }: { value: DueVsPaid | null; filed: boolean }) 
   return (
     <div className={`whitespace-nowrap tabular-nums ${text}`} title={humanize(value.why) || DUE_LABEL[value.state]}>
       {due == null ? "—" : amount(due)} · {paid == null ? "—" : amount(paid)}
-      <div className="text-[11px] font-normal text-ink-3">{DUE_LABEL[value.state] ?? value.state}</div>
+      <div className="text-[11px] font-normal text-ink-3">{DUE_LABEL[value.state] ?? value.state}{value.gstr1 ? " · GSTR-1 late" : ""}</div>
     </div>
   );
 }
@@ -184,6 +190,7 @@ function PeriodRow({ period: p, open, onToggle }: { period: Gstr3bPeriod; open: 
           {p.filed && p.filing_date ? `filed ${date(p.filing_date)}` : p.due_date ? `due ${date(p.due_date)}` : ""}
           {(p.days_late ?? 0) > 0 && <span className="font-medium text-rose-700 dark:text-rose-400"> · {count(p.days_late!)} {p.days_late === 1 ? "day" : "days"} late</span>}
         </div>
+        {p.checked_on && <div className="whitespace-nowrap text-[11px] text-ink-3">checked {ago(p.checked_on)}</div>}
       </td>
       <td className="px-3 py-3">
         <div className="flex flex-wrap gap-1">
@@ -312,7 +319,7 @@ function TablesView({ period: p, keys, canHand, onHand }: { period: Gstr3bPeriod
                   <td rowSpan={t.state === "na" ? 1 : 4} className="w-56 px-3 py-2">
                     <div className="font-medium">{TABLE_LABEL[k] ?? k}</div>
                     <div className="mt-1"><TableChip label={TABLE_STATE_LABEL[t.state] ?? t.state} state={t.state} /></div>
-                    {t.state === "unreadable" && handable && canHand && (
+                    {t.state === "unreadable" && handable && canHand && p.status !== "Awaiting filed data" && (
                       <button className="btn mt-2 h-7 px-2 text-xs" onClick={() => onHand(k)}>Enter by hand</button>
                     )}
                   </td>
@@ -321,9 +328,10 @@ function TablesView({ period: p, keys, canHand, onHand }: { period: Gstr3bPeriod
                 {t.state !== "na" && (
                   <>
                     {line("Books", t.books, false, "No books figure for this table.")}
-                    {line("Filed", t.filed, false, t.state === "unreadable"
-                      ? `The portal's summary of the filed return has this table in a form that could not be read, so it is not compared.${handable ? " Type it from the filed return with “Enter by hand”." : ""}`
-                      : "Not in the filed figures yet.")}
+                    {line("Filed", t.filed, false, t.state !== "unreadable" ? "Not in the filed figures yet."
+                      : p.status === "Awaiting filed data"
+                        ? "The filed figures are not here yet: pull them on Portal data (Pull now, with a valid session)."
+                        : `The portal's summary of the filed return has this table in a form that could not be read, so it is not compared.${handable ? " Type it from the filed return with “Enter by hand”." : ""}`)}
                     {line("Filed − books", d, true, "Nothing to compare.")}
                   </>
                 )}
@@ -354,7 +362,8 @@ function InterestCard({ period: p }: { period: Gstr3bPeriod }) {
               <span className="text-xs text-ink-3">paid</span>
               <Badge tone={DUE_TONE[v.state] ?? "muted"}>{DUE_LABEL[v.state] ?? v.state}</Badge>
             </div>
-            {v.why && <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">{humanize(v.why)}</p>}
+            {v.why && v.why !== v.gstr1?.note && <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">{humanize(v.why)}</p>}
+            {v.gstr1?.note && <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">{humanize(v.gstr1.note)}</p>}
             {(heads(due) || heads(paid)) && <div className="mt-0.5 text-[11px] tabular-nums text-ink-3">{heads(due) && `due ${heads(due)}`}{heads(paid) && ` · paid ${heads(paid)}`}</div>}
           </>
         ) : <div className="mt-1 text-sm text-ink-3">Not worked out.</div>}
@@ -468,7 +477,10 @@ function SectionTable({ section: s }: { section: Section }) {
 const HEAD_COLS = HEADS.map((h) => HEAD_LABEL[h]);
 const hv = (h: Partial<Heads> | null | undefined) => HEADS.map((k) => h?.[k]);
 const tv = (h: Partial<TaxableHeads> | null | undefined) => [h?.taxable, ...hv(h)];
-const LABEL_4D: Record<string, string> = { RUL: "4(D)(1) Ineligible ITC: section 17(5)", OTH: "4(D)(2) Ineligible ITC: others" };
+const LABEL_4D: Record<string, string> = {
+  RUL: "4(D)(1) ITC reclaimed (reversed earlier)",
+  OTH: "4(D)(2) Ineligible ITC: place-of-supply restriction (section 17(5) / PoS)",
+};
 
 /** The figures to file, table by table, in the return's own order and words. */
 function prepareSections(d: Gstr3bPrepare): Section[] {
@@ -478,7 +490,8 @@ function prepareSections(d: Gstr3bPrepare): Section[] {
   const t4 = d["4"];
   const s5 = d["5"];
   const s61 = d["6.1"];
-  const pos = (label: string, list: PosRow[] | undefined) => (list ?? []).map((r) => ({ label: `${label} · ${r.pos}`, values: [r.taxable, r.igst] }));
+  const pos = (label: string, list: PosRow[] | undefined) =>
+    (list ?? []).map((r) => ({ label: `${label} · ${placeOfSupply(r.pos)}`, values: [r.taxable, r.igst] }));
   const sections: Section[] = [];
   if (s31) {
     sections.push({ title: "3.1 Outward and reverse-charge supplies", columns: ["Taxable", ...HEAD_COLS], rows: [
@@ -530,11 +543,16 @@ function prepareSections(d: Gstr3bPrepare): Section[] {
 /** A notified extension of the due date: days late, interest and late fee are worked out from it. */
 function DueDateDialog({ shell, period: p, onClose }: { shell: GstShell; period: Gstr3bPeriod; onClose: () => void }) {
   const [value, setValue] = useState(p.due_date ?? "");
+  const clear = !value;
   return (
-    <ConfirmDialog title={`Due date of GSTR-3B ${periodLabel(p.period)}`} confirm="Use this due date" disabled={!/^\d{4}-\d{2}-\d{2}$/.test(value)} onClose={onClose}
+    <ConfirmDialog title={`Due date of GSTR-3B ${periodLabel(p.period)}`} confirm={clear ? "Clear the override" : "Use this due date"}
+      disabled={!clear && !/^\d{4}-\d{2}-\d{2}$/.test(value)} onClose={onClose}
       run={async () => {
-        await setDueDate(p.gstin, "GSTR-3B", p.period, value);
-        shell.notify({ tone: "good", text: `GSTR-3B ${periodLabel(p.period)} of ${p.gstin} is now due ${date(value)}: days late, interest and late fee follow it.` });
+        const row = await setDueDate(p.gstin, "GSTR-3B", p.period, value);
+        const now = row?.due_date ?? (clear ? null : value);
+        shell.notify({ tone: "good", text: clear
+          ? `The due date override of GSTR-3B ${periodLabel(p.period)} (${p.gstin}) is cleared${now ? `: due ${date(now)} again` : ""}.`
+          : `GSTR-3B ${periodLabel(p.period)} of ${p.gstin} is now due ${date(now)}: days late, interest and late fee follow it.` });
         shell.refresh();
       }}>
       <p className="text-ink-2">
@@ -544,6 +562,7 @@ function DueDateDialog({ shell, period: p, onClose }: { shell: GstShell; period:
       <label className="mt-3 block space-y-1">
         <span className="caps">Due date</span>
         <input type="date" className="field w-full" value={value} onChange={(e) => setValue(e.target.value)} />
+        <span className="block text-xs text-ink-3">Leave it empty to clear an override and go back to the date in law.</span>
       </label>
     </ConfirmDialog>
   );
