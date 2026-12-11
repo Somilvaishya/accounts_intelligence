@@ -43,6 +43,9 @@ interface Props<T> {
 
 const PAGE = 100;
 
+/** One collator for every sort: "PI-2" before "PI-10". Building one per comparison is slow on thousands of rows. */
+const COLLATOR = new Intl.Collator("en", { numeric: true });
+
 type Test = (value: number) => boolean;
 
 /** ">1000", "≤ 5", "=0", "100..500", or a number for "equals". null when empty; "invalid" when it cannot be read. */
@@ -117,7 +120,7 @@ export default function DataTable<T>({
       const x = column.value(a);
       const y = column.value(b);
       if (column.amount) return sign * (Number(x ?? 0) - Number(y ?? 0));
-      return sign * String(x ?? "").localeCompare(String(y ?? ""), "en", { numeric: true });
+      return sign * COLLATOR.compare(String(x ?? ""), String(y ?? ""));
     });
   }, [rows, text, tests, sort, columns, search]);
 
@@ -168,7 +171,8 @@ export default function DataTable<T>({
           <thead className="bg-sunken/60 text-left">
             <tr className="caps">
               {visible.map((c) => (
-                <th key={c.key} className={`px-3 py-2 font-semibold ${c.amount ? "text-right" : ""} ${c.className ?? ""}`}>
+                <th key={c.key} className={`px-3 py-2 font-semibold ${c.amount ? "text-right" : ""} ${c.className ?? ""}`}
+                  aria-sort={sort?.key === c.key ? (sort.desc ? "descending" : "ascending") : "none"}>
                   <button className={`inline-flex items-center gap-1 uppercase hover:text-ink ${c.amount ? "flex-row-reverse" : ""}`}
                     onClick={() => toggleSort(c.key)} title="Sort">
                     {c.label}

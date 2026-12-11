@@ -7,7 +7,7 @@ import Icon from "../../components/Icon";
 import { ago } from "../../format";
 import { Message } from "../../Layout";
 import {
-  HEADS, ROWS_4A, ROWS_4B, explainPeriod, getFiledPeriods, getTable4, reopenPeriod, setFiledFigures, type FiledPeriod,
+  HEADS, ROWS_4A, ROWS_4B, explainPeriod, getFiledPeriods, getTable4, lockPeriod, reopenPeriod, setFiledFigures, type FiledPeriod,
   type FiledTable, type Heads, type Row4A, type Row4B, type Table4,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
@@ -21,6 +21,7 @@ import { Badge, Dialog, ErrorText, GstinPicker, PageHead } from "../../gst/ui";
 type Dialogs =
   | { kind: "explain"; period: FiledPeriod }
   | { kind: "reopen"; period: FiledPeriod }
+  | { kind: "lock"; period: FiledPeriod }
   | { kind: "enter"; period: FiledPeriod; filed: FiledTable | null };
 
 export default function Periods() {
@@ -115,6 +116,25 @@ export default function Periods() {
           </p>
         </ConfirmDialog>
       )}
+      {dialog?.kind === "lock" && (
+        <ConfirmDialog title={`Lock GSTR-3B ${periodLabel(dialog.period.period)} again`} confirm="Lock again" onClose={() => setDialog(null)}
+          run={async () => {
+            const status = await lockPeriod(dialog.period.gstin, dialog.period.period);
+            shell.notify({
+              tone: status === "Tied" ? "good" : "bad",
+              text: status === "Tied"
+                ? `GSTR-3B ${periodLabel(dialog.period.period)} of ${dialog.period.gstin} ties and is locked again.`
+                : `GSTR-3B ${periodLabel(dialog.period.period)} of ${dialog.period.gstin} is now ${status}: it did not lock.`,
+            });
+            shell.refresh();
+          }}>
+          <p>
+            Tie GSTR-3B <b>{periodLabel(dialog.period.period)}</b> of <span className="tabular-nums">{dialog.period.gstin}</span> out
+            again with its stored filed figures? It locks if filed and books agree on every head; otherwise it stays open
+            with its gap.
+          </p>
+        </ConfirmDialog>
+      )}
       {dialog?.kind === "enter" && <EnterFiledDialog shell={shell} period={dialog.period} filed={dialog.filed} onClose={() => setDialog(null)} />}
     </div>
   );
@@ -134,7 +154,13 @@ function PeriodRow({ period: p, open, onToggle }: { period: FiledPeriod; open: b
   const drift = parseJson<Heads>(p.drift);
   return (
     <tr className="cursor-pointer align-top hover:bg-sunken/40" onClick={onToggle}>
-      <td className="whitespace-nowrap px-4 py-3 font-medium">{periodLabel(p.period)}</td>
+      <td className="whitespace-nowrap px-4 py-3 font-medium">
+        <button type="button" aria-expanded={open} className="inline-flex items-center gap-1.5 hover:text-accent"
+          onClick={(e) => { e.stopPropagation(); onToggle(); }}>
+          {periodLabel(p.period)}
+          <span className="sr-only">{open ? "Hide" : "Show"} its tie-out</span>
+        </button>
+      </td>
       <td className="px-4 py-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone={PERIOD_TONE[p.status] ?? "muted"}>{p.status}</Badge>
@@ -153,7 +179,7 @@ function PeriodRow({ period: p, open, onToggle }: { period: FiledPeriod; open: b
       </td>
       <td className="whitespace-nowrap px-4 py-3 text-xs text-ink-3">{ago(p.last_checked)}</td>
       <td className="px-4 py-3 text-right">
-        <Icon name="chevronDown" className={`ml-auto block h-4 w-4 text-ink-3 transition-transform ${open ? "rotate-180" : ""}`} />
+        <span aria-hidden="true"><Icon name="chevronDown" className={`ml-auto block h-4 w-4 text-ink-3 transition-transform ${open ? "rotate-180" : ""}`} /></span>
       </td>
     </tr>
   );
@@ -197,7 +223,7 @@ function PeriodDetail({ period: p, shell, onDialog }: { period: FiledPeriod; she
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex rounded-lg bg-sunken p-0.5 text-xs">
           {([["filed", "Filed"], ["books", "Books"], ["difference", "Filed − books"]] as const).map(([value, label]) => (
-            <button key={value} onClick={() => setView(value)} disabled={!filed && value !== "books"}
+            <button key={value} onClick={() => setView(value)} disabled={!filed && value !== "books"} aria-pressed={shownView === value}
               className={`rounded-md px-2.5 py-1 transition-colors disabled:opacity-40 ${shownView === value ? "bg-surface font-medium shadow-card" : "text-ink-2 hover:text-ink"}`}>
               {label}
             </button>
@@ -206,10 +232,14 @@ function PeriodDetail({ period: p, shell, onDialog }: { period: FiledPeriod; she
         {boot.can_explain && (
           <div className="flex flex-wrap gap-2">
             {!p.locked && (
-              <button className="btn" onClick={() => onDialog({ kind: "enter", period: p, filed })}>Enter filed Table 4</button>
+              // Held back until the period's figures are in, so the form never opens blank over filed figures.
+              <button className="btn" disabled={!t || loaded.loading} onClick={() => onDialog({ kind: "enter", period: p, filed })}>
+                Enter filed Table 4
+              </button>
             )}
             {p.status === "Gap" && <button className="btn" onClick={() => onDialog({ kind: "explain", period: p })}>Explain gap</button>}
             {!!p.locked && <button className="btn" onClick={() => onDialog({ kind: "reopen", period: p })}>Reopen</button>}
+            {p.status === "Reopened" && <button className="btn" onClick={() => onDialog({ kind: "lock", period: p })}><Icon name="lock" /> Lock again</button>}
           </div>
         )}
       </div>
@@ -248,7 +278,7 @@ function ExplainPeriodDialog({ shell, period, onClose }: { shell: GstShell; peri
     }
   };
   return (
-    <Dialog title={`Explain the gap in ${periodLabel(period.period)}`} onClose={onClose} footer={
+    <Dialog title={`Explain the gap in ${periodLabel(period.period)}`} onClose={onClose} busy={busy} footer={
       <>
         <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button className="btn-primary" onClick={save} disabled={busy || !note.trim()}>{busy ? "Saving…" : "Explain and lock"}</button>
@@ -313,7 +343,7 @@ function EnterFiledDialog({ shell, period, filed, onClose }: { shell: GstShell; 
     ...ROWS_4B.map((r) => ["4B", r, LABEL_4B[r]] as ["4B", string, string]),
   ];
   return (
-    <Dialog wide title={`Filed Table 4 · ${periodLabel(period.period)} · ${period.gstin}`} onClose={onClose} footer={
+    <Dialog wide title={`Filed Table 4 · ${periodLabel(period.period)} · ${period.gstin}`} onClose={onClose} busy={busy} footer={
       <>
         <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button className="btn-primary" onClick={save} disabled={busy || invalid}>{busy ? "Saving…" : "Save and tie out"}</button>

@@ -1,6 +1,6 @@
 // Inter-company GST (group server): each bill one group company booked from another, from the seller's invoice to
 // the buyer's claim: matched, IMS action, in GSTR-2B, claimed. Rows with a failing step are red and come first.
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import { acronym, date, knowCompanies, short } from "../../format";
@@ -36,11 +36,15 @@ export default function GroupChain() {
 
   // The server narrows to a pair only when both companies are chosen; one company alone is filtered here.
   const rows = useMemo(
-    () => (loaded.data?.rows ?? []).filter((r) => !a || b || r.buyer.pan === a || r.seller.pan === a).sort((x, y) =>
+    () => (loaded.data?.rows ?? []).filter((r) => (a && b) || [a, b].every((pan) => !pan || r.buyer.pan === pan || r.seller.pan === pan)).sort((x, y) =>
       (x.state === "red" ? 0 : 1) - (y.state === "red" ? 0 : 1) || (y.bill_date ?? "").localeCompare(x.bill_date ?? "")),
     [loaded.data, a, b],
   );
   const red = rows.filter((r) => r.state === "red").length;
+  const search = useCallback(
+    (r: ChainRow) => [nameOf(r.buyer), nameOf(r.seller), r.bill, r.bill_no, r.matched_sale, r.supplier_gstin, r.buyer_gstin].join(" "),
+    [],
+  );
   const choose = (key: "a" | "b", value: string) => {
     const next = new URLSearchParams(params);
     if (value) next.set(key, value);
@@ -90,7 +94,7 @@ export default function GroupChain() {
           </div>
           {loaded.data.truncated && (
             <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
-              The list is cut short: a company site sends at most 1,500 bills. Choose a pair to see theirs.
+              The list is cut short: the server lists at most 5,000 bills. Choose a pair of companies to see all of theirs.
             </p>
           )}
           <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
@@ -98,7 +102,7 @@ export default function GroupChain() {
               rows={rows}
               columns={COLUMNS}
               rowKey={(r) => `${r.buyer.pan}|${r.bill}`}
-              search={(r) => [nameOf(r.buyer), nameOf(r.seller), r.bill, r.bill_no, r.matched_sale, r.supplier_gstin, r.buyer_gstin].join(" ")}
+              search={search}
               searchPlaceholder="Company, bill, invoice, GSTIN"
               csvName={`inter-company-gst${a ? `-${a}` : ""}${b ? `-${b}` : ""}.csv`}
               rowClass={(r) => (r.state === "red" ? "bg-rose-50/50 dark:bg-rose-500/5" : "")}
@@ -144,11 +148,13 @@ const COLUMNS: Column<ChainRow>[] = [
     render: (r) => <Badge tone={imsTone(r.ims_action)}>{r.ims_action || "Not in IMS"}</Badge>,
   },
   {
-    key: "2b", label: "In 2B", value: (r) => (r.period_2b ? `${periodKey(r.period_2b)} ${periodLabel(r.period_2b)}` : ""), csv: (r) => r.period_2b,
+    key: "2b", label: "In 2B", value: (r) => (r.period_2b ? `${periodKey(r.period_2b)} ${periodLabel(r.period_2b)}` : ""),
+    csv: (r) => (r.period_2b ? periodLabel(r.period_2b) : ""),
     render: (r) => r.period_2b ? <span className="whitespace-nowrap">{periodLabel(r.period_2b)}</span> : <span className="text-xs text-rose-700 dark:text-rose-400">Not in 2B</span>,
   },
   {
-    key: "claimed", label: "Claimed", value: (r) => `${r.status ?? ""} ${periodLabel(r.claimed_in)}`, csv: (r) => [r.status, r.claimed_in].filter(Boolean).join(" "),
+    key: "claimed", label: "Claimed", value: (r) => `${r.status ?? ""} ${periodLabel(r.claimed_in)}`,
+    csv: (r) => [r.status, r.claimed_in && periodLabel(r.claimed_in)].filter(Boolean).join(" "),
     render: (r) => r.status === "Claimed"
       ? <Badge tone="good">{periodLabel(r.claimed_in)}</Badge>
       : <span className="text-xs text-ink-2">{r.status || "—"}</span>,

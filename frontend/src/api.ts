@@ -251,8 +251,12 @@ export interface Answer {
   draft?: Draft;
 }
 
+/** The event `call` sends with the messages Frappe adds to a successful answer (msgprint), for a page to show. */
+export const SERVER_MESSAGE = "ai-server-message";
+
 /** Call a whitelisted method of the app (`method` without the `accounts_intelligence.` prefix). Empty params are
- * left out. A failed call throws the server's message. */
+ * left out. A failed call throws the server's message; messages that come with a successful answer are sent as a
+ * SERVER_MESSAGE event. */
 export async function call<T>(method: string, params: Record<string, string | undefined>, post = false): Promise<T> {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (value) query.set(key, value);
@@ -268,6 +272,8 @@ export async function call<T>(method: string, params: Record<string, string | un
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(serverMessage(body) || `The server answered ${response.status}.`);
+  const said = serverMessage({ _server_messages: body._server_messages });
+  if (said) window.dispatchEvent(new CustomEvent(SERVER_MESSAGE, { detail: said }));
   return body.message as T;
 }
 
@@ -277,16 +283,21 @@ declare global {
   }
 }
 
+/** HTML from the server as plain text: tags dropped, entities such as &amp; or &#39; decoded. */
+function plainText(html: string) {
+  return (new DOMParser().parseFromString(html, "text/html").documentElement.textContent ?? "").trim();
+}
+
 /** The message Frappe puts in _server_messages, or the exception's last line. */
 function serverMessage(body: { _server_messages?: string; exception?: string }): string {
   try {
     const messages = JSON.parse(body._server_messages || "[]") as string[];
-    const text = messages.map((m) => JSON.parse(m).message as string).join(" ");
-    if (text) return text.replace(/<[^>]+>/g, "");
+    const text = messages.map((m) => plainText(String(JSON.parse(m).message ?? ""))).filter(Boolean).join(" ");
+    if (text) return text;
   } catch {
     // Not every error carries readable messages; fall back to the exception.
   }
-  return body.exception?.split(":").slice(1).join(":").trim() || "";
+  return plainText(body.exception?.split(":").slice(1).join(":") || "");
 }
 
 export const getDashboard = (period: Period) => call<Dashboard>("reconcile.dashboard", { ...period });

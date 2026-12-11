@@ -152,6 +152,10 @@ export interface BillDetail extends Omit<Row, "document"> {
   steps: Step[];
   refusal: string | null;
   document: InwardDoc | null;
+  /** The bill's whole tax per head, ineligible items too: what GSTR-2B shows (R9 compares the two). */
+  tax: Heads;
+  /** The GSTR-2B document's heads with our sign (credit notes negative), or null with no document. */
+  document_amounts: Heads | null;
   log: LogRow[];
 }
 
@@ -196,6 +200,8 @@ export interface RedItem {
   reference_doctype: string;
   reference_name: string;
   bill: string | null;
+  /** Purchase Invoice, Bill of Entry or ISD Recipient Invoice: the bill's doctype, when there is a bill. */
+  bill_doctype: string | null;
   document: string | null;
   amounts: Heads;
   message: string;
@@ -285,6 +291,8 @@ export const reopenReview = (review: string) => call<null>(m("reopen"), { review
 export const explainPeriod = (gstin: string, period: string, note: string) =>
   call<null>(m("explain_period"), { gstin, period, note }, true);
 export const reopenPeriod = (gstin: string, period: string) => call<null>(m("reopen_period"), { gstin, period }, true);
+/** Tie a reopened period out again with its stored filed figures; it locks if it ties. Returns its status. */
+export const lockPeriod = (gstin: string, period: string) => call<string>(m("lock_period"), { gstin, period }, true);
 export const setFiledFigures = (gstin: string, period: string, figures: { "4A": Record<Row4A, Heads>; "4B": Record<Row4B, Heads> }) =>
   call<string>(m("set_filed_figures"), { gstin, period, figures: JSON.stringify(figures) }, true);
 

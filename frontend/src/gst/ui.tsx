@@ -1,5 +1,5 @@
 // Small building blocks of the GST pages: badges, dialogs, tiles and the period and GSTIN pickers.
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router-dom";
 import Icon from "../components/Icon";
 import type { Boot, ReadyBoot, Tile } from "./api";
@@ -27,28 +27,70 @@ export function PageHead({ title, caption, children }: { title: string; caption?
   );
 }
 
-/** A modal dialog: Escape or a click outside closes it. */
-export function Dialog({ title, onClose, children, footer, wide }: {
-  title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean;
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Keep keyboard focus inside `ref` while it is mounted: focus its first control (or `first()`), cycle Tab and
+ * Shift+Tab within it, and give focus back to what had it before on close. */
+export function useFocusTrap(ref: RefObject<HTMLElement>, first?: () => HTMLElement | null | undefined) {
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const controls = () => [...node.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.getClientRects().length > 0);
+    (first?.() ?? controls()[0] ?? node).focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const list = controls();
+      if (!list.length) {
+        e.preventDefault();
+        return;
+      }
+      const head = list[0];
+      const tail = list[list.length - 1];
+      if (e.shiftKey && document.activeElement === head) {
+        e.preventDefault();
+        tail.focus();
+      } else if (!e.shiftKey && document.activeElement === tail) {
+        e.preventDefault();
+        head.focus();
+      }
+    };
+    node.addEventListener("keydown", onKey);
+    return () => {
+      node.removeEventListener("keydown", onKey);
+      if (before?.isConnected) before.focus();
+    };
+    // Runs once per opening: the dialog's content changes, its frame does not.
+  }, []);
+}
+
+/** A modal dialog: Escape or a click outside closes it, except while `busy` (a call is on its way). Focus moves to
+ * its first field (or its first button), stays inside, and goes back on close. */
+export function Dialog({ title, onClose, children, footer, wide, busy = false }: {
+  title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; busy?: boolean;
 }) {
   const id = useId();
+  const frame = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const foot = useRef<HTMLDivElement>(null);
+  useFocusTrap(frame, () => body.current?.querySelector<HTMLElement>(FOCUSABLE) ?? foot.current?.querySelector<HTMLElement>(FOCUSABLE));
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, busy]);
   return (
-    <div className="fixed inset-0 z-[60] flex items-end justify-center p-3 sm:items-center" role="dialog" aria-modal="true" aria-labelledby={id}>
-      <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-[2px]" onClick={onClose} />
-      <div className={`card relative flex max-h-[90vh] w-full flex-col shadow-pop ${wide ? "max-w-3xl" : "max-w-md"}`}>
+    <div className="fixed inset-0 z-[60] flex items-end justify-center p-3 sm:items-center" role="dialog" aria-modal="true" aria-labelledby={id} aria-busy={busy}>
+      <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-[2px]" onClick={busy ? undefined : onClose} />
+      <div ref={frame} tabIndex={-1} className={`card relative flex max-h-[90vh] w-full flex-col shadow-pop outline-none ${wide ? "max-w-3xl" : "max-w-md"}`}>
         <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
           <h2 id={id} className="font-semibold tracking-tight">{title}</h2>
-          <button className="rounded-md p-1 text-ink-3 hover:bg-sunken hover:text-ink" onClick={onClose} aria-label="Close">
+          <button className="rounded-md p-1 text-ink-3 hover:bg-sunken hover:text-ink disabled:opacity-40" onClick={onClose} disabled={busy} aria-label="Close">
             <Icon name="close" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-sm">{children}</div>
-        {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-line px-4 py-3">{footer}</div>}
+        <div ref={body} className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-sm">{children}</div>
+        {footer && <div ref={foot} className="flex flex-wrap justify-end gap-2 border-t border-line px-4 py-3">{footer}</div>}
       </div>
     </div>
   );

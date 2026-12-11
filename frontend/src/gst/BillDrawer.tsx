@@ -1,6 +1,6 @@
 // The bill drawer: a bill's register state, the steps of its chain with why each passes or fails, the supplier's
 // document, the history of its register, and the actions allowed for it.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLoad } from "../api";
 import Icon from "../components/Icon";
 import { ago, date } from "../format";
@@ -10,7 +10,7 @@ import {
   HEAD_LABEL, IMS_URL, STEP_LABEL, amount, deskUrl, humanize, imsTone, isBill, periodLabel, rupees, taxOf,
 } from "./format";
 import type { BillRef, GstShell } from "./GstLayout";
-import { Badge } from "./ui";
+import { Badge, useFocusTrap } from "./ui";
 
 type Open = "claim" | "unclaim" | "defer" | null;
 
@@ -21,6 +21,8 @@ export default function BillDrawer({ bill, shell, onClose }: { bill: BillRef; sh
     `${bill.doctype}|${bill.name}|${shell.version}`,
   );
   const [open, setOpen] = useState<Open>(null);
+  const panel = useRef<HTMLElement>(null);
+  useFocusTrap(panel);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !open && onClose();
@@ -32,7 +34,7 @@ export default function BillDrawer({ bill, shell, onClose }: { bill: BillRef; sh
   return (
     <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label={`${bill.doctype} ${bill.name}`}>
       <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-[2px]" onClick={onClose} />
-      <aside className="absolute inset-y-0 right-0 flex w-full max-w-xl flex-col border-l border-line bg-surface shadow-pop">
+      <aside ref={panel} tabIndex={-1} className="absolute inset-y-0 right-0 flex w-full max-w-xl flex-col border-l border-line bg-surface shadow-pop outline-none">
         <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
           <div className="min-w-0">
             <div className="caps">{bill.doctype}</div>
@@ -154,7 +156,9 @@ function statusTone(status: string) {
 
 function Detail({ data, row }: { data: BillDetail; row?: Row }) {
   const doc = data.document;
-  const differs = doc && HEADS.some((h) => Math.abs((doc[h] ?? 0) - (data[h] ?? 0)) >= 1);
+  // As R9 compares: GSTR-2B (credit notes negative) against the bill's whole tax, ₹1 or more on any head.
+  const portal = data.document_amounts;
+  const differs = !!portal && HEADS.some((h) => Math.abs((portal[h] ?? 0) - (data.tax?.[h] ?? 0)) >= 1);
   const ready = row?.ready_for;
   return (
     <>
@@ -178,10 +182,16 @@ function Detail({ data, row }: { data: BillDetail; row?: Row }) {
 
       <Section title="ITC">
         <HeadTable rows={[
-          ["This bill", data],
-          ...(doc ? [["Supplier's document", doc, differs ? "text-amber-700 dark:text-amber-400" : undefined] as [string, Heads, string?]] : []),
+          ["Bill's tax", data.tax ?? data],
+          ...(portal ? [["In GSTR-2B", portal, differs ? "text-amber-700 dark:text-amber-400" : undefined] as [string, Heads, string?]] : []),
+          ["Eligible ITC", data],
         ]} />
-        {differs && <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">The supplier's document differs by ₹1 or more on a head.</p>}
+        {differs && (
+          <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+            GSTR-2B differs from the bill's tax by ₹1 or more on a head{data.status === "Claimed" ? " (red R9)" : ""}.
+          </p>
+        )}
+        <p className="mt-1 text-xs text-ink-3">Eligible ITC leaves out ineligible items (17(5) and others); GSTR-2B shows the supplier's whole tax.</p>
       </Section>
 
       <Section title="Register">

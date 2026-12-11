@@ -10,9 +10,11 @@ import { periodLabel, RULES } from "./format";
 import type { GstShell } from "./GstLayout";
 import { Dialog, ErrorText } from "./ui";
 
-/** Ask before doing something; `run` throwing keeps the dialog open with the server's message. */
-export function ConfirmDialog({ title, children, confirm, danger, run, onClose }: {
-  title: string; children: ReactNode; confirm: string; danger?: boolean; run: () => Promise<void>; onClose: () => void;
+/** Ask before doing something; `run` throwing keeps the dialog open with the server's message. `disabled` holds
+ * the confirm button back, such as while the dialog's own figures load. */
+export function ConfirmDialog({ title, children, confirm, danger, disabled, run, onClose }: {
+  title: string; children: ReactNode; confirm: string; danger?: boolean; disabled?: boolean; run: () => Promise<void>;
+  onClose: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -28,11 +30,11 @@ export function ConfirmDialog({ title, children, confirm, danger, run, onClose }
     }
   };
   return (
-    <Dialog title={title} onClose={onClose} footer={
+    <Dialog title={title} onClose={onClose} busy={busy} footer={
       <>
         <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-        <button className={danger ? "btn border-rose-300 text-rose-700 dark:border-rose-500/40 dark:text-rose-300" : "btn-primary"}
-          onClick={go} disabled={busy}>
+        <button className={danger ? "btn border-rose-300 text-rose-700 dark:border-rose-500/40 dark:text-rose-300" : "btn-primary disabled:opacity-50"}
+          onClick={go} disabled={busy || disabled}>
           {busy ? "Working…" : confirm}
         </button>
       </>
@@ -43,11 +45,13 @@ export function ConfirmDialog({ title, children, confirm, danger, run, onClose }
   );
 }
 
-/** Tell the person what went through and what was refused, then load the data again. */
-export function report(shell: GstShell, outcome: Outcome, done: string) {
+/** Tell the person what went through and what was refused, then load the data again. `nothing` is said when the
+ * server found nothing to do. */
+export function report(shell: GstShell, outcome: Outcome, done: string, nothing = "Nothing was changed.") {
   const refused = Object.entries(outcome.refused ?? {});
   const through = (outcome.claimed ?? outcome.unclaimed ?? []).length;
-  if (!refused.length) shell.notify({ tone: "good", text: done });
+  if (!through && !refused.length) shell.notify({ tone: "good", text: nothing });
+  else if (!refused.length) shell.notify({ tone: "good", text: done });
   else {
     shell.notify({
       tone: "bad",
@@ -100,7 +104,8 @@ export function DeferDialog({ shell, bill, onClose }: { shell: GstShell; bill: B
     setBusy(true);
     setError("");
     try {
-      await deferBill(bill.doctype, bill.name, reason, note.trim());
+      // No reason, no note: clearing the reason clears both.
+      await deferBill(bill.doctype, bill.name, reason, reason ? note.trim() : "");
       shell.notify({ tone: "good", text: reason ? `${bill.name} deferred: ${reason}.` : `${bill.name}'s defer reason is cleared.` });
       shell.refresh();
       onClose();
@@ -110,7 +115,7 @@ export function DeferDialog({ shell, bill, onClose }: { shell: GstShell; bill: B
     }
   };
   return (
-    <Dialog title={`Defer ${bill.name}`} onClose={onClose} footer={
+    <Dialog title={`Defer ${bill.name}`} onClose={onClose} busy={busy} footer={
       <>
         <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button className="btn-primary" onClick={save} disabled={busy || needsNote || (!reason && !bill.defer_reason)}>
@@ -122,15 +127,15 @@ export function DeferDialog({ shell, bill, onClose }: { shell: GstShell; bill: B
         <p className="text-ink-2">Why is this bill not claimed yet? The reason shows on the bill and in the Claims list.</p>
         <label className="block space-y-1">
           <span className="caps">Reason</span>
-          <select className="field w-full" value={reason} onChange={(e) => setReason(e.target.value)}>
-            <option value="">{bill.defer_reason ? "No reason (clear it)" : "Choose a reason…"}</option>
+          <select className="field w-full" value={reason} onChange={(e) => { setReason(e.target.value); if (!e.target.value) setNote(""); }}>
+            <option value="">{bill.defer_reason ? "No reason (clear it and its note)" : "Choose a reason…"}</option>
             {DEFER_REASONS.map((r) => <option key={r} value={r}>{r}</option>)}
           </select>
         </label>
         <label className="block space-y-1">
           <span className="caps">Note{reason === "Other" ? " (required)" : ""}</span>
-          <textarea className="field h-20 w-full py-1.5" maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)}
-            placeholder="What is awaited, and from whom" />
+          <textarea className="field h-20 w-full py-1.5 disabled:opacity-50" maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)}
+            disabled={!reason} placeholder={reason ? "What is awaited, and from whom" : "Choose a reason first"} />
         </label>
       </div>
       <ErrorText>{error}</ErrorText>
@@ -158,7 +163,7 @@ export function ExplainDialog({ shell, item, onClose }: { shell: GstShell; item:
     }
   };
   return (
-    <Dialog title={`Explain ${item.code} · ${item.reference_name}`} onClose={onClose} footer={
+    <Dialog title={`Explain ${item.code} · ${item.reference_name}`} onClose={onClose} busy={busy} footer={
       <>
         <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button className="btn-primary" onClick={save} disabled={busy || !reason || !note.trim()}>{busy ? "Saving…" : "Explain"}</button>

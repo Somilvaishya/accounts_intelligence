@@ -44,9 +44,13 @@ export function quarter(period: string) {
   return { label: `${MONTHS[first - 1]}–${MONTHS[first + 1]} ${period.slice(2)}`, from, to };
 }
 
+// A period standing alone in a server message: six digits MMYYYY (month 01-12, year 2017-2099), not part of a
+// word, a bill number ("SI/112026", "INV-112026-1") or an amount ("112050.00", "₹112050").
+const STANDALONE_PERIOD = /(?<![A-Za-z0-9/₹-])(0[1-9]|1[0-2])(20(?:1[7-9]|[2-9]\d))(?![A-Za-z0-9/-]|\.\d)/g;
+
 /** "Filed GSTR-3B 042026 figures…" → "Filed GSTR-3B Apr 2026 figures…": periods inside server messages. */
 export const humanize = (text: string | null | undefined) =>
-  (text ?? "").replace(/(?<![\w/-])(0[1-9]|1[0-2])(20\d{2})(?![\w/-])/g, (_, m: string, y: string) => `${MONTHS[Number(m) - 1]} ${y}`);
+  (text ?? "").replace(STANDALONE_PERIOD, (_, m: string, y: string) => `${MONTHS[Number(m) - 1]} ${y}`);
 
 const twoPlaces = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const whole = new Intl.NumberFormat("en-IN");

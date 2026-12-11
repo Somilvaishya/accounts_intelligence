@@ -1,13 +1,13 @@
 // Claims: the bills of each register state, with their totals by class, the unclaimed ones grouped by the step
 // they are stuck at and by defer reason, bulk "claim all ready", GSTR-3B Table 4 from the register, and a table
 // of the bills with a filter under every column.
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message } from "../../Layout";
-import { HEADS, TABS, claimReady, getClaims, type Boot, type Row, type Tab } from "../../gst/api";
+import { HEADS, ROWS_4A, TABS, claimReady, getClaims, getTable4, type Boot, type Row, type Tab } from "../../gst/api";
 import {
   ClaimDialog, ConfirmDialog, DeferDialog, UnclaimDialog, bootGate, readyBoot, report, whenBoot,
 } from "../../gst/actions";
@@ -16,7 +16,7 @@ import {
   HEAD_LABEL, IMS_URL, STEP_LABEL, addHeads, amount, byPeriod, count, deskUrl, humanize, imsTone, periodKey, periodLabel,
   bills, rupees, taxOf, zeroHeads,
 } from "../../gst/format";
-import { useGst, type GstShell } from "../../gst/GstLayout";
+import { useGst, type BillRef, type GstShell } from "../../gst/GstLayout";
 import Table4Panel from "../../gst/Table4";
 import { Badge, GstinPicker, PageHead, PeriodPicker, rangeLabel } from "../../gst/ui";
 
@@ -24,7 +24,7 @@ type Dialog =
   | { kind: "claim"; row: Row; period: string }
   | { kind: "unclaim"; row: Row }
   | { kind: "defer"; row: Row }
-  | { kind: "ready"; gstin: string; period: string; bills: number; tax: number };
+  | { kind: "ready"; gstin: string; period: string };
 
 const OTHER_STEP = 0;
 
@@ -60,8 +60,16 @@ export default function Claims() {
   const group = tab === "Unclaimed" ? params.get("group") ?? "" : "";
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const loaded = useLoad(
-    () => whenBoot(shell, () => getClaims(tab, gstin, range.from, range.to)),
+    () => whenBoot(shell, () => getClaims(tab, gstin, range.from, range.to).then((data) => ({ tab, data }))),
     `${tab}|${gstin}|${range.from}|${range.to}|${shell.version}|${!!boot}`,
+  );
+  // Another tab's rows are never shown under this one while its own load.
+  const data = loaded.data?.tab === tab ? loaded.data.data : undefined;
+  const { openBill } = shell;
+  const columns = useMemo(() => (boot ? columnsFor(tab, boot, openBill) : []), [tab, boot, openBill]);
+  const search = useCallback(
+    (r: Row) => [r.name, r.bill_no, r.supplier, r.supplier_name, r.supplier_gstin, r.gstin, r.cls, r.document, r.defer_reason, r.why].join(" "),
+    [],
   );
 
   const set = (values: Record<string, string>) => {
@@ -73,11 +81,11 @@ export default function Claims() {
     setParams(next, { replace: true });
   };
 
-  const rows = useMemo(() => loaded.data?.rows ?? [], [loaded.data]);
+  const rows = useMemo(() => data?.rows ?? [], [data]);
   const shown = useMemo(() => rows.filter((r) => inGroup(r, group)), [rows, group]);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
-  const fresh = loaded.data && !loaded.loading;
+  const fresh = !!data && !loaded.loading;
 
   return (
     <div className="space-y-5">
@@ -89,27 +97,27 @@ export default function Claims() {
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex rounded-lg bg-sunken p-0.5">
           {(["Claimed", "Unclaimed"] as const).map((t) => (
-            <button key={t} onClick={() => set({ tab: t, group: "" })}
+            <button key={t} onClick={() => set({ tab: t, group: "" })} aria-pressed={tab === t}
               className={`rounded-md px-4 py-1.5 text-sm transition-colors ${tab === t ? "bg-surface font-medium shadow-card" : "text-ink-2 hover:text-ink"}`}>
-              {t}{tab === t && loaded.data ? <span className="ml-1.5 tabular-nums text-ink-3">{count(loaded.data.totals.count)}</span> : null}
+              {t}{tab === t && data ? <span className="ml-1.5 tabular-nums text-ink-3">{count(data.totals.count)}</span> : null}
             </button>
           ))}
         </div>
         {(["Not claimable", "Portal only"] as const).map((t) => (
-          <button key={t} onClick={() => set({ tab: t, group: "" })}
+          <button key={t} onClick={() => set({ tab: t, group: "" })} aria-pressed={tab === t}
             className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${tab === t ? "bg-accent text-white" : "bg-sunken text-ink-2 hover:text-ink"}`}>
-            {t}{tab === t && loaded.data ? <span className="ml-1 tabular-nums opacity-70">{count(loaded.data.totals.count)}</span> : null}
+            {t}{tab === t && data ? <span className="ml-1 tabular-nums opacity-70">{count(data.totals.count)}</span> : null}
           </button>
         ))}
       </div>
 
       {loaded.error && <Message tone="error">{loaded.error}</Message>}
-      {!loaded.error && !loaded.data && <Message>Loading…</Message>}
-      {loaded.data && (
+      {!loaded.error && !data && <Message>Loading…</Message>}
+      {data && (
         <div className={`space-y-5 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
           {tab === "Unclaimed" && (
             <>
-              <ReadyPanel boot={boot} rows={rows} onClaim={(g, period, bills, tax) => setDialog({ kind: "ready", gstin: g, period, bills, tax })} />
+              <ReadyPanel boot={boot} rows={rows} canClaim={!!boot.can_act && fresh} onClaim={(g, period) => setDialog({ kind: "ready", gstin: g, period })} />
               <Groups rows={rows} group={group} onGroup={(g) => set({ group: g === group ? "" : g })} />
             </>
           )}
@@ -125,12 +133,12 @@ export default function Claims() {
             )}
             <DataTable
               rows={shown}
-              columns={columnsFor(tab, boot)}
+              columns={columns}
               rowKey={(r) => `${r.doctype}|${r.name}`}
-              search={(r) => [r.name, r.bill_no, r.supplier, r.supplier_name, r.supplier_gstin, r.gstin, r.cls, r.document, r.defer_reason, r.why].join(" ")}
+              search={search}
               searchPlaceholder="Bill, supplier, GSTIN, reason"
               csvName={`gst-${tab.toLowerCase().replace(/ /g, "-")}${gstin ? `-${gstin}` : ""}.csv`}
-              onRowClick={(r) => shell.openBill({ doctype: r.doctype, name: r.name, row: r })}
+              onRowClick={(r) => openBill({ doctype: r.doctype, name: r.name, row: r })}
               actions={(r) => <RowActions row={r} canAct={!!boot.can_act && !!fresh} onDialog={setDialog} />}
               resetKey={tab}
               empty={emptyText(tab)}
@@ -167,14 +175,32 @@ function Dialogs({ dialog, shell, onClose }: { dialog: Dialog; shell: GstShell; 
   if (dialog.kind === "claim") return <ClaimDialog shell={shell} bill={dialog.row} period={dialog.period} onClose={onClose} />;
   if (dialog.kind === "unclaim") return <UnclaimDialog shell={shell} bill={dialog.row} period={dialog.row.claimed_in} onClose={onClose} />;
   if (dialog.kind === "defer") return <DeferDialog shell={shell} bill={dialog.row} onClose={onClose} />;
-  const state = shell.boot?.gstins.find((g) => g.gstin === dialog.gstin)?.state;
+  return <ClaimReadyDialog shell={shell} gstin={dialog.gstin} period={dialog.period} onClose={onClose} />;
+}
+
+/** "Claim all ready": the server claims every bill of the GSTIN ready for the period, whatever range is shown, so
+ * the totals come from the register's Table 4 for that GSTIN and period, not from the rows on screen. */
+function ClaimReadyDialog({ shell, gstin, period, onClose }: { shell: GstShell; gstin: string; period: string; onClose: () => void }) {
+  const table = useLoad(() => getTable4(gstin, period), `${gstin}|${period}`);
+  const state = shell.boot?.gstins.find((g) => g.gstin === gstin)?.state;
+  const total = table.data ? ROWS_4A.reduce((t, r) => t + taxOf(table.data!.ready[r]), 0) : null;
+  const label = periodLabel(period);
   return (
-    <ConfirmDialog title={`Claim all ready for 3B ${periodLabel(dialog.period)}`} confirm={`Claim ${bills(dialog.bills)}`} onClose={onClose}
-      run={async () => report(shell, await claimReady(dialog.gstin, dialog.period),
-        `Every bill of ${dialog.gstin} ready for GSTR-3B ${periodLabel(dialog.period)} is claimed.`)}>
+    <ConfirmDialog title={`Claim all ready for 3B ${label}`} confirm={`Claim all ready for 3B ${label}`} onClose={onClose}
+      disabled={!table.data}
+      run={async () => {
+        const outcome = await claimReady(gstin, period);
+        report(shell, outcome, `${bills(outcome.claimed?.length ?? 0)} of ${gstin} claimed in GSTR-3B ${label}.`,
+          `Nothing was ready for GSTR-3B ${label}: no bill was claimed.`);
+      }}>
       <p>
-        Claim the <b>{bills(dialog.bills)}</b> of {state} <span className="tabular-nums">{dialog.gstin}</span> that
-        are ready for GSTR-3B <b>{periodLabel(dialog.period)}</b>, <b className="tabular-nums">{rupees(dialog.tax)}</b> of tax?
+        Claim every bill of {state} <span className="tabular-nums">{gstin}</span> that is ready for GSTR-3B <b>{label}</b>,
+        whatever period range is shown here?
+      </p>
+      <p className="mt-2">
+        {table.error ? <span className="text-rose-700 dark:text-rose-400">{table.error}</span>
+          : total == null ? <span className="text-ink-3">Working out the tax they carry…</span>
+          : <>Together they carry <b className="tabular-nums">{rupees(total)}</b> of ITC (Table 4A from the register).</>}
       </p>
       <p className="mt-2 text-ink-3">Each bill is checked again; any the server refuses are listed afterwards with why.</p>
     </ConfirmDialog>
@@ -217,7 +243,9 @@ function RowActions({ row, canAct, onDialog }: { row: Row; canAct: boolean; onDi
 }
 
 /** Every GSTIN × period with bills ready to claim, and the button that claims them all. */
-function ReadyPanel({ boot, rows, onClaim }: { boot: Boot; rows: Row[]; onClaim: (gstin: string, period: string, bills: number, tax: number) => void }) {
+function ReadyPanel({ boot, rows, canClaim, onClaim }: {
+  boot: Boot; rows: Row[]; canClaim: boolean; onClaim: (gstin: string, period: string) => void;
+}) {
   const ready = new Map<string, { gstin: string; period: string; bills: number; tax: number }>();
   for (const r of rows) {
     if (!r.ready_for) continue;
@@ -233,16 +261,19 @@ function ReadyPanel({ boot, rows, onClaim }: { boot: Boot; rows: Row[]; onClaim:
   return (
     <section className="card p-4">
       <h2 className="font-semibold tracking-tight">Ready to claim</h2>
-      <p className="mb-3 text-xs text-ink-3">Bills that pass every step for a GSTR-3B period. Claim them one by one in the table, or all at once here.</p>
+      <p className="mb-3 text-xs text-ink-3">
+        Bills of the range shown that pass every step for a GSTR-3B period. Claim them one by one in the table, or every
+        bill of the GSTIN ready for that period at once here.
+      </p>
       <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
         {list.map((e) => (
           <div key={`${e.gstin}|${e.period}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line px-3 py-2">
             <div className="min-w-0 text-sm">
               <div className="font-medium">{state(e.gstin)} · 3B {periodLabel(e.period)}</div>
-              <div className="text-xs tabular-nums text-ink-3">{bills(e.bills)} · {rupees(e.tax)}</div>
+              <div className="text-xs tabular-nums text-ink-3">{bills(e.bills)} in this range · {rupees(e.tax)}</div>
             </div>
             {boot.can_act && (
-              <button className="btn-primary h-7 px-2.5 text-xs" onClick={() => onClaim(e.gstin, e.period, e.bills, e.tax)}>
+              <button className="btn-primary h-7 px-2.5 text-xs disabled:opacity-50" disabled={!canClaim} onClick={() => onClaim(e.gstin, e.period)}>
                 Claim all ready for 3B {periodLabel(e.period)}
               </button>
             )}
@@ -354,7 +385,14 @@ const csvPeriod = (p: string | null | undefined) => (p ? periodLabel(p) : "");
 
 const periodValue = (p: string | null | undefined) => (p ? `${/^\d{6}$/.test(p) ? periodKey(p) : p} ${periodLabel(p)}` : "");
 
-function columnsFor(tab: Tab, boot: Boot): Column<Row>[] {
+function columnsFor(tab: Tab, boot: Boot, open: (bill: BillRef) => void): Column<Row>[] {
+  // The name opens the drawer from the keyboard too; the row's own click does the same with the mouse.
+  const opener = (r: Row, text: string) => (
+    <button type="button" className="text-left font-medium text-accent hover:underline"
+      onClick={(e) => { e.stopPropagation(); open({ doctype: r.doctype, name: r.name, row: r }); }}>
+      {text}
+    </button>
+  );
   const state = (g: string) => boot.gstins.find((x) => x.gstin === g)?.state ?? "";
   const amounts: Column<Row>[] = [
     ...HEADS.map((h): Column<Row> => ({ key: h, label: HEAD_LABEL[h], amount: true, value: (r) => r[h] })),
@@ -392,11 +430,19 @@ function columnsFor(tab: Tab, boot: Boot): Column<Row>[] {
     return [
       {
         key: "doc_no", label: "Document", value: (r) => `${r.bill_no ?? ""} ${r.name}`, csv: (r) => r.bill_no,
-        render: (r) => <><div className="font-medium text-accent">{r.bill_no || r.name}</div><div className="text-xs text-ink-3">{r.name}</div></>,
+        render: (r) => <><div>{opener(r, r.bill_no || r.name)}</div><div className="text-xs text-ink-3">{r.name}</div></>,
       },
       { key: "name", label: "GST Inward Supply", value: (r) => r.name, hidden: true },
       billDate,
-      { key: "supplier_gstin", label: "Supplier GSTIN", value: (r) => r.supplier_gstin, className: "tabular-nums" },
+      {
+        key: "supplier", label: "Supplier", value: (r) => `${r.supplier_name ?? r.supplier ?? ""} ${r.supplier_gstin ?? ""}`,
+        csv: (r) => r.supplier_name ?? r.supplier,
+        render: (r) => (
+          <><div className="max-w-[12rem] truncate" title={r.supplier_name ?? r.supplier ?? ""}>{r.supplier_name ?? r.supplier ?? "—"}</div>
+            <div className="text-xs tabular-nums text-ink-3">{r.supplier_gstin}</div></>
+        ),
+      },
+      { key: "supplier_gstin", label: "Supplier GSTIN", value: (r) => r.supplier_gstin, hidden: true },
       ours,
       { key: "cls", label: "Type", value: (r) => r.cls },
       {
@@ -419,7 +465,7 @@ function columnsFor(tab: Tab, boot: Boot): Column<Row>[] {
       key: "bill", label: "Bill", value: (r) => `${r.name} ${r.bill_no ?? ""}`, csv: (r) => r.name, className: "min-w-[9rem]",
       render: (r) => (
         <>
-          <div className="font-medium text-accent">{r.name}</div>
+          <div>{opener(r, r.name)}</div>
           <div className="text-xs text-ink-3">{r.bill_no}{r.doctype !== "Purchase Invoice" ? ` · ${r.doctype}` : ""}{r.is_return ? " · debit note" : ""}</div>
         </>
       ),

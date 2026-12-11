@@ -243,10 +243,12 @@ export function Message({ tone = "muted", children }: { tone?: "muted" | "error"
 /** Turn rows into a CSV file and hand it to the browser. */
 export function downloadCsv(name: string, rows: (string | number | null | undefined)[][]) {
   const cell = (value: string | number | null | undefined) => {
-    const text = value == null ? "" : String(value);
-    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    // Text a spreadsheet would run as a formula is kept as text; numbers keep their sign.
+    const text = value == null ? "" : typeof value === "string" && /^[=+\-@\t\r]/.test(value) ? `'${value}` : String(value);
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
-  const blob = new Blob([rows.map((row) => row.map(cell).join(",")).join("\n")], { type: "text/csv" });
+  // The byte-order mark tells Excel the file is UTF-8, so ₹ and names in other scripts survive.
+  const blob = new Blob(["\ufeff" + rows.map((row) => row.map(cell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
   link.download = name;

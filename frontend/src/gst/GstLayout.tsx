@@ -3,17 +3,17 @@
 // and has no assistant panel.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useOutletContext, useSearchParams } from "react-router-dom";
-import { useLoad } from "../api";
+import { SERVER_MESSAGE, useLoad } from "../api";
 import Icon, { type IconName } from "../components/Icon";
 import { acronym } from "../format";
 import { getBoot, type Boot, type Row } from "./api";
 import BillDrawer from "./BillDrawer";
-import { IMS_URL, humanize } from "./format";
+import { IMS_URL, humanize, isPeriod } from "./format";
 import SectionSwitch, { BOTH_SECTIONS, IS_SERVER } from "./SectionSwitch";
 import type { Range } from "./ui";
 
 export interface Notice {
-  tone: "good" | "bad";
+  tone: "good" | "bad" | "info";
   text: string;
   /** Such as the bills refused, with why. */
   details?: [string, string][];
@@ -59,13 +59,38 @@ export default function GstLayout() {
   const [version, setVersion] = useState(0);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [bill, setBill] = useState<BillRef | null>(null);
+  // What the server said alongside a successful answer (Frappe's msgprint), shown until dismissed.
+  const [said, setSaid] = useState<string | null>(null);
   const { pathname } = useLocation();
-  // A notice belongs to the page its action was taken on.
-  useEffect(() => setNotice(null), [pathname]);
+  // A notice, a server message and the bill drawer belong to the page they were opened on.
+  useEffect(() => {
+    setNotice(null);
+    setSaid(null);
+    setBill(null);
+    setMenu(false);
+  }, [pathname]);
+  useEffect(() => {
+    const onSaid = (e: Event) => setSaid((e as CustomEvent<string>).detail);
+    window.addEventListener(SERVER_MESSAGE, onSaid);
+    return () => window.removeEventListener(SERVER_MESSAGE, onSaid);
+  }, []);
+  // Escape closes the sidebar on a phone.
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setMenu(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menu]);
 
+  // Only a GSTIN of the company and real MMYYYY periods are taken from the address; anything else is ignored.
   const known = boot.data?.gstins.map((g) => g.gstin) ?? [];
-  const gstin = known.includes(params.get("gstin") ?? "") ? params.get("gstin")! : "";
-  const range: Range = { from: params.get("from") || undefined, to: params.get("to") || undefined };
+  const asked = params.get("gstin") ?? "";
+  const gstin = known.includes(asked) ? asked : "";
+  const period = (key: string) => {
+    const value = params.get(key);
+    return isPeriod(value) ? value : undefined;
+  };
+  const range: Range = { from: period("from"), to: period("to") };
 
   const update = (values: Record<string, string | undefined>) => {
     const next = new URLSearchParams(params);
@@ -76,7 +101,9 @@ export default function GstLayout() {
     setParams(next, { replace: true });
   };
   const kept = new URLSearchParams();
-  for (const key of KEPT) if (params.get(key)) kept.set(key, params.get(key)!);
+  // Before the boot data is in, the GSTIN cannot be checked yet: keep it as asked so links do not drop it.
+  const valid: Record<(typeof KEPT)[number], string | undefined> = { gstin: boot.data ? gstin : asked, from: range.from, to: range.to };
+  for (const key of KEPT) if (valid[key]) kept.set(key, valid[key]!);
   const query = kept.toString() ? `?${kept}` : "";
   const link = (path: string, extra: Record<string, string | undefined> = {}) => {
     const q = new URLSearchParams(kept);
@@ -98,7 +125,7 @@ export default function GstLayout() {
 
       <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-canvas/80 px-4 backdrop-blur-xl lg:px-6">
         <div className="flex min-w-0 items-center gap-3">
-          <button className="rounded-md p-1.5 text-ink-2 hover:bg-sunken lg:hidden" onClick={() => setMenu(true)} aria-label="Menu">
+          <button className="rounded-md p-1.5 text-ink-2 hover:bg-sunken lg:hidden" onClick={() => setMenu(true)} aria-label="Menu" aria-expanded={menu}>
             <Icon name="menu" className="h-5 w-5" />
           </button>
           {BOTH_SECTIONS ? <SectionSwitch /> : (
@@ -121,6 +148,7 @@ export default function GstLayout() {
       </header>
 
       <main className="mx-auto max-w-[1600px] space-y-4 p-4 lg:p-6">
+        {said && <NoticeBar notice={{ tone: "info", text: said }} onClose={() => setSaid(null)} />}
         {notice && <NoticeBar notice={notice} onClose={() => setNotice(null)} />}
         <Outlet context={shell} />
       </main>
@@ -131,13 +159,15 @@ export default function GstLayout() {
 }
 
 function NoticeBar({ notice, onClose }: { notice: Notice; onClose: () => void }) {
-  const style = notice.tone === "good"
-    ? "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200"
-    : "border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200";
+  const style = {
+    good: "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200",
+    bad: "border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200",
+    info: "border-line bg-surface text-ink-2",
+  }[notice.tone];
   return (
-    <div className={`rounded-xl border px-4 py-3 text-sm ${style}`} role="status">
+    <div className={`rounded-xl border px-4 py-3 text-sm ${style}`} role={notice.tone === "bad" ? "alert" : "status"}>
       <div className="flex items-start gap-3">
-        <Icon name={notice.tone === "good" ? "check" : "alert"} className="mt-0.5 h-4 w-4 shrink-0" />
+        <Icon name={notice.tone === "bad" ? "alert" : notice.tone === "good" ? "check" : "chat"} className="mt-0.5 h-4 w-4 shrink-0" />
         <div className="min-w-0 flex-1">
           <p className="font-medium">{humanize(notice.text)}</p>
           {!!notice.details?.length && (

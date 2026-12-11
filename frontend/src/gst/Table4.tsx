@@ -50,7 +50,8 @@ export default function Table4Panel({ shell, boot }: { shell: GstShell; boot: Re
   useEffect(() => {
     if (shell.gstin) setGstin(shell.gstin);
   }, [shell.gstin]);
-  const loaded = useLoad(() => getTable4(gstin, period), `${gstin}|${period}|${shell.version}`);
+  // No GSTIN, no call: the panel shows nothing then (below).
+  const loaded = useLoad(() => (gstin ? getTable4(gstin, period) : new Promise<Table4>(() => {})), `${gstin}|${period}|${shell.version}`);
   const t = loaded.data;
   const readyTotal = t ? ROWS_4A.reduce((sum, r) => sum + taxOf(t.ready[r]), 0) : 0;
   const periods = periodsBetween(boot.start_period, boot.latest_period).reverse();
@@ -77,7 +78,7 @@ export default function Table4Panel({ shell, boot }: { shell: GstShell; boot: Re
           </select>
           <div className="flex rounded-lg bg-sunken p-0.5 text-xs">
             {([["books", "Books now"], ["ready", "Ready bills"], ["after", "After claiming"]] as const).map(([value, label]) => (
-              <button key={value} onClick={() => setView(value)}
+              <button key={value} onClick={() => setView(value)} aria-pressed={view === value}
                 className={`rounded-md px-2.5 py-1 transition-colors ${view === value ? "bg-surface font-medium shadow-card" : "text-ink-2 hover:text-ink"}`}>
                 {label}
               </button>

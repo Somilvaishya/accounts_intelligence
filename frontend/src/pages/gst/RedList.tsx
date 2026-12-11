@@ -68,7 +68,7 @@ export default function RedList() {
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex flex-wrap gap-1.5">
           {SHOWS.map(([value, label]) => (
-            <button key={value} onClick={() => setParams((p) => { const n = new URLSearchParams(p); if (value) n.set("show", value); else n.delete("show"); return n; }, { replace: true })}
+            <button key={value} aria-pressed={show === value} onClick={() => setParams((p) => { const n = new URLSearchParams(p); if (value) n.set("show", value); else n.delete("show"); return n; }, { replace: true })}
               className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${show === value ? "bg-accent text-white" : "bg-sunken text-ink-2 hover:text-ink"}`}>
               {label} <span className="tabular-nums opacity-70">{loaded.data ? count(tally[value]) : ""}</span>
             </button>
@@ -189,7 +189,8 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
   const periodRule = PERIOD_RULES.has(item.code);
   const linkClass = "inline-flex items-center gap-0.5 text-xs text-ink-3 hover:text-accent";
   const bill = item.bill ?? (isBill(item.reference_doctype) ? item.reference_name : null);
-  const billDoctype = isBill(item.reference_doctype) ? item.reference_doctype : "Purchase Invoice";
+  // The server names the bill's doctype; without it the bill is shown but not opened as a guess.
+  const billDoctype = item.bill_doctype ?? (isBill(item.reference_doctype) ? item.reference_doctype : null);
   return (
     <li className={`flex flex-wrap items-start gap-3 px-4 py-3 text-sm ${item.explained ? "border-l-4 border-accent/60 bg-accent-soft/30" : ""}`}>
       <div className="min-w-0 flex-1 basis-72">
@@ -201,7 +202,7 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
         <p className="mt-1">{humanize(item.message)}</p>
         <p className="mt-0.5 text-xs text-ink-2"><span className="font-medium">Do:</span> {humanize(item.action)}</p>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-          {bill && (
+          {bill && billDoctype && (
             <>
               <button className="text-xs font-medium text-accent hover:underline" onClick={() => shell.openBill({ doctype: billDoctype, name: bill })}>
                 {bill}
@@ -209,6 +210,7 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
               <a className={linkClass} href={deskUrl(billDoctype, bill)} target="_blank" rel="noreferrer">Desk<Icon name="external" className="h-3 w-3" /></a>
             </>
           )}
+          {bill && !billDoctype && <span className="text-xs text-ink-2">{bill}</span>}
           {item.document && (
             <a className={linkClass} href={deskUrl("GST Inward Supply", item.document)} target="_blank" rel="noreferrer">
               Supplier document<Icon name="external" className="h-3 w-3" />

@@ -287,7 +287,7 @@ function OtpDialog({ shell, data, onClose }: { shell: GstShell; data: PortalStat
   };
 
   return (
-    <Dialog title={`Log in to the GST portal · ${data.gstin}`} onClose={onClose} footer={
+    <Dialog title={`Log in to the GST portal · ${data.gstin}`} onClose={onClose} busy={busy} footer={
       <>
         <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         {!sent
