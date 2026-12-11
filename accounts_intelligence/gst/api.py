@@ -265,10 +265,10 @@ def table4(gstin: str, period: str) -> dict:
 def red_list(gstin: str | None = None) -> dict:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
-	from accounts_intelligence.gst import red
+	from accounts_intelligence.gst import issues
 
-	items = red.items(gstin)
-	return {"items": items, "summary": red.summary(items)}
+	items = issues.items(gstin)
+	return {"items": items, "summary": issues.summary(items)}
 
 
 @frappe.whitelist(methods=["GET"])

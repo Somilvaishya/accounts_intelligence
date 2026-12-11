@@ -1,0 +1,59 @@
+"""Issues of every GST area in one list (spec round 2, section 4): the ITC red list (R-codes, area "itc"), missing
+data (D-codes, area "data"), and each later area's checks. SOURCES is the registry: functions (gstin=None) -> list
+of items; each item carries its area. Every item leaving items() has the common keys (code, area, severity,
+section, gstin, period, reference, bill, document, amounts per head, message, action, explained, review), so a
+screen can show any area's items the same way.
+"""
+
+from frappe.utils import flt
+
+from accounts_intelligence import gst
+from accounts_intelligence.gst import missing, red
+
+HEADS = red.HEADS
+SOURCES: list = [red.items, missing.items]
+DEFAULTS = {
+	"severity": "red",
+	"section": "current",
+	"reference_doctype": None,
+	"reference_name": None,
+	"bill": None,
+	"bill_doctype": None,
+	"document": None,
+	"explained": False,
+	"review": None,
+}
+
+
+def items(gstin: str | None = None) -> list[dict]:
+	"""Every issue of every area for the site's company (or one of its GSTINs)."""
+	if not gst.enabled():
+		return []
+	found = []
+	for source in SOURCES:
+		for item in source(gstin):
+			found.append(normalise(item))
+	return found
+
+
+def normalise(item: dict) -> dict:
+	"""The item with every common key: missing ones take their defaults, amounts every head."""
+	out = {**DEFAULTS, **item}
+	out["area"] = item.get("area") or ("data" if item["code"].startswith("D") else "itc")
+	out["amounts"] = {h: flt((item.get("amounts") or {}).get(h), 2) for h in HEADS}
+	out["explained"] = bool(out["explained"])
+	return out
+
+
+def summary(found: list[dict]) -> dict:
+	"""{code: {section: {"count", "explained", "red", "amber", "igst", "cgst", "sgst", "cess", "gross"}}} for
+	items of any code (red.summary, generalised: missing keys count as current, unexplained, red, zero)."""
+	return red.summary([normalise(item) for item in found])
+
+
+def counts(found: list[dict]) -> dict:
+	"""{code: number of items}."""
+	result = {}
+	for item in found:
+		result[item["code"]] = result.get(item["code"], 0) + 1
+	return result
