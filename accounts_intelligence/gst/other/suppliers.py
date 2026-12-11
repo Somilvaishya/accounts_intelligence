@@ -260,7 +260,7 @@ def view(gstin: str | None = None, today=None) -> dict:
 			cancelled_on = found.cancellations.get(supplier_gstin, (None, None))[0]
 			rows[supplier_gstin] = {
 				"supplier_gstin": supplier_gstin, "supplier": supplier, "bills": 0, "claimed_tax": 0.0,
-				"cancelled_on": str(cancelled_on) if cancelled_on else None, "a1": 0,
+				"cancelled_on": str(cancelled_on) if cancelled_on else None, "a1": 0, "a1_unknown": 0,
 				"not_in_gstr1": 0 if on else None, "gstr3b_not_filed": 0 if on else None, "not_known": 0 if on else None,
 			}  # fmt: skip
 		row = rows[supplier_gstin]
@@ -272,7 +272,8 @@ def view(gstin: str | None = None, today=None) -> dict:
 		row["bills"] += 1
 		if bill.ai_itc_status == gst.STATUS_CLAIMED:
 			row["claimed_tax"] = round(row["claimed_tax"] + sum(bill.itc.values()), 2)
-		row["a1"] += 1 if bill.a1 else 0
+		row["a1"] += 1 if bill.a1 == "red" else 0  # cancelled on or before the invoice date
+		row["a1_unknown"] += 1 if bill.a1 == "amber" else 0  # shown cancelled with no date: cannot be told
 		if on and bill.old:
 			if bill.in_gstr1 is False:
 				row["not_in_gstr1"] += 1
@@ -290,7 +291,7 @@ def view(gstin: str | None = None, today=None) -> dict:
 def _state(row, on) -> str:
 	if row["a1"]:
 		return "cancelled"
-	if on and (row["not_in_gstr1"] or row["gstr3b_not_filed"]):
+	if row["a1_unknown"] or (on and (row["not_in_gstr1"] or row["gstr3b_not_filed"])):
 		return "amber"
 	if not on or row["not_known"]:
 		return "unknown"

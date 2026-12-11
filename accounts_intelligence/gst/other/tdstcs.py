@@ -14,12 +14,14 @@ Per GSTIN, period (month) and kind, from the start period:
 	operators  (TCS) each operator: the taxable value of the period's sales through it (Sales Invoices with an
 	           e-commerce GSTIN, not reverse charge: under section 9(5) the operator pays the tax and collects none)
 	           and its TCS credit on the portal (None when the portal is not known)
-T1 red    the portal more than the books beyond the tolerance (on a head, or on the total), from any download; the books
-          more than the portal only from a GSTR-2A of the period downloaded after it settled (gstr2a.settled_on): a
-          deductor filing late is not taken as a credit that never came
+T1 red    the portal more than the books beyond the tolerance (on a head, or on the total), from a GSTR-2A of the period
+          downloaded after it was complete (gstr2a.complete_on: not one downloaded mid-month); the books more than the
+          portal only from one downloaded after it settled (gstr2a.settled_on): a deductor filing late is not taken
+          as a credit that never came
 T2 amber  sales through an operator in a period with no TCS credit of that operator for it, judged from a GSTR-2A of
           the period downloaded after it settled (two months on at least); one per GSTIN, period and operator
-D13       (missing.py) credits on the portal of a kind with no receivable account set: the books cannot be compared
+D13       (missing.py) credits on the portal (from the start period) of a kind with no receivable account set: the
+          books cannot be compared
 A company with no TDS / TCS credit, receivable booked or e-commerce sale has no rows and no issue.
 """
 
@@ -169,10 +171,11 @@ def _row(gstin, period, kind, on, got, own_accounts, portal, books, sales, today
 			operators.append({"etin": etin, "sales_value": flt(sold[etin].value, 2) if etin in sold else 0.0,
 							  "credit": credit, "first_invoice": sold[etin].first if etin in sold else None})  # fmt: skip
 	settled = gstr2a.downloaded_after(got, gstin, period, gstr2a.settled_on(period)) if on else None
+	complete = gstr2a.downloaded_after(got, gstin, period, gstr2a.complete_on(period)) if on else None
 	return {
 		"gstin": gstin, "period": period, "kind": kind, "portal": portal_heads, "books": books_heads,
 		"difference": difference, "total": total, "compared": "heads" if by_head or not accounts_set else "total",
-		"accounts_set": accounts_set, "operators": operators, "settled": bool(settled),
+		"accounts_set": accounts_set, "operators": operators, "settled": bool(settled), "complete": bool(complete),
 		"downloaded_on": str(got[(gstin, period)]) if known else None,
 		"first_document": min(p.first for p in parties.values()) if parties else None,
 		"first_voucher": booked["first"] if booked else None,
@@ -204,8 +207,8 @@ def _t1(row, tolerance):
 	return diff >= tolerance, -diff >= tolerance
 
 
-def issues(gstin: str | None = None, today=None) -> list[dict]:
-	"""T1 and T2 of the company's GSTINs (or one)."""
+def issues(gstin: str | None = None, today=None, found=None) -> list[dict]:
+	"""T1 and T2 of the company's GSTINs (or one); found: the rows when already worked out."""
 	if not gst.enabled() or not gstr2a.switched_on():
 		return []
 	from accounts_intelligence.gst.reversal.rule37 import section
@@ -213,10 +216,10 @@ def issues(gstin: str | None = None, today=None) -> list[dict]:
 	tolerance = gst.tolerance()
 	out = []
 	with periods.cached():
-		for row in rows(gstin, today):
+		for row in rows(gstin, today) if found is None else found:
 			where = section(row["gstin"], periods.return_period(row["gstin"], row["period"]))
 			judged = _t1(row, tolerance)
-			if judged and (judged[0] or (judged[1] and row["settled"])):
+			if judged and ((judged[0] and row.get("complete")) or (judged[1] and row["settled"])):
 				by_heads = row["compared"] == "heads"
 				portal = heads_text(row["portal"]) if by_heads else f"{row['total']['portal']:.2f} in total"
 				books = heads_text(row["books"]) if by_heads else f"{row['total']['books']:.2f} in total"
@@ -258,13 +261,18 @@ def setup_items(gstins, today=None) -> list[dict]:
 		return []
 	kinds = accounts()
 	found = {}
+	start = periods.key(gst.start_period())
 	for row in frappe.db.sql(
-		"""select distinct company_gstin, classification from `tabGST Inward Supply`
+		"""select distinct company_gstin, classification, sup_return_period from `tabGST Inward Supply`
 		where company_gstin in %(gstins)s and classification in %(kinds)s and is_downloaded_from_2a = 1""",
 		{"gstins": gstins, "kinds": [k for k in KINDS if k not in kinds] or [""]},
 		as_dict=True,
 	):
-		found.setdefault(row.company_gstin, []).append(row.classification)
+		if not periods.is_valid(row.sup_return_period) or periods.key(row.sup_return_period) < start:
+			continue
+		kinds_found = found.setdefault(row.company_gstin, [])
+		if row.classification not in kinds_found:
+			kinds_found.append(row.classification)
 	latest = periods.period_of(getdate(today) if today else periods.today())
 	return [
 		_item(

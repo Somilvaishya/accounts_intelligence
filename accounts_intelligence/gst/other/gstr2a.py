@@ -10,7 +10,9 @@ TDS / TCS credits received. Downloaded through India Compliance's download_gstr_
 	                after it settles A3, T1 and T2 for P
 	deadline_37a(P) 30 September after P's financial year: Rule 37A's "not filed" counts only from a download after it
 
-Pull step (pull.py): every period from the start period complete by today, when never downloaded; while its GSTR-3B
+A period is downloaded only when every section India Compliance downloads is in (downloads): a section queued or
+failed leaves it not downloaded. Pull step (pull.py): every period from the start period complete by today, when never
+downloaded; while its GSTR-3B
 is not filed, again once a day; and once more after each of the three dates above when the last download was on or
 before it. D10 (missing.py): with the switch on, each complete period without a download (a section still queued is
 not in); with it off, one amber item per GSTIN, on its open period.
@@ -53,23 +55,34 @@ def deadline_37a(period: str) -> datetime.date:
 	return rule37a.supplier_deadline(rule37a.fy_start(period))
 
 
+def sections() -> frozenset:
+	"""India Compliance's GSTR-2A sections (GSTR_2A_ACTIONS): its download logs one GSTR Import Log for each."""
+	from india_compliance.gst_india.utils.gstr_2 import GSTR_2A_ACTIONS
+
+	return frozenset(category.value for category in GSTR_2A_ACTIONS.values())
+
+
 def downloads(gstins) -> dict:
-	"""{(gstin, period): when its GSTR-2A was last downloaded} (the latest section in; a queued section is not in)."""
-	found = {}
+	"""{(gstin, period): when its GSTR-2A was downloaded}: only once every section is in (a log with no request id:
+	data, or none to be had), and then when the oldest section came in. A section missing or still queued leaves the
+	period not downloaded (A2, A3, T1, T2 and D10 would read a partial GSTR-2A)."""
 	if not gstins:
-		return found
+		return {}
+	wanted = sections()
+	seen = {}
 	for r in frappe.get_all(
 		"GSTR Import Log",
 		filters={"gstin": ["in", list(gstins)], "return_type": RETURN_TYPE},
-		fields=["gstin", "return_period", "last_updated_on", "request_id"],
+		fields=["gstin", "return_period", "classification", "last_updated_on", "request_id"],
 	):
+		found = seen.setdefault((r.gstin, r.return_period), {})
 		if r.request_id or not r.last_updated_on:
-			continue
-		key = (r.gstin, r.return_period)
-		when = get_datetime(r.last_updated_on)
-		if key not in found or when > found[key]:
-			found[key] = when
-	return found
+			found[r.classification] = None  # queued: not in
+		elif found.get(r.classification, False) is not None:
+			found[r.classification] = get_datetime(r.last_updated_on)
+	return {
+		key: min(found[s] for s in wanted) for key, found in seen.items() if all(found.get(s) for s in wanted)
+	}
 
 
 def downloaded_after(got: dict, gstin: str, period: str, mark) -> bool | None:

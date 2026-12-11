@@ -80,6 +80,39 @@ class JobworkCase(GSTTestCase):
 		return [i for i in itc04.issues(COMPANY_GSTIN, today) if i["code"] == code]
 
 
+class TestJobworkFinal(JobworkCase):
+	def test_a_subcontracting_receipt_return_is_a_challan_of_what_was_sent(self):
+		"""Final review M10 I1: India Compliance's Table 4 gives a Subcontracting Receipt return (goods sent back to the
+		job worker) negative quantities and value (its export applies abs): it is judged on what was sent."""
+		sent_back = self._insert(
+			"Subcontracting Receipt",
+			{"posting_date": "2025-11-01", "supplier": WORKER, "company_gstin": COMPANY_GSTIN,
+			 "supplier_gstin": SUPPLIER_GSTIN, "is_return": 1},
+			[("items", "Subcontracting Receipt Item", [{"item_code": INPUT, "qty": -10, "taxable_value": -1000,
+														 "cgst_rate": 9, "sgst_rate": 9, "igst_rate": 0}])],
+		)  # fmt: skip
+		line = self.line(sent_back)
+		self.assertEqual((line["doctype"], line["qty_sent"], line["qty_open"], line["state"]),
+						 ("Subcontracting Receipt", 10, 10, "overdue"))  # fmt: skip
+		[item] = self.codes("J1")
+		self.assertEqual((item["reference_name"], item["amounts"]["cgst"]), (sent_back.name, 90))
+
+	def test_a_rework_receipt_is_counted_once(self):
+		"""Final review M10 M6: a receipt of goods reworked (the item received is the item sent) that also lists what
+		it consumed counts the consumed rows only, not both."""
+		challan = self.challan("2026-06-01")
+		self._insert(
+			"Subcontracting Receipt",
+			{"posting_date": "2026-07-01", "supplier": WORKER, "company_gstin": COMPANY_GSTIN,
+			 "supplier_gstin": SUPPLIER_GSTIN, "is_return": 0},
+			[("items", "Subcontracting Receipt Item", [{"item_code": INPUT, "qty": 3}]),
+			 ("supplied_items", "Subcontracting Receipt Supplied Item",
+			  [{"main_item_code": INPUT, "rm_item_code": INPUT, "consumed_qty": 3}]),
+			 ("doc_references", "Dynamic Link", [{"link_doctype": "Stock Entry", "link_name": challan.name}])],
+		)  # fmt: skip
+		self.assertEqual(self.line(challan)["qty_back"], 3)
+
+
 class TestJobwork(JobworkCase):
 	def test_no_job_work_is_not_applicable(self):
 		"""Review Focus 3."""

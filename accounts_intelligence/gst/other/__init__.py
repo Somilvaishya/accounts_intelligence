@@ -64,15 +64,17 @@ def close_data(gstin: str) -> dict:
 	if not gst.enabled():
 		return {"areas": [], "issues": []}
 	areas, found = [], []
-	jobwork = itc04.view(gstin)
+	moved = itc04.movements()  # read once for the view and the issues
+	jobwork = itc04.view(gstin, moved=moved)
 	if jobwork["challans"] or jobwork["itc04"]:
 		areas.append(JOBWORK)
-		found += itc04.issues(gstin)
+		found += itc04.issues(gstin, moved=moved)
 	distribution = isd.view(gstin)
 	if distribution["distributor"] or distribution["recipient"]:
 		areas.append(ISD)
 		found += isd.issues(gstin)
-	if tdstcs.rows(gstin):
+	credits = tdstcs.work_out([gstin])  # worked out once for the area and the issues
+	if credits:
 		areas.append(TDSTCS)
-		found += tdstcs.issues(gstin)
+		found += tdstcs.issues(gstin, found=credits)
 	return {"areas": areas, "issues": registry.with_reviews([registry.normalise(i) for i in found])}

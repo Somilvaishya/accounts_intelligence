@@ -8,7 +8,7 @@ import frappe
 from accounts_intelligence import gst
 from accounts_intelligence.gst import api, missing
 from accounts_intelligence.gst.other import tdstcs
-from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase
+from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase, log_2a
 
 TODAY = "2026-12-12"
 CHILD = "Accounts Intelligence GST TDS TCS Account"
@@ -52,10 +52,7 @@ class TdsTcsCase(GSTTestCase):
 		).insert(ignore_permissions=True)  # fmt: skip
 
 	def log(self, period, when):
-		frappe.get_doc(
-			{"doctype": "GSTR Import Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR2a", "return_period": period,
-			 "classification": "TDS", "last_updated_on": when}
-		).insert(ignore_permissions=True)  # fmt: skip
+		log_2a(period, when)
 
 	def book(self, amounts, posting_date="2026-05-20"):
 		"""A journal entry of the GSTIN debiting receivable accounts {account name: amount}."""
@@ -135,6 +132,34 @@ class TestTdsTcs(TdsTcsCase):
 		self.assertEqual((item["area"], item["gstin"]), ("data", COMPANY_GSTIN))
 		self.assertIn("TDS", item["message"])
 		self.assertEqual(missing.LABELS["D13"], "TDS / TCS receivable account not set")
+
+	def test_portal_ahead_only_from_a_download_after_the_period_is_complete(self):
+		"""Final review M10 M3: a GSTR-2A downloaded while its period is still coming in (a manual download mid-month)
+		does not make the portal "ahead" of the books."""
+		self.set_account("TDS", "GST TDS CGST Receivable", "CGST")
+		self.set_account("TDS", "GST TDS SGST Receivable", "SGST")
+		self.credit(period="112026")
+		self.log("112026", "2026-12-05 10:00:00")  # November is complete on 13 December
+		self.assertEqual(self.codes("T1"), [])
+		frappe.db.set_value("GSTR Import Log", {"gstin": COMPANY_GSTIN, "return_period": "112026"},
+							"last_updated_on", "2026-12-14 10:00:00")  # fmt: skip
+		self.assertEqual([i["period"] for i in self.codes("T1", today="2026-12-20")], ["112026"])
+
+	def test_d13_from_the_start_period(self):
+		"""Final review M10 M4: credits of periods before the start period are not a setup item."""
+		self.credit(period="032026")
+		self.log("032026", "2026-04-20 10:00:00")
+		self.assertEqual([i for i in missing.items(COMPANY_GSTIN) if i["code"] == "D13"], [])
+
+	def test_an_account_under_both_tds_and_tcs_is_refused(self):
+		"""Final review M10 I3: one receivable account under both kinds would give one kind every debit."""
+		settings = frappe.get_doc(gst.SETTINGS)
+		settings.set("gst_tds_tcs_accounts", [
+			{"kind": "TDS", "account": account("GST TDS CGST Receivable")},
+			{"kind": "TCS", "account": account("GST TDS CGST Receivable")},
+		])  # fmt: skip
+		with self.assertRaisesRegex(frappe.ValidationError, "both TDS and TCS"):
+			settings._check_gst()
 
 	def sale(self, posting_date="2026-05-15", operator=OPERATOR):
 		from india_compliance.gst_india.utils.tests import create_sales_invoice

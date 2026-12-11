@@ -11,12 +11,16 @@ days after the period: 25 October and 25 April.
 
 Movements come from India Compliance's ITC-04 queries (ITC04Query, the same selection its ITC-04 report and JSON use):
 	Table 4    goods sent: Stock Entries "Send to Subcontractor" and Subcontracting Receipt returns (goods sent back to
-	           the job worker); one challan line per document and item; capital goods are items marked fixed asset
+	           the job worker; India Compliance's query gives a return's negative quantity and value, its export makes
+	           them positive, as here); one challan line per document and item; capital goods are items marked fixed
+	           asset
 	Table 5A   goods received: Material Transfer returns and Subcontracting Receipts
 A receipt is matched to the challans it references (India Compliance's "Original Document References", Dynamic Link
 rows doc_references), item by item, oldest challan first, never beyond what is open: a Material Transfer return by its
 items; a Subcontracting Receipt by the goods it receives and by the raw materials it consumed (supplied_items,
-consumed_qty: inputs received back as the goods made from them). A receipt with no reference is matched to the open
+consumed_qty: inputs received back as the goods made from them; a receipt that lists what it consumed counts only
+those rows, so goods reworked, received as the item sent, are not counted twice). A receipt with no reference is
+matched to the open
 challans of the same GSTIN, job worker and item sent on or before it, oldest first. A receipt on another GSTIN of the
 company never closes a challan: goods are back only to the registration that sent them. Quantities are India
 Compliance's (each row's own unit).
@@ -92,8 +96,10 @@ def _challans(sent, gstins) -> dict:
 				rates={"igst": flt(row.igst_rate), "cgst": flt(row.cgst_rate), "sgst": flt(row.sgst_rate)},
 				limit_date=add_years(sent_on, 3 if capital else 1), back=0.0, back_in_time=0.0,
 			)  # fmt: skip
-		line.qty_sent = flt(line.qty_sent + flt(row.qty), 6)
-		line.taxable = flt(line.taxable + flt(row.taxable_value), 2)
+		# a Subcontracting Receipt return comes negative (India Compliance's ITC-04 export applies abs)
+		sign = -1 if row.invoice_type == "Subcontracting Receipt" and flt(row.qty) < 0 else 1
+		line.qty_sent = flt(line.qty_sent + sign * flt(row.qty), 6)
+		line.taxable = flt(line.taxable + sign * flt(row.taxable_value), 2)
 	return lines
 
 
@@ -104,13 +110,7 @@ def _receipt_lines(documents) -> tuple[dict, dict]:
 		by_type.setdefault(doctype, []).append(name)
 	items, references = {}, {}
 	for doctype, names in by_type.items():
-		table = "Stock Entry Detail" if doctype == "Stock Entry" else "Subcontracting Receipt Item"
-		for row in frappe.db.sql(
-			f"select parent, item_code, qty from `tab{table}` where parenttype = %s and parent in %s order by idx",
-			(doctype, names),
-			as_dict=True,
-		):
-			items.setdefault((doctype, row.parent), []).append((row.item_code, flt(row.qty)))
+		consumed = {}
 		if doctype == "Subcontracting Receipt":
 			for row in frappe.db.sql(
 				"""select parent, rm_item_code, consumed_qty from `tabSubcontracting Receipt Supplied Item`
@@ -118,7 +118,19 @@ def _receipt_lines(documents) -> tuple[dict, dict]:
 				(names,),
 				as_dict=True,
 			):
-				items.setdefault((doctype, row.parent), []).append((row.rm_item_code, flt(row.consumed_qty)))
+				consumed.setdefault((doctype, row.parent), []).append(
+					(row.rm_item_code, flt(row.consumed_qty))
+				)
+		items.update(consumed)
+		table = "Stock Entry Detail" if doctype == "Stock Entry" else "Subcontracting Receipt Item"
+		for row in frappe.db.sql(
+			f"select parent, item_code, qty from `tab{table}` where parenttype = %s and parent in %s order by idx",
+			(doctype, names),
+			as_dict=True,
+		):
+			if (doctype, row.parent) in consumed:
+				continue  # a receipt that lists what it consumed counts those rows only
+			items.setdefault((doctype, row.parent), []).append((row.item_code, flt(row.qty)))
 		for row in frappe.db.sql(
 			"""select parent, link_doctype, link_name from `tabDynamic Link`
 			where parenttype = %s and parentfield = 'doc_references' and parent in %s order by idx""",
@@ -249,13 +261,13 @@ def returns(gstins, sent, received, today=None) -> list[dict]:
 	return out
 
 
-def view(gstin: str | None = None, today=None) -> dict:
-	"""api.jobwork: {"challans", "itc04"}."""
+def view(gstin: str | None = None, today=None, moved=None) -> dict:
+	"""api.jobwork: {"challans", "itc04"} (moved: movements(), when already read)."""
 	today = _today(today)
 	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
 	if not gstins:
 		return {"challans": [], "itc04": []}
-	sent, received = movements(today)
+	sent, received = moved or movements(today)
 	lines = _challans(sent, set(gstins))
 	match(lines, received)
 	rows = []
@@ -312,8 +324,8 @@ def _tax(line) -> dict:
 	return {h: flt(value * line.rates.get(h, 0) / 100, 2) for h in HEADS}
 
 
-def issues(gstin: str | None = None, today=None) -> list[dict]:
-	"""J1–J3 of the company's GSTINs (or one)."""
+def issues(gstin: str | None = None, today=None, moved=None) -> list[dict]:
+	"""J1–J3 of the company's GSTINs (or one) (moved: movements(), when already read)."""
 	if not gst.enabled():
 		return []
 	from accounts_intelligence.gst.reversal.rule37 import section
@@ -322,7 +334,7 @@ def issues(gstin: str | None = None, today=None) -> list[dict]:
 	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
 	if not gstins:
 		return []
-	sent, received = movements(today)
+	sent, received = moved or movements(today)
 	if not sent and not received:
 		return []
 	lines = _challans(sent, set(gstins))

@@ -7,7 +7,7 @@ import frappe
 from accounts_intelligence import gst
 from accounts_intelligence.gst import api, issues
 from accounts_intelligence.gst.other import suppliers
-from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN, SUPPLIER_GSTIN, GSTTestCase
+from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN, SUPPLIER_GSTIN, GSTTestCase, log_2a
 
 TODAY = "2026-12-12"
 INVOICE = "2026-05-10"
@@ -39,10 +39,7 @@ class SupplierCase(GSTTestCase):
 		)
 
 	def log(self, period, when):
-		frappe.get_doc(
-			{"doctype": "GSTR Import Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR2a", "return_period": period,
-			 "classification": "B2B", "last_updated_on": when}
-		).insert(ignore_permissions=True)  # fmt: skip
+		log_2a(period, when)
 
 	def from_2a(self, bill=None, **kwargs):
 		args = {"company_gstin": COMPANY_GSTIN, "supplier_gstin": SUPPLIER_GSTIN, "classification": "B2B",
@@ -59,6 +56,20 @@ class SupplierCase(GSTTestCase):
 	def row(self, today=TODAY):
 		data = suppliers.view(COMPANY_GSTIN, today)
 		return data, next((r for r in data["rows"] if r["supplier_gstin"] == SUPPLIER_GSTIN), None)
+
+
+class TestSuppliersFinal(SupplierCase):
+	def test_a1_without_a_date_is_counted_apart(self):
+		"""Final review M10 M1: a GSTIN shown Cancelled with no date is amber (cannot be told), not "cancelled": a1
+		counts the red bills only, a1_unknown the others."""
+		self.bill()
+		self.cancelled(None)
+		_data, row = self.row()
+		self.assertEqual((row["a1"], row["a1_unknown"]), (0, 1))
+		self.assertNotEqual(row["state"], "cancelled")
+		frappe.db.set_value("GSTIN", SUPPLIER_GSTIN, "cancelled_date", "2026-01-01")
+		_data, row = self.row()
+		self.assertEqual((row["a1"], row["a1_unknown"], row["state"]), (1, 0, "cancelled"))
 
 
 class TestSuppliers(SupplierCase):

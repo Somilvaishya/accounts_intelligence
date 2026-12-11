@@ -11,7 +11,7 @@ from frappe.utils import add_days, now_datetime
 from accounts_intelligence import gst
 from accounts_intelligence.gst import missing, pull
 from accounts_intelligence.gst.other import gstr2a
-from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN
+from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN, log_2a
 from accounts_intelligence.tests.test_gst_pull import GSTR2, PullCase
 
 TODAY = "2026-12-20"
@@ -26,11 +26,8 @@ class TestGstr2a(PullCase):
 		frappe.db.set_single_value(gst.SETTINGS, "gst_download_2a", 0)
 		super().tearDown()
 
-	def log(self, period, when, classification="B2B", **kw):
-		frappe.get_doc(
-			{"doctype": "GSTR Import Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR2a", "return_period": period,
-			 "classification": classification, "last_updated_on": when, **kw}
-		).insert(ignore_permissions=True)  # fmt: skip
+	def log(self, period, when, request_id=None):
+		log_2a(period, when, queued=("B2B",) if request_id else ())
 
 	def filed(self, period):
 		frappe.get_doc(
@@ -135,9 +132,29 @@ class TestGstr2a(PullCase):
 		self.assertIn("052026", [i["period"] for i in self.d10()])
 		self.assertEqual(missing.LABELS["D10"], "GSTR-2A not downloaded")
 
+	def test_downloaded_only_when_every_section_is_in(self):
+		"""Final review M10 I2: a GSTR-2A with a section missing or still queued is not downloaded (A2, A3, T1, T2 and
+		D10 would read a partial one); with every section in, it was downloaded when the oldest came in."""
+		log_2a("052026", "2026-06-25 10:00:00", only=("B2B",))
+		self.assertNotIn((COMPANY_GSTIN, "052026"), gstr2a.downloads([COMPANY_GSTIN]))
+		frappe.db.delete("GSTR Import Log", {"gstin": COMPANY_GSTIN, "return_period": "052026"})
+		log_2a("052026", "2026-06-20 10:00:00", queued=("TDS",))
+		self.assertNotIn((COMPANY_GSTIN, "052026"), gstr2a.downloads([COMPANY_GSTIN]))
+		self.assertIn("052026", [i["period"] for i in self.d10()])
+		frappe.db.set_value(
+			"GSTR Import Log", {"gstin": COMPANY_GSTIN, "classification": "TDS"}, "request_id", None
+		)
+		frappe.db.set_value("GSTR Import Log", {"gstin": COMPANY_GSTIN, "classification": "B2B"},
+							"last_updated_on", "2026-06-25 10:00:00")  # fmt: skip
+		self.assertEqual(
+			str(gstr2a.downloads([COMPANY_GSTIN])[(COMPANY_GSTIN, "052026")]), "2026-06-20 10:00:00"
+		)
+
 	def test_off_one_amber_item_per_gstin(self):
 		frappe.db.set_single_value(gst.SETTINGS, "gst_download_2a", 0)
 		[item] = self.d10()
-		self.assertEqual((item["severity"], item["gstin"], item["period"]), ("amber", COMPANY_GSTIN, "122026"))
+		self.assertEqual(
+			(item["severity"], item["gstin"], item["period"]), ("amber", COMPANY_GSTIN, "122026")
+		)
 		self.assertIn("GSTR-2A checks are off", item["message"])
 		self.assertFalse(gstr2a.switched_on())
