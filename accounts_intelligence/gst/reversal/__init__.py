@@ -60,6 +60,6 @@ def issue(code, gstin, period, message, action, **kwargs) -> dict:
 
 def issue_sources() -> list:
 	"""The reversal area's issue sources, each (gstin=None) -> [issue]."""
-	from accounts_intelligence.gst.reversal import rule37, rule37a, rule42
+	from accounts_intelligence.gst.reversal import rule37
 
-	return [rule37.issues, rule37a.issues, rule42.issues]
+	return [rule37.issues]
