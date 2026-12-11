@@ -715,3 +715,27 @@ def isd(gstin: str | None = None) -> dict:
 	from accounts_intelligence.gst.other import isd as distribution
 
 	return distribution.view(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
+def jobwork(gstin: str | None = None) -> dict:
+	"""Goods at job workers: every challan line with what came back and its one- / three-year limit, and the ITC-04
+	periods with movements and whether each is marked filed."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.other import itc04
+
+	return itc04.view(gstin or None)
+
+
+@frappe.whitelist(methods=["POST"])
+def mark_itc04_filed(gstin: str, period: str, filed: str | int = 1) -> dict:
+	"""Mark the GSTIN's ITC-04 for period ("H1 2026-27", "H2 2026-27" or "2026-27") filed on the portal, or not."""
+	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.other import itc04
+
+	done = frappe.utils.cint(filed)
+	doc = itc04.mark_filed(gstin, period, bool(done))
+	register.log("Tie-out", doc.doctype, [doc.name], message=f"ITC-04 {period} of {gstin} marked {'filed' if done else 'not filed'}")
+	return {"ok": True, "filed": bool(done)}
