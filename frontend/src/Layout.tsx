@@ -4,6 +4,7 @@ import { getDashboard, useLoad, type Dashboard, type Period } from "./api";
 import Chat from "./components/Chat";
 import Icon from "./components/Icon";
 import { acronym, ago, gapTone, knowCompanies, transfersToLook } from "./format";
+import SectionSwitch, { BOTH_SECTIONS } from "./gst/SectionSwitch";
 
 export interface Shell {
   dashboard: { data?: Dashboard; error?: string; loading: boolean };
@@ -71,7 +72,7 @@ export default function Layout() {
         <button className="rounded-md p-1.5 text-ink-2 hover:bg-sunken lg:hidden" onClick={() => setMenu(true)} aria-label="Menu">
           <Icon name="menu" className="h-5 w-5" />
         </button>
-        <div className="hidden text-sm text-ink-3 lg:block">Inter-company reconciliation</div>
+        {BOTH_SECTIONS ? <SectionSwitch /> : <div className="hidden text-sm text-ink-3 lg:block">Inter-company reconciliation</div>}
         <div className="flex items-center gap-2">
           <button className="rounded-md p-1.5 text-ink-2 hover:bg-sunken" onClick={toggleTheme} aria-label="Switch theme"
             title={dark ? "Light theme" : "Dark theme"}>

@@ -55,6 +55,7 @@ FIELDS = (
 	"amended_from",
 	# Purchase Invoice
 	"supplier",
+	"supplier_name",
 	"bill_no",
 	"bill_date",
 	"supplier_gstin",

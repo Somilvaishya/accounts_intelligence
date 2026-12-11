@@ -40,6 +40,7 @@ class TestViews(GSTTestCase):
 		self.assertIsNone(row["step"])
 		self.assertEqual((row["cgst"], row["sgst"]), (9, 9))
 		self.assertEqual(row["supplier_gstin"], "24AABCR6898M1ZN")
+		self.assertEqual(row["supplier_name"], frappe.db.get_value("Supplier", bill.supplier, "supplier_name"))
 
 	def test_unclaimed_row_stuck_at_step(self):
 		bill = self.make_pi()

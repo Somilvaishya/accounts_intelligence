@@ -1,28 +1,55 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import "./index.css";
+import GstLayout from "./gst/GstLayout";
+import { GST_ON, GST_ONLY, IS_SERVER } from "./gst/SectionSwitch";
 import Layout from "./Layout";
 import Dashboard from "./pages/Dashboard";
+import Claims from "./pages/gst/Claims";
+import GroupChain from "./pages/gst/GroupChain";
+import GroupGrid from "./pages/gst/GroupGrid";
+import Overview from "./pages/gst/Overview";
+import Periods from "./pages/gst/Periods";
+import Portal from "./pages/gst/Portal";
+import RedList from "./pages/gst/RedList";
 import InternalTransfers from "./pages/InternalTransfers";
 import OpenItems from "./pages/OpenItems";
 import Pair from "./pages/Pair";
 import RelatedParties from "./pages/RelatedParties";
 import SyncHealth from "./pages/SyncHealth";
 
+// Two sections: Inter-company (the group server's reconciliation) and GST. A company site with GST control on is
+// the GST section only: it cannot answer the inter-company endpoints, so those pages are not routed there.
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <BrowserRouter basename="/intelligence">
       <Routes>
-        <Route element={<Layout />}>
-          <Route index element={<Dashboard />} />
-          <Route path="pair/:a/:b" element={<Pair />} />
-          <Route path="related-parties" element={<RelatedParties />} />
-          <Route path="open-items" element={<OpenItems />} />
-          <Route path="sync-health" element={<SyncHealth />} />
-          <Route path="internal-transfers" element={<InternalTransfers />} />
-          <Route path="*" element={<Dashboard />} />
-        </Route>
+        {!GST_ONLY && (
+          <Route element={<Layout />}>
+            <Route index element={<Dashboard />} />
+            <Route path="pair/:a/:b" element={<Pair />} />
+            <Route path="related-parties" element={<RelatedParties />} />
+            <Route path="open-items" element={<OpenItems />} />
+            <Route path="sync-health" element={<SyncHealth />} />
+            <Route path="internal-transfers" element={<InternalTransfers />} />
+            <Route path="*" element={<Dashboard />} />
+          </Route>
+        )}
+        {GST_ON && (
+          <Route path="gst" element={<GstLayout />}>
+            <Route index element={IS_SERVER ? <Navigate to="group" replace /> : <Overview />} />
+            <Route path="overview" element={<Overview />} />
+            <Route path="claims" element={<Claims />} />
+            <Route path="red" element={<RedList />} />
+            <Route path="periods" element={<Periods />} />
+            <Route path="portal" element={<Portal />} />
+            {IS_SERVER && <Route path="group" element={<GroupGrid />} />}
+            {IS_SERVER && <Route path="group/chain" element={<GroupChain />} />}
+            <Route path="*" element={<Navigate to="/gst" replace />} />
+          </Route>
+        )}
+        {GST_ONLY && <Route path="*" element={<Navigate to="/gst" replace />} />}
       </Routes>
     </BrowserRouter>
   </React.StrictMode>,

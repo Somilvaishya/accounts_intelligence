@@ -1,0 +1,250 @@
+// The GST section's frame: its own sidebar and header, the boot data, the GSTIN and period in the address, the
+// bill drawer and the action notices. It never loads the inter-company dashboard (a company site cannot answer it)
+// and has no assistant panel.
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Link, NavLink, Outlet, useLocation, useOutletContext, useSearchParams } from "react-router-dom";
+import { useLoad } from "../api";
+import Icon, { type IconName } from "../components/Icon";
+import { acronym } from "../format";
+import { getBoot, type Boot, type Row } from "./api";
+import BillDrawer from "./BillDrawer";
+import { IMS_URL, humanize } from "./format";
+import SectionSwitch, { BOTH_SECTIONS, IS_SERVER } from "./SectionSwitch";
+import type { Range } from "./ui";
+
+export interface Notice {
+  tone: "good" | "bad";
+  text: string;
+  /** Such as the bills refused, with why. */
+  details?: [string, string][];
+}
+
+export interface BillRef {
+  doctype: string;
+  name: string;
+  /** The table's row, when the drawer is opened from one: it knows the period the bill is ready for. */
+  row?: Row;
+}
+
+export interface GstShell {
+  boot?: Boot;
+  bootError?: string;
+  /** "" for every GSTIN of the company. */
+  gstin: string;
+  setGstin: (gstin: string) => void;
+  range: Range;
+  setRange: (range: Range) => void;
+  /** GSTIN and period as a query string, for links to another page. */
+  query: string;
+  /** A path with the GSTIN, the period and `extra` in its query string. */
+  link: (path: string, extra?: Record<string, string | undefined>) => string;
+  /** Bumped after every action, so every page loads its data again. */
+  version: number;
+  refresh: () => void;
+  notify: (notice: Notice) => void;
+  openBill: (bill: BillRef) => void;
+  /** Where the overview is: /gst on a company site, /gst/overview on the group server. */
+  home: string;
+}
+
+export const useGst = () => useOutletContext<GstShell>();
+
+const USER = document.getElementById("root")?.dataset.user || "";
+const KEPT = ["gstin", "from", "to"] as const;
+
+export default function GstLayout() {
+  const boot = useLoad(getBoot, "boot");
+  const [params, setParams] = useSearchParams();
+  const [menu, setMenu] = useState(false);
+  const [version, setVersion] = useState(0);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [bill, setBill] = useState<BillRef | null>(null);
+  const { pathname } = useLocation();
+  // A notice belongs to the page its action was taken on.
+  useEffect(() => setNotice(null), [pathname]);
+
+  const known = boot.data?.gstins.map((g) => g.gstin) ?? [];
+  const gstin = known.includes(params.get("gstin") ?? "") ? params.get("gstin")! : "";
+  const range: Range = { from: params.get("from") || undefined, to: params.get("to") || undefined };
+
+  const update = (values: Record<string, string | undefined>) => {
+    const next = new URLSearchParams(params);
+    for (const [key, value] of Object.entries(values)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    setParams(next, { replace: true });
+  };
+  const kept = new URLSearchParams();
+  for (const key of KEPT) if (params.get(key)) kept.set(key, params.get(key)!);
+  const query = kept.toString() ? `?${kept}` : "";
+  const link = (path: string, extra: Record<string, string | undefined> = {}) => {
+    const q = new URLSearchParams(kept);
+    for (const [key, value] of Object.entries(extra)) if (value) q.set(key, value);
+    return q.toString() ? `${path}?${q}` : path;
+  };
+  const refresh = useCallback(() => setVersion((v) => v + 1), []);
+  const home = IS_SERVER ? "/gst/overview" : "/gst";
+
+  const shell: GstShell = {
+    boot: boot.data, bootError: boot.error, gstin, setGstin: (g) => update({ gstin: g }), range,
+    setRange: (r) => update({ from: r.from, to: r.to }), query, link, version, refresh, notify: setNotice,
+    openBill: setBill, home,
+  };
+
+  return (
+    <div className="min-h-screen lg:pl-60">
+      <Sidebar boot={boot.data} query={query} home={home} open={menu} onClose={() => setMenu(false)} />
+
+      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-canvas/80 px-4 backdrop-blur-xl lg:px-6">
+        <div className="flex min-w-0 items-center gap-3">
+          <button className="rounded-md p-1.5 text-ink-2 hover:bg-sunken lg:hidden" onClick={() => setMenu(true)} aria-label="Menu">
+            <Icon name="menu" className="h-5 w-5" />
+          </button>
+          {BOTH_SECTIONS ? <SectionSwitch /> : (
+            <div className="hidden truncate text-sm text-ink-3 sm:block">
+              GST claim control{boot.data?.company ? ` · ${boot.data.company}` : ""}
+            </div>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <ThemeButton />
+          {USER && (
+            <div className="ml-1 flex items-center gap-2">
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent-soft text-xs font-semibold text-accent">
+                {acronym(USER).slice(0, 2)}
+              </span>
+              <span className="hidden text-sm font-medium md:inline">{USER}</span>
+            </div>
+          )}
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1600px] space-y-4 p-4 lg:p-6">
+        {notice && <NoticeBar notice={notice} onClose={() => setNotice(null)} />}
+        <Outlet context={shell} />
+      </main>
+
+      {bill && <BillDrawer bill={bill} shell={shell} onClose={() => setBill(null)} />}
+    </div>
+  );
+}
+
+function NoticeBar({ notice, onClose }: { notice: Notice; onClose: () => void }) {
+  const style = notice.tone === "good"
+    ? "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200"
+    : "border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200";
+  return (
+    <div className={`rounded-xl border px-4 py-3 text-sm ${style}`} role="status">
+      <div className="flex items-start gap-3">
+        <Icon name={notice.tone === "good" ? "check" : "alert"} className="mt-0.5 h-4 w-4 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">{humanize(notice.text)}</p>
+          {!!notice.details?.length && (
+            <ul className="mt-2 max-h-64 space-y-1 overflow-y-auto text-xs">
+              {notice.details.map(([name, why]) => (
+                <li key={name}><span className="font-semibold">{name}</span>: {humanize(why)}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <button className="rounded-md p-0.5 opacity-70 hover:opacity-100" onClick={onClose} aria-label="Dismiss">
+          <Icon name="close" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ThemeButton() {
+  const [dark, setDark] = useState(() => document.documentElement.classList.contains("dark"));
+  const toggle = () => {
+    const next = !dark;
+    document.documentElement.classList.toggle("dark", next);
+    try {
+      localStorage.setItem("ai-theme", next ? "dark" : "light");
+    } catch {
+      // The choice simply is not remembered.
+    }
+    setDark(next);
+  };
+  return (
+    <button className="rounded-md p-1.5 text-ink-2 hover:bg-sunken" onClick={toggle} aria-label="Switch theme" title={dark ? "Light theme" : "Dark theme"}>
+      <Icon name={dark ? "sun" : "moon"} />
+    </button>
+  );
+}
+
+function Sidebar({ boot, query, home, open, onClose }: { boot?: Boot; query: string; home: string; open: boolean; onClose: () => void }) {
+  const item = ({ isActive }: { isActive: boolean }) =>
+    `flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors ${
+      isActive ? "bg-accent text-white" : "text-ink-2 hover:bg-sunken hover:text-ink"
+    }`;
+  const nav = (to: string, icon: IconName, label: ReactNode, end = false) => (
+    <NavLink to={`${to}${query}`} end={end} className={item} onClick={onClose}>
+      <Icon name={icon} /> <span className="flex-1">{label}</span>
+    </NavLink>
+  );
+  const external = (href: string, icon: IconName, label: string, newTab = false) => (
+    <a href={href} className={item({ isActive: false })} {...(newTab ? { target: "_blank", rel: "noreferrer" } : {})}>
+      <Icon name={icon} /> <span className="flex-1">{label}</span>
+      {newTab && <Icon name="external" className="h-3.5 w-3.5 text-ink-3" />}
+    </a>
+  );
+  // On the group server the company pages appear only when the server is a company's site too.
+  const companyPages = !IS_SERVER || !!boot?.gstins.length;
+
+  return (
+    <>
+      {open && <div className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden" onClick={onClose} />}
+      <aside className={`fixed inset-y-0 left-0 z-50 flex w-60 flex-col border-r border-line bg-surface transition-transform lg:translate-x-0 ${
+        open ? "translate-x-0" : "-translate-x-full"}`}>
+        <Link to={`${IS_SERVER ? "/gst/group" : "/gst"}${query}`} className="flex h-14 items-center gap-2.5 px-5" onClick={onClose}>
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent text-white">
+            <Icon name="receipt" className="h-4 w-4" />
+          </span>
+          <span className="leading-tight">
+            <span className="block text-sm font-semibold">Accounts</span>
+            <span className="caps block">Intelligence · GST</span>
+          </span>
+        </Link>
+
+        <nav className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 py-2">
+          {IS_SERVER && (
+            <>
+              <div className="caps px-3 pb-1 pt-1">Group</div>
+              {nav("/gst/group", "table", "Group grid", true)}
+              {nav("/gst/group/chain", "pair", "Inter-company GST")}
+            </>
+          )}
+          {companyPages && (
+            <>
+              {IS_SERVER && <div className="caps mt-4 px-3 pb-1">This site</div>}
+              {nav(home, "grid", "Overview", true)}
+              {nav("/gst/claims", "receipt", "Claims")}
+              {nav("/gst/red", "alert", "Red list")}
+              {nav("/gst/periods", "calendar", "Filed periods")}
+              {nav("/gst/portal", "cloud", "Portal data")}
+              {external(IMS_URL, "external", "IMS tool", true)}
+            </>
+          )}
+          <div className="mt-4" />
+          {boot?.server_url && external(boot.server_url, "pair", "Group dashboard", true)}
+          {external("/app/accounts-intelligence-settings", "settings", "Settings")}
+        </nav>
+
+        {boot && !IS_SERVER && (
+          <div className="p-3">
+            <div className="rounded-lg bg-sunken p-3">
+              <div className="caps">Company</div>
+              <p className="mt-1 text-xs text-ink-2">{boot.company ?? "Not set"}</p>
+              <p className="mt-1 text-xs text-ink-3">
+                {boot.gstins.length} {boot.gstins.length === 1 ? "GSTIN" : "GSTINs"} · scheduled pulls {boot.pull_enabled ? "on" : "off"}
+              </p>
+            </div>
+          </div>
+        )}
+      </aside>
+    </>
+  );
+}

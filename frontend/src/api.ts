@@ -251,7 +251,9 @@ export interface Answer {
   draft?: Draft;
 }
 
-async function call<T>(method: string, params: Record<string, string | undefined>, post = false): Promise<T> {
+/** Call a whitelisted method of the app (`method` without the `accounts_intelligence.` prefix). Empty params are
+ * left out. A failed call throws the server's message. */
+export async function call<T>(method: string, params: Record<string, string | undefined>, post = false): Promise<T> {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (value) query.set(key, value);
   const url = `/api/method/accounts_intelligence.${method}`;

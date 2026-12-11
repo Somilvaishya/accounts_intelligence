@@ -1,0 +1,346 @@
+// The GST section's endpoints (accounts_intelligence/gst/api.py, views.py) and the shapes they return. The group
+// server's grid and chain come from accounts_intelligence/gst/group.py.
+import { call } from "../api";
+
+export const HEADS = ["igst", "cgst", "sgst", "cess"] as const;
+export type Head = (typeof HEADS)[number];
+export type Heads = Record<Head, number>;
+
+export interface Tile extends Heads {
+  count: number;
+}
+
+export interface GstinRef {
+  gstin: string;
+  /** The state's name, such as "Uttar Pradesh". */
+  state: string;
+}
+
+export interface Boot {
+  enabled: boolean;
+  mode: string;
+  company: string | null;
+  gstins: GstinRef[];
+  /** "MMYYYY": the first period under control; null when GST control is off. */
+  start_period: string | null;
+  /** "MMYYYY": the latest period a claim can go into (the current month). */
+  latest_period: string;
+  can_explain: boolean;
+  can_act: boolean;
+  /** The group server's dashboard, on a connected company site. */
+  server_url: string | null;
+  pull_enabled: boolean;
+}
+
+/** The boot data of a site with GST control on: what every company page works with. */
+export type ReadyBoot = Boot & { start_period: string };
+
+export interface Tiles {
+  claimed: Tile;
+  ready: Tile;
+  unclaimed: Tile;
+  not_claimable: Tile;
+  portal_only: Tile;
+}
+
+export interface RedCounts {
+  current: number;
+  earlier: number;
+  amber: number;
+  explained: number;
+}
+
+export interface MissingItem {
+  code: string;
+  severity: "red" | "amber";
+  gstin: string;
+  period: string | null;
+  message: string;
+  action: string;
+}
+
+export interface GstinOverview extends GstinRef {
+  tiles: Tiles;
+  red: RedCounts;
+  missing: number;
+  session_valid: boolean;
+  last_pull: string | null;
+  last_pull_result: string | null;
+  last_ims_received: string | null;
+}
+
+export interface Overview {
+  gstins: GstinOverview[];
+  overall: { tiles: Tiles; red: RedCounts; missing: number };
+  missing: MissingItem[];
+}
+
+export const TABS = ["Claimed", "Unclaimed", "Not claimable", "Portal only"] as const;
+export type Tab = (typeof TABS)[number];
+
+/** A bill (Purchase Invoice, Bill of Entry, ISD Recipient Invoice) or, in Portal only, a GST Inward Supply. */
+export interface Row extends Heads {
+  doctype: string;
+  name: string;
+  bill_no: string | null;
+  bill_date: string | null;
+  posting_date: string | null;
+  supplier: string | null;
+  supplier_name?: string | null;
+  supplier_gstin: string | null;
+  gstin: string;
+  cls: string | null;
+  row_3b: string | null;
+  status: string;
+  claimed_in: string | null;
+  source: string | null;
+  /** India Compliance's ITC claim period on the bill. */
+  ic_period: string | null;
+  defer_reason: string | null;
+  defer_note: string | null;
+  is_return: number;
+  /** The linked GST Inward Supply. */
+  document: string | null;
+  ims_action: string | null;
+  portal_action: string | null;
+  period_2b: string | null;
+  itc_availability: string | null;
+  /** The first step (1-4) an unclaimed bill does not pass. */
+  step: number | null;
+  why: string | null;
+  ready_for: string | null;
+}
+
+export interface ClaimsResult {
+  rows: Row[];
+  totals: Tile;
+}
+
+export interface Step {
+  step: number;
+  ok: boolean;
+  why: string;
+}
+
+export interface InwardDoc extends Heads {
+  name: string;
+  link_name: string | null;
+  bill_no: string | null;
+  bill_date: string | null;
+  supplier_gstin: string | null;
+  classification: string | null;
+  ims_action: string | null;
+  previous_ims_action: string | null;
+  is_downloaded_from_2b: number;
+  is_downloaded_from_ims: number;
+  return_period_2b: string | null;
+  itc_availability: string | null;
+}
+
+export interface LogRow {
+  action: string;
+  result: string;
+  period: string | null;
+  user: string;
+  creation: string;
+  message: string | null;
+}
+
+export interface BillDetail extends Omit<Row, "document"> {
+  target_period: string;
+  controlled: boolean;
+  steps: Step[];
+  refusal: string | null;
+  document: InwardDoc | null;
+  log: LogRow[];
+}
+
+export const ROWS_4A = ["IMPG", "IMPS", "ISRC", "ISD", "OTH"] as const;
+export const ROWS_4B = ["RUL", "OTH"] as const;
+export type Row4A = (typeof ROWS_4A)[number];
+export type Row4B = (typeof ROWS_4B)[number];
+
+export interface PeriodRecord {
+  status: string;
+  locked: number;
+  source: string | null;
+  /** JSON: {"4A": {row: heads}, "4B": {row: heads}, "4C": heads, "4D": {...}}. */
+  filed: string | null;
+  /** JSON heads: filed 4C less books 4C. */
+  difference: string | null;
+  drift: string | null;
+  explanation: string | null;
+  arn: string | null;
+}
+
+export interface Table4 {
+  gstin: string;
+  period: string;
+  books: { "4A": Record<Row4A, Heads>; "4B": Record<Row4B, Heads>; reclaim: Heads; "4C": Heads };
+  ready: Record<Row4A, Heads>;
+  record: PeriodRecord | null;
+}
+
+export interface FiledTable {
+  "4A": Record<Row4A, Heads>;
+  "4B": Record<Row4B, Heads>;
+  "4C": Heads;
+}
+
+export interface RedItem {
+  code: string;
+  severity: "red" | "amber";
+  section: "current" | "earlier";
+  gstin: string;
+  period: string | null;
+  reference_doctype: string;
+  reference_name: string;
+  bill: string | null;
+  document: string | null;
+  amounts: Heads;
+  message: string;
+  action: string;
+  explained: boolean;
+  review: string | null;
+}
+
+export interface FiledPeriod {
+  name: string;
+  gstin: string;
+  period: string;
+  status: string;
+  locked: number;
+  source: string | null;
+  difference: string | null;
+  drift: string | null;
+  explanation: string | null;
+  last_checked: string | null;
+}
+
+export interface PortalMonth {
+  period: string;
+  gstr2b: "downloaded" | "no data" | "missing" | "not due";
+  gstr3b: "filed" | "not verified" | "unknown" | "not due";
+  /** The filed-period record's status, if there is one. */
+  figures: string | null;
+  missing: string[];
+}
+
+export interface PortalStatus extends GstinRef {
+  session_valid: boolean;
+  session_expiry: string | null;
+  last_pull: string | null;
+  last_pull_result: string | null;
+  last_ims_received: string | null;
+  last_ims_upload: string | null;
+  months: PortalMonth[];
+  items: MissingItem[];
+}
+
+export type Outcome = { claimed?: string[]; unclaimed?: string[]; refused: Record<string, string> };
+
+export const DEFER_REASONS = [
+  "Awaiting portal",
+  "Goods/services not received - Sec 16(2)(b)",
+  "Payment pending over 180 days - Rule 37",
+  "Disputed / supplier to issue CN",
+  "Supplier to amend",
+  "Other",
+];
+
+export const EXPLAIN_REASONS = ["Timing difference", "Supplier to correct", "Accepted risk", "Wrong match", "Other"];
+
+const m = (name: string) => `gst.api.${name}`;
+
+export const getBoot = () => call<Boot>(m("dashboard_boot"), {});
+export const getOverview = (gstin: string, from?: string, to?: string) =>
+  call<Overview>(m("overview"), { gstin, from_period: from, to_period: to });
+export const getClaims = (tab: Tab, gstin: string, from?: string, to?: string) =>
+  call<ClaimsResult>(m("claims"), { tab, gstin, from_period: from, to_period: to });
+export const getBill = (doctype: string, name: string) => call<BillDetail>(m("bill_detail"), { doctype, name });
+export const getTable4 = (gstin: string, period: string) => call<Table4>(m("table4"), { gstin, period });
+export const getRedList = (gstin: string) => call<{ items: RedItem[] }>(m("red_list"), { gstin });
+export const getFiledPeriods = (gstin: string) => call<FiledPeriod[]>(m("filed_periods"), { gstin });
+export const getPortal = (gstin: string) => call<PortalStatus[]>(m("portal_status"), { gstin });
+
+export const claimBills = (doctype: string, names: string[], period: string) =>
+  call<Outcome>(m("claim"), { doctype, names: JSON.stringify(names), period }, true);
+export const unclaimBills = (doctype: string, names: string[]) =>
+  call<Outcome>(m("unclaim"), { doctype, names: JSON.stringify(names) }, true);
+/** An empty reason clears the bill's defer reason. */
+export const deferBill = (doctype: string, name: string, reason: string, note: string) =>
+  call<null>(m("defer"), { doctype, name, reason, note }, true);
+export const claimReady = (gstin: string, period: string) => call<Outcome>(m("claim_ready"), { gstin, period }, true);
+
+export const explainItem = (item: RedItem, reason: string, note: string) =>
+  call<string>(
+    m("explain"),
+    {
+      rule: item.code, reference_doctype: item.reference_doctype, reference_name: item.reference_name, reason, note,
+      gstin: item.gstin, period: item.period ?? undefined,
+    },
+    true,
+  );
+export const reopenReview = (review: string) => call<null>(m("reopen"), { review }, true);
+export const explainPeriod = (gstin: string, period: string, note: string) =>
+  call<null>(m("explain_period"), { gstin, period, note }, true);
+export const reopenPeriod = (gstin: string, period: string) => call<null>(m("reopen_period"), { gstin, period }, true);
+export const setFiledFigures = (gstin: string, period: string, figures: { "4A": Record<Row4A, Heads>; "4B": Record<Row4B, Heads> }) =>
+  call<string>(m("set_filed_figures"), { gstin, period, figures: JSON.stringify(figures) }, true);
+
+// Portal calls: each reaches the GST portal through India Compliance. Only ever on a person's click.
+export const pullNow = (gstin: string) => call<null>(m("pull_now"), { gstin }, true);
+export const regenerate2b = (gstin: string, period: string) => call<null>(m("regenerate_2b"), { gstin, period }, true);
+export const requestOtp = (gstin: string) => call<unknown>(m("request_otp"), { gstin }, true);
+export const authenticateOtp = (gstin: string, otp: string) => call<unknown>(m("authenticate_otp"), { gstin, otp }, true);
+
+// Group server -----------------------------------------------------------------------------------------------
+export type CellStatus = "ok" | "red" | "amber" | "missing" | "none";
+
+export interface GridCell {
+  period: string;
+  status: CellStatus;
+  red: number;
+  amber: number;
+  missing: number;
+  claimed: Tile;
+  unclaimed: Tile;
+}
+
+export interface GridGstin extends GstinRef {
+  received_on: string | null;
+  cells: GridCell[];
+}
+
+export interface GridCompany {
+  pan: string;
+  name: string | null;
+  site_url: string | null;
+  gstins: GridGstin[];
+}
+
+export interface Grid {
+  months: string[];
+  companies: GridCompany[];
+}
+
+export interface ChainRow extends Heads {
+  buyer: { pan: string; name: string | null };
+  seller: { pan: string; name: string | null };
+  bill: string;
+  bill_no: string | null;
+  bill_date: string | null;
+  supplier_gstin: string | null;
+  buyer_gstin: string | null;
+  /** The seller's sales invoice the bill was matched to. */
+  matched_sale: string | null;
+  ims_action: string | null;
+  period_2b: string | null;
+  status: string | null;
+  claimed_in: string | null;
+  step: number | null;
+  state: "ok" | "red";
+}
+
+export const getGrid = () => call<Grid>("gst.group.grid", {});
+export const getChain = (a?: string, b?: string) => call<{ rows: ChainRow[]; truncated: boolean }>("gst.group.chain", { a, b });

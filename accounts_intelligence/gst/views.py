@@ -71,6 +71,7 @@ def _bill_row(doctype, row, doc) -> dict:
 		"bill_date": str(row.get("bill_date") or row.get("bill_of_entry_date") or row.posting_date),
 		"posting_date": str(row.posting_date),
 		"supplier": row.get("supplier"),
+		"supplier_name": row.get("supplier_name") or row.get("supplier"),
 		"supplier_gstin": row.get("supplier_gstin") or row.get("party_gstin"),
 		"gstin": row.company_gstin,
 		"cls": row.cls,
@@ -192,7 +193,8 @@ def _portal_only(gstins, inside) -> list[dict]:
 		result.append(
 			{
 				"doctype": "GST Inward Supply", "name": doc.name, "bill_no": doc.bill_no, "bill_date": str(doc.bill_date),
-				"posting_date": None, "supplier": doc.supplier_name, "supplier_gstin": doc.supplier_gstin,
+				"posting_date": None, "supplier": doc.supplier_name,
+				"supplier_name": doc.supplier_name, "supplier_gstin": doc.supplier_gstin,
 				"gstin": doc.company_gstin, "cls": doc.classification, "row_3b": None, "status": "Portal only",
 				"claimed_in": None, "source": None, "ic_period": None, "defer_reason": None, "defer_note": None,
 				"is_return": 0, "document": doc.name, "ims_action": doc.ims_action,
