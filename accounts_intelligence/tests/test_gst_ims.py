@@ -76,6 +76,9 @@ class TestIMS(GSTTestCase):
 			(gst.STATUS_UNCLAIMED, False, True, None, 9),
 		)
 		self.assertTrue(next(r for r in result["rows"] if r["name"] == upload.name)["pending_upload"])
+		self.assertIs(result["session_valid"], False)
+		self.session()
+		self.assertIs(ims.rows(COMPANY_GSTIN)["session_valid"], True)
 		self.assertEqual(ims.rows(COMPANY_GSTIN, period="012026")["counts"]["all"], 0)
 		self.assertEqual(ims.rows(COMPANY_GSTIN, period=this_period())["counts"]["all"], 3)
 

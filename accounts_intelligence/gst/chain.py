@@ -226,6 +226,29 @@ def claim_refusal(doctype: str, bill, inward, period: str) -> str | None:
 	return None
 
 
+def earliest_period(bill, inward) -> str:
+	"""The first GSTR-3B period the bill can be claimed in without a defer reason: the later of its posting
+	period and its document's GSTR-2B period (quarter ends for a quarterly filer)."""
+	gstin = bill.get("company_gstin")
+	earliest = periods.return_period(gstin, periods.period_of(bill.get("posting_date")))
+	if inward and inward.get("is_downloaded_from_2b") and inward.get("return_period_2b"):
+		earliest = max(earliest, periods.return_period(gstin, inward.return_period_2b), key=periods.key)
+	return earliest
+
+
+def late_period(bill, inward) -> str:
+	"""Where a bill missed in a filed return is claimed late: the first open GSTR-3B period (neither filed nor
+	locked) from its earliest period on, up to the open return (a quarterly filer's quarter ends only)."""
+	gstin = bill.get("company_gstin")
+	latest = periods.return_period(gstin, periods.latest_open_period())
+	period = earliest_period(bill, inward)
+	while periods.key(period) < periods.key(latest):
+		if not periods.is_filed(gstin, period) and not is_locked(gstin, period):
+			return period
+		period = periods.return_period(gstin, periods.shift(period, 1))
+	return latest
+
+
 def late_row(bill):
 	"""The bill as a late claim sees it: with the defer reason "Missed in an earlier return" when it has none
 	(or only "Awaiting portal"), the reason that allows a claim later than its earliest period."""

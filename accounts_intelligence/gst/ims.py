@@ -62,7 +62,8 @@ def _view(row, view) -> bool:
 
 
 def rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
-	"""IMS documents of the GSTIN (of the period, by GSTR-2B or supplier return period), with counts per view."""
+	"""IMS documents of the GSTIN (of the period, by GSTR-2B or supplier return period), with counts per view
+	and whether the GSTIN has a portal session (upload and download need one)."""
 	if view not in VIEWS:
 		frappe.throw(_("{0} is not an IMS view.").format(view))
 	months = _months(gstin, period)
@@ -102,7 +103,11 @@ def rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
 				}
 			)  # fmt: skip
 	counts = {v: sum(1 for row in result if _view(row, v)) for v in VIEWS}
-	return {"rows": [row for row in result if _view(row, view)], "counts": counts}
+	return {
+		"rows": [row for row in result if _view(row, view)],
+		"counts": counts,
+		"session_valid": pull.session_valid(gstin),
+	}
 
 
 def _bill_status(found) -> dict[tuple, dict]:

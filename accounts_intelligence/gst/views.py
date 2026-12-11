@@ -102,11 +102,7 @@ def _bill_row(doctype, row, doc) -> dict:
 
 def target_period(row, doc) -> str:
 	"""The first period the bill can be claimed in without a defer reason (or this month)."""
-	gstin = row.company_gstin
-	target = periods.return_period(gstin, periods.period_of(row.posting_date))
-	if doc and doc.is_downloaded_from_2b and doc.return_period_2b:
-		target = max(target, periods.return_period(gstin, doc.return_period_2b), key=periods.key)
-	return target
+	return chain.earliest_period(row, doc)
 
 
 def _readiness(doctype, row, doc, result):
@@ -129,9 +125,9 @@ def _readiness(doctype, row, doc, result):
 
 
 def _late(doctype, row, doc, result):
-	"""Whether the bill can be claimed late in the latest open period (the quarter's period for a quarterly
-	filer), as a bill missed in an earlier return, and why not."""
-	period = periods.return_period(row.company_gstin, periods.latest_open_period())
+	"""Whether the bill can be claimed late, as a bill missed in an earlier return, in the first open return
+	after the filed ones (chain.late_period), and why not."""
+	period = chain.late_period(row, doc)
 	reason = chain.claim_refusal(doctype, chain.late_row(row), doc, period)
 	result.update({"late_period": period, "late_ok": reason is None, "late_why": reason})
 

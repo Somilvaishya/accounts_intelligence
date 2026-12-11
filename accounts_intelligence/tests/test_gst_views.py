@@ -263,16 +263,24 @@ class TestLateClaims(GSTTestCase):
 		self.file("102026")
 		row = self.row(bill.name)
 		self.assertEqual((row["ready_for"], row["ready_kind"]), ("102026", "filed"))
-		self.assertEqual((row["late_period"], row["late_ok"], row["late_why"]), (this_period(), True, None))
+		# the first open return after the filed one (November, not filed yet), not the current month
+		self.assertEqual((row["late_period"], row["late_ok"], row["late_why"]), ("112026", True, None))
 		result = api.claim_late("Purchase Invoice", frappe.as_json([bill.name]))
-		self.assertEqual(result, {"claimed": [bill.name], "refused": {}, "period": this_period()})
+		self.assertEqual(result, {"claimed": [bill.name], "refused": {}, "period": "112026"})
 		self.assertEqual(
 			frappe.db.get_value(
 				"Purchase Invoice", bill.name,
 				["ai_itc_status", "ai_itc_claimed_in", "ai_itc_defer_reason", "ai_itc_defer_note"],
 			),
-			(gst.STATUS_CLAIMED, this_period(), gst.MISSED_EARLIER, "Late claim: missed in the return of its period"),
+			(gst.STATUS_CLAIMED, "112026", gst.MISSED_EARLIER, "Late claim: missed in the return of its period"),
 		)  # fmt: skip
+
+	def test_late_claim_skips_every_filed_return(self):
+		bill = self.bill("2026-10-15", "102026")
+		self.file("102026")
+		self.file("112026")
+		self.assertEqual(self.row(bill.name)["late_period"], this_period())
+		self.assertEqual(api.claim_late("Purchase Invoice", [bill.name])["period"], this_period())
 
 	def test_bill_ready_for_the_open_period(self):
 		bill = self.bill(frappe.utils.getdate(), this_period())

@@ -59,8 +59,8 @@ LATE_NOTE = "Late claim: missed in the return of its period"
 
 
 def claim_late(doctype: str, names) -> dict:
-	"""Claim bills missed in a filed GSTR-3B in the latest open period (the quarter's period for a quarterly
-	filer). A bill that needs a reason to be claimed that late, and has none or only "Awaiting portal", gets
+	"""Claim bills missed in a filed GSTR-3B, each in the first open period after the filed ones up to the open
+	return (chain.late_period; quarter ends for a quarterly filer). A bill that needs a reason to be claimed that late, and has none or only "Awaiting portal", gets
 	"Missed in an earlier return"; a bill still refused gets its old reason back.
 	Returns {"claimed": [names], "refused": {name: reason}, "period": str}."""
 	names = list(dict.fromkeys(names or []))
@@ -68,15 +68,14 @@ def claim_late(doctype: str, names) -> dict:
 	rows = bills.load(doctype, names)
 	inward = chain.inward_for(doctype, list(rows))
 	result, groups = {"claimed": [], "refused": {}}, {}
-	for name in names:
-		row = rows.get(name)
-		reason = _not_found_or_forbidden(row, name, allowed)
-		if reason:
-			result["refused"][name] = reason
-		else:
-			groups.setdefault(
-				periods.return_period(row.company_gstin, periods.latest_open_period()), []
-			).append(name)
+	with periods.cached():
+		for name in names:
+			row = rows.get(name)
+			reason = _not_found_or_forbidden(row, name, allowed)
+			if reason:
+				result["refused"][name] = reason
+			else:
+				groups.setdefault(chain.late_period(row, inward.get(name)), []).append(name)
 	for period, group in groups.items():
 		with periods.cached():
 			needs = [
