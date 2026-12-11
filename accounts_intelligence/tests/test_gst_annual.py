@@ -372,12 +372,12 @@ class TestCredit(CreditCase):
 		self.assertIsNone(self.line(result, "8", "8D")["cgst"])
 
 
-class TestNextYearAndHSN(CreditCase):
-	"""Task 3: Tables 10–14, 17 and 18."""
-
+class SalesCreditCase(CreditCase):
 	def setUp(self):
 		super().setUp()
 		frappe.db.sql("update `tabSales Invoice` set docstatus=2 where company_gstin=%s and docstatus=1", COMPANY_GSTIN)
+		frappe.db.sql("update `tabJournal Entry` set docstatus=2 where company_gstin=%s and docstatus=1", COMPANY_GSTIN)
+		frappe.db.sql("update `tabGL Entry` set is_cancelled=1 where company=%s", COMPANY)
 
 	def sale(self, posting_date="2026-11-10"):
 		from unittest.mock import patch
@@ -386,6 +386,10 @@ class TestNextYearAndHSN(CreditCase):
 
 		with patch("frappe.enqueue"):
 			return create_sales_invoice(posting_date=posting_date, set_posting_time=1, is_in_state=1)
+
+
+class TestNextYearAndHSN(SalesCreditCase):
+	"""Task 3: Tables 10–14, 17 and 18."""
 
 	def test_tables_10_and_11_from_the_next_years_gstr1_amendments(self):
 		self.gstr1("052027")
@@ -456,3 +460,104 @@ class TestNextYearAndHSN(CreditCase):
 			for line in lines:
 				self.assertEqual(set(line), LINE_KEYS, f"{table} {line['key']}")
 				self.assertTrue(line["source"], f"{table} {line['key']}")
+
+
+class TestGSTR9C(SalesCreditCase):
+	"""Task 4: GSTR-9C Tables 5, 7, 9 and 12, and the lines typed by hand."""
+
+	def setoff(self, amount):
+		"""A journal entry setting output CGST off with input CGST (credit used: not ITC booked)."""
+		from india_compliance.gst_india.utils import get_gst_accounts_by_type
+
+		inputs = get_gst_accounts_by_type(COMPANY, "Input")
+		outputs = get_gst_accounts_by_type(COMPANY, "Output")
+		entry = frappe.get_doc(
+			{"doctype": "Journal Entry", "company": COMPANY, "company_gstin": COMPANY_GSTIN, "posting_date": "2026-11-30",
+			 "accounts": [{"account": outputs.cgst_account, "debit_in_account_currency": amount},
+						  {"account": inputs.cgst_account, "credit_in_account_currency": amount}]}
+		).insert()  # fmt: skip
+		entry.submit()
+		return entry
+
+	def test_table_5_turnover_per_books_against_gstr9(self):
+		self.sale(posting_date="2026-10-10")
+		self.gstr1("112026")
+		self.gstr3b("112026")
+		result = self.compute()
+		self.assertEqual(self.line(result, "5", "5A", "gstr9c")["taxable"], 100)
+		self.assertEqual(self.line(result, "5", "5A", "gstr9c")["source"], "Books")
+		self.assertIsNone(self.line(result, "5", "5A", "gstr9c")["cgst"])
+		self.assertEqual(self.line(result, "5", "5Q", "gstr9c")["taxable"], 305055)  # GSTR-9 5N
+		self.assertEqual(self.line(result, "5", "5R", "gstr9c")["taxable"], 304955)
+		year.set_manual(COMPANY_GSTIN, FY, "5B", {"taxable": 1000})
+		year.set_manual(COMPANY_GSTIN, FY, "5H", {"taxable": 200})  # (−): typed as an amount, taken off
+		result = year.set_manual(COMPANY_GSTIN, FY, "5M", {"taxable": -50})  # (+/−): typed with its sign
+		self.assertEqual(self.line(result, "5", "5P", "gstr9c")["taxable"], 850)
+		self.assertEqual(self.line(result, "5", "5R", "gstr9c")["taxable"], 305055 - 850)
+		typed = self.line(result, "5", "5B", "gstr9c")
+		self.assertEqual((typed["source"], typed["manual"], typed["taxable"]), ("Manual", True, 1000))
+		self.assertEqual(self.line(result, "5", "5C", "gstr9c")["manual"], False)
+
+	def test_table_7_taxable_turnover(self):
+		self.sale(posting_date="2026-10-10")
+		self.gstr1("112026")
+		self.gstr3b("112026")
+		result = self.compute()
+		taxable = {line["key"]: line["taxable"] for line in result["gstr9c"]["7"]}
+		self.assertEqual(
+			taxable, {"7A": 100, "7B": 0, "7C": 0, "7D": 0, "7E": 100, "7F": 303310, "7G": 303210}
+		)
+
+	def test_table_9_tax_per_rate_against_paid(self):
+		self.sale(posting_date="2026-10-10")
+		self.bill(is_in_state_rcm=1, is_reverse_charge=1, status="Unclaimed")
+		self.gstr3b("112026")
+		result = self.compute()
+		lines = {line["key"]: line for line in result["gstr9c"]["9"]}
+		self.assertEqual(list(lines), ["9E", "9F", "9P", "9Q", "9R"])
+		self.assertEqual(self.values(result, "9", "9E", "gstr9c"), self.heads(100, 0, 9, 9))
+		self.assertEqual(self.values(result, "9", "9F", "gstr9c"), self.heads(100, 0, 9, 9))
+		self.assertEqual(self.values(result, "9", "9P", "gstr9c"), self.heads(200, 0, 18, 18))
+		self.assertEqual(self.values(result, "9", "9Q", "gstr9c"), self.heads(None, 180, 900, 900))
+		self.assertEqual(self.values(result, "9", "9R", "gstr9c"), self.heads(None, -180, -882, -882))
+
+	def test_table_12_itc_per_books_against_gstr9(self):
+		from accounts_intelligence.tests.test_gst_reversal_register import journal
+
+		self.gstr3b("112026")
+		self.bill()  # claimed: 6B 9 / 9
+		journal(amount=2, posting_date="2026-11-30", submit=True)  # a reversal: credit taken off the books too
+		self.setoff(5)  # credit used against output tax: not ITC booked
+		result = self.compute()
+		self.assertEqual(self.values(result, "12", "12A", "gstr9c"), self.heads(None, 0, 7, 7))
+		self.assertEqual(self.values(result, "12", "12E", "gstr9c"), self.heads(None, 0, 7, 7))  # 7J: 9 − 7H 2
+		self.assertEqual(self.values(result, "12", "12F", "gstr9c"), self.heads(None))
+		result = year.set_manual(COMPANY_GSTIN, FY, "12C", {"cgst": 1, "sgst": 1})
+		self.assertEqual(self.values(result, "12", "12D", "gstr9c"), self.heads(None, 0, 6, 6))
+		self.assertEqual(self.values(result, "12", "12F", "gstr9c"), self.heads(None, 0, 1, 1))
+
+	def test_lines_typed_by_hand_survive_recompute(self):
+		self.compute()
+		year.set_manual(COMPANY_GSTIN, FY, "8E", {"cgst": 4, "sgst": 4})
+		result = self.compute()
+		line = self.line(result, "8", "8E")
+		self.assertEqual((line["cgst"], line["sgst"], line["manual"], line["source"]), (4, 4, True, "Manual"))
+		self.assertEqual(self.values(result, "8", "8K")["cgst"], 4)
+
+	def test_only_lines_typed_by_hand_can_be_typed(self):
+		self.compute()
+		for key in ("4A", "5A", "12A", "6J"):
+			with self.assertRaises(frappe.ValidationError):
+				year.set_manual(COMPANY_GSTIN, FY, key, {"taxable": 1})
+		with self.assertRaises(frappe.ValidationError):
+			year.set_manual(COMPANY_GSTIN, FY, "8E", {"cgst": "ten"})
+		with self.assertRaises(frappe.ValidationError):
+			year.set_manual(COMPANY_GSTIN, FY, "8E", {"rate": 1})
+		year.set_manual(COMPANY_GSTIN, FY, "8E", {"cgst": 4})
+		result = year.set_manual(COMPANY_GSTIN, FY, "8E", {})  # taken back: nil again
+		self.assertEqual((self.line(result, "8", "8E")["manual"], self.line(result, "8", "8E")["cgst"]), (False, 0))
+
+	def test_typing_a_line_of_a_year_never_worked_out_works_it_out(self):
+		result = year.set_manual(COMPANY_GSTIN, FY, "6M", {"igst": 3})
+		self.assertTrue(result["computed_on"])
+		self.assertEqual(self.line(result, "6", "6M")["igst"], 3)
