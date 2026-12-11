@@ -166,8 +166,10 @@ export function PeriodPicker({ boot, value, onChange }: { boot: ReadyBoot; value
   const latest = boot.latest_period;
   const first = shiftPeriod(boot.start_period, -12);
   const months = periodsBetween(first, latest).reverse();
-  const [mode, setMode] = useState<Mode>(() => modeOf(value));
-  useEffect(() => setMode((current) => (current === "range" && modeOf(value) !== "all" ? current : modeOf(value))), [value.from, value.to]);
+  // Only an end (a link "up to this period"): a range from the start period, not "since the start".
+  const filled: Range = value.to && !value.from ? { from: boot.start_period, to: value.to } : value;
+  const [mode, setMode] = useState<Mode>(() => modeOf(filled));
+  useEffect(() => setMode((current) => (current === "range" && modeOf(filled) !== "all" ? current : modeOf(filled))), [filled.from, filled.to]);
 
   const quarters = [...new Map(months.map((p) => [quarter(p).from, quarter(p)])).values()];
   const years = [...new Map(months.map((p) => [financialYear(p).from, financialYear(p)])).values()];

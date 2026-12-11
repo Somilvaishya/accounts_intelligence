@@ -117,7 +117,8 @@ export default function Gstr1() {
 
 function PeriodRow({ period: p, open, onToggle }: { period: Gstr1Period; open: boolean; onToggle: () => void }) {
   const diff = p.difference;
-  const differing = p.counts.mismatch + p.counts.missing_in_gstr1 + p.counts.missing_in_books;
+  const c = { mismatch: p.counts?.mismatch ?? 0, missing_in_gstr1: p.counts?.missing_in_gstr1 ?? 0, missing_in_books: p.counts?.missing_in_books ?? 0 };
+  const differing = c.mismatch + c.missing_in_gstr1 + c.missing_in_books;
   return (
     <tr className="cursor-pointer align-top hover:bg-sunken/40" onClick={onToggle}>
       <td className="whitespace-nowrap px-4 py-3 font-medium">
@@ -157,9 +158,9 @@ function PeriodRow({ period: p, open, onToggle }: { period: Gstr1Period; open: b
       <td className="px-3 py-3 text-xs">
         {differing ? (
           <div className="space-y-0.5">
-            {p.counts.mismatch > 0 && <div>{count(p.counts.mismatch)} differ</div>}
-            {p.counts.missing_in_gstr1 > 0 && <div>{count(p.counts.missing_in_gstr1)} not in GSTR-1</div>}
-            {p.counts.missing_in_books > 0 && <div>{count(p.counts.missing_in_books)} not in the books</div>}
+            {c.mismatch > 0 && <div>{count(c.mismatch)} differ</div>}
+            {c.missing_in_gstr1 > 0 && <div>{count(c.missing_in_gstr1)} not in GSTR-1</div>}
+            {c.missing_in_books > 0 && <div>{count(c.missing_in_books)} not in the books</div>}
           </div>
         ) : <span className="text-ink-3">{p.filed ? "none" : "—"}</span>}
       </td>
@@ -203,6 +204,11 @@ function Detail({ period: p, shell }: { period: Gstr1Period; shell: GstShell }) 
       {error && <p className="text-sm text-rose-700 dark:text-rose-400" role="alert">{humanize(error)}</p>}
       {loaded.error && <p className="text-sm text-rose-700 dark:text-rose-400">{humanize(loaded.error)}</p>}
       {!d && !loaded.error && <p className="text-sm text-ink-3">Loading…</p>}
+      {d?.note && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+          {humanize(d.note)}
+        </p>
+      )}
       {d && (
         <>
           <div className="grid gap-4 xl:grid-cols-2">

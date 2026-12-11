@@ -83,11 +83,12 @@ function groupLabel(group: string) {
   return group;
 }
 
-/** The `period` in the address narrows Ready to the bills ready for it, and Missed to those it concerns. */
+/** The `period` in the address narrows Ready to the bills ready for it, and Missed to the bills whose late claim
+ * goes into it: the counts Month close shows for the period. */
 function inPeriod(row: Row, tab: ClaimTab, period: string) {
   if (!period) return true;
   if (tab === "ready") return row.ready_for === period;
-  if (tab === "missed") return row.ready_for === period || row.late_period === period;
+  if (tab === "missed") return row.late_period === period && !!row.late_ok;
   return true;
 }
 
@@ -155,7 +156,7 @@ export default function Claims() {
         <div className={`space-y-5 transition-opacity ${loaded.loading ? "opacity-60" : ""}`} role="tabpanel" aria-label={TAB_LABEL[tab]}>
           {period && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent-soft/50 px-3 py-2 text-sm">
-              <span>Only bills {tab === "ready" ? "ready for" : "concerning"} GSTR-3B <b>{periodLabel(period)}</b></span>
+              <span>Only bills {tab === "ready" ? "ready for" : "to claim late in"} GSTR-3B <b>{periodLabel(period)}</b></span>
               <button className="text-xs text-accent hover:underline" onClick={() => set({ period: "" })}>Show every {TAB_LABEL[tab].toLowerCase()} bill</button>
             </div>
           )}
@@ -166,7 +167,7 @@ export default function Claims() {
           {tab === "missed" && <MissedPanel shell={shell} rows={rows} canClaim={canAct} onLate={(list, p) => setDialog({ kind: "late", rows: list, period: p })} />}
           {tab === "stuck" && <Groups rows={rows} group={group} onGroup={(g) => set({ group: g === group ? "" : g, step: "" })} />}
           <ByClass rows={rows} portal={tab === "portal_only"} />
-          {(tab === "claimed" || tab === "ready") && <Table4Panel shell={shell} boot={boot} />}
+          {(tab === "claimed" || tab === "ready") && <Table4Panel shell={shell} boot={boot} initial={period || undefined} />}
 
           <section className="card overflow-hidden">
             {group && (

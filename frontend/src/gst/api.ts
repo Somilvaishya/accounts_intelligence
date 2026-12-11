@@ -325,6 +325,8 @@ export interface NextAction {
   detail: string | null;
   count: number;
   link: PageLink | null;
+  /** Every period the action covers, oldest first, when one step is left in several. */
+  periods?: string[];
 }
 
 // IMS and matching -------------------------------------------------------------------------------------------
@@ -402,7 +404,8 @@ export interface Gstr1Period {
   filed: (TaxableHeads & { amendments?: TaxableHeads }) | null;
   /** Books − filed per head; null without filed data. */
   difference: (Heads & { taxable?: number }) | null;
-  counts: { mismatch: number; missing_in_gstr1: number; missing_in_books: number };
+  /** Missing (as zeros) until the period is worked out. */
+  counts?: { mismatch?: number; missing_in_gstr1?: number; missing_in_books?: number } | null;
   checked_on: string | null;
 }
 
@@ -440,6 +443,8 @@ export interface Gstr1Row {
 export interface Gstr1Detail {
   summary_books: Gstr1SummaryRow[];
   summary_filed: Gstr1SummaryRow[] | null;
+  /** Why the stored result may not hold: never worked out, or the books changed since. */
+  note?: string | null;
   /** At most 2,000 rows: when the period's counts add up to more, the list is cut. */
   rows: Gstr1Row[];
 }

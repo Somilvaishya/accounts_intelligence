@@ -43,9 +43,13 @@ export function table4Lines(t: Table4, view: View): Line[] {
   return lines;
 }
 
-export default function Table4Panel({ shell, boot }: { shell: GstShell; boot: ReadyBoot }) {
+/** `initial`: the period to show first, such as the one a Claims link narrows to. */
+export default function Table4Panel({ shell, boot, initial }: { shell: GstShell; boot: ReadyBoot; initial?: string }) {
   const [gstin, setGstin] = useState(shell.gstin || boot.gstins[0]?.gstin || "");
-  const [period, setPeriod] = useState(boot.latest_period);
+  const [period, setPeriod] = useState(initial || boot.latest_period);
+  useEffect(() => {
+    if (initial) setPeriod(initial);
+  }, [initial]);
   const [view, setView] = useState<View>("books");
   useEffect(() => {
     if (shell.gstin) setGstin(shell.gstin);

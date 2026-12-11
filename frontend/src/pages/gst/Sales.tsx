@@ -1,13 +1,13 @@
 // Invoices & HSN: the sales documents a check finds wrong, one tab per check (e-invoice, e-way bill, HSN), with
 // what is wrong and what to do. Red is wrong now; amber is still within its time (such as the 30 days for an IRN).
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message } from "../../Layout";
-import { SALES_CODES, getSalesChecks, type SalesCode, type SalesIssue } from "../../gst/api";
-import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
+import { SALES_CODES, getSalesChecks, reopenReview, type SalesCode, type SalesIssue } from "../../gst/api";
+import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
 import { RULES, amount, deskUrl, humanize, isPeriod, periodLabel, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
@@ -51,6 +51,7 @@ export default function Sales() {
   const rows = useMemo(() => all.filter((r) => r.code === tab && (!period || r.period === period)), [all, tab, period]);
   const columns = useMemo(() => salesColumns(), []);
   const search = useCallback((r: SalesIssue) => [r.reference_name, r.customer_name, r.customer, humanize(r.message), r.gstin].join(" "), []);
+  const [dialog, setDialog] = useState<{ kind: "explain" | "reopen"; item: SalesIssue } | null>(null);
 
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
@@ -87,8 +88,23 @@ export default function Sales() {
         <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`} role="tabpanel" aria-label={TAB_LABEL[tab]}>
           <DataTable rows={rows} columns={columns} rowKey={(r) => `${r.code}|${r.reference_doctype}|${r.reference_name}|${r.period}`} search={search}
             searchPlaceholder="Invoice, customer, message" csvName={`gst-sales-${tab}${gstin ? `-${gstin}` : ""}.csv`} resetKey={tab}
-            toolbar={<IssuesLink shell={shell} gstin={gstin} />} empty={`Nothing here: no ${TAB_LABEL[tab].toLowerCase()}.`} minWidth="1050px" />
+            toolbar={<IssuesLink shell={shell} gstin={gstin} />} empty={`Nothing here: no ${TAB_LABEL[tab].toLowerCase()}.`} minWidth="1050px"
+            actions={boot.can_explain ? (r) => (r.explained && r.review
+              ? <button className="btn h-7 px-2 text-xs" onClick={() => setDialog({ kind: "reopen", item: r })}>Reopen</button>
+              : !r.explained && <button className="btn h-7 px-2 text-xs" onClick={() => setDialog({ kind: "explain", item: r })}>Explain</button>) : undefined} />
         </section>
+      )}
+
+      {dialog?.kind === "explain" && <ExplainDialog shell={shell} item={dialog.item} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "reopen" && (
+        <ConfirmDialog title={`Reopen ${dialog.item.code} · ${dialog.item.reference_name}`} confirm="Reopen" danger onClose={() => setDialog(null)}
+          run={async () => {
+            await reopenReview(dialog.item.review!);
+            shell.notify({ tone: "good", text: `${dialog.item.code} on ${dialog.item.reference_name} is reopened: it counts again.` });
+            shell.refresh();
+          }}>
+          <p>Take the explanation back? The issue counts again.</p>
+        </ConfirmDialog>
       )}
     </div>
   );
@@ -97,7 +113,7 @@ export default function Sales() {
 function IssuesLink({ shell, gstin }: { shell: GstShell; gstin: string }) {
   return (
     <Link className="text-xs text-ink-3 hover:text-accent" to={shell.link("/gst/issues", { area: "sales", gstin: gstin || undefined })}>
-      Explain one on Issues →
+      All sales issues →
     </Link>
   );
 }

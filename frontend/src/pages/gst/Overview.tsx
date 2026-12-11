@@ -174,6 +174,8 @@ function NextActions({ shell, boot, gstin }: { shell: GstShell; boot: ReadyBoot;
 
 function ActionItem({ action: a, index, shell, state }: { action: NextAction; index: number; shell: GstShell; state: string }) {
   const first = index === 0;
+  // One step left in several periods: the periods it covers, oldest first.
+  const many = a.periods && a.periods.length > 1 ? a.periods : null;
   return (
     <li className={`flex flex-wrap items-start gap-3 px-4 py-3 ${first ? "bg-accent-soft/40" : ""}`}>
       <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-semibold tabular-nums ${
@@ -184,7 +186,9 @@ function ActionItem({ action: a, index, shell, state }: { action: NextAction; in
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone={STATE_TONE[a.state] ?? "muted"}>{STATE_LABEL[a.state] ?? a.state}</Badge>
           <span className="text-xs text-ink-3">
-            {state} · <span className="tabular-nums">{a.gstin}</span>{a.period ? ` · GSTR-3B ${periodLabel(a.period)}` : ""}
+            {state} · <span className="tabular-nums">{a.gstin}</span>
+            {many ? ` · GSTR-3B ${periodLabel(many[0])} – ${periodLabel(many[many.length - 1])} (${count(many.length)} periods)`
+              : a.period ? ` · GSTR-3B ${periodLabel(a.period)}` : ""}
           </span>
         </div>
         <p className="mt-1 font-medium">
@@ -192,6 +196,18 @@ function ActionItem({ action: a, index, shell, state }: { action: NextAction; in
           {a.count > 0 && <span className="ml-1.5 font-normal tabular-nums text-ink-3">· {count(a.count)}</span>}
         </p>
         {a.detail && <p className="mt-0.5 text-sm text-ink-2">{humanize(a.detail)}</p>}
+        {many && (
+          <div className="mt-1.5 flex flex-wrap gap-1" aria-label="Periods">
+            {many.slice(0, 12).map((p) => (
+              <Link key={p} to={shell.to({ page: "close", params: { gstin: a.gstin, period: p } })}
+                className="rounded bg-sunken px-1.5 py-0.5 text-[11px] tabular-nums text-ink-2 hover:bg-accent-soft hover:text-accent"
+                title={`Every step of ${periodLabel(p)}`}>
+                {periodLabel(p)}
+              </Link>
+            ))}
+            {many.length > 12 && <span className="px-1 text-[11px] text-ink-3">and {count(many.length - 12)} more</span>}
+          </div>
+        )}
       </div>
       <div className="flex w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1 pl-10 sm:w-auto sm:pl-0">
         {a.link && (
