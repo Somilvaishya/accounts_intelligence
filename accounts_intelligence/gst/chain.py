@@ -64,8 +64,13 @@ def inward_for(doctype: str, names) -> dict[str, frappe._dict]:
 
 
 def is_locked(gstin: str, period: str) -> bool:
-	"""No claim may go into or out of a locked period: every period before the GST start period."""
-	return periods.key(period) < periods.key(gst.start_period())
+	"""No claim may go into or out of a locked period: every period before the GST start period, and every
+	period whose filed GSTR-3B tied out with the register or whose gap was explained (tieout.py)."""
+	if periods.key(period) < periods.key(gst.start_period()):
+		return True
+	from accounts_intelligence.gst import tieout
+
+	return bool(gstin) and periods.return_period(gstin, period) in tieout.locked_periods(gstin)
 
 
 def _doc(inward) -> str:

@@ -22,6 +22,8 @@ applies to every unclaimed bill. R13 and R14 (tie-out) come from the filed-perio
 	R16 bill in a locked period whose ITC Claim Period differs from the register
 """
 
+import json
+
 import frappe
 from frappe.utils import add_days, cint, flt, get_last_day, getdate
 
@@ -84,6 +86,7 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 			result += _claimed(ctx, doctype)
 			result += _unclaimed(ctx, doctype)
 		result += _documents(ctx)
+		result += _periods(ctx)
 	reviews = {
 		(r.rule, r.reference_doctype, r.reference_name): r.name
 		for r in frappe.get_all(
@@ -360,6 +363,41 @@ def _documents(ctx) -> list[dict]:
 			)
 			if ctx.in_scope(period):
 				out += _credit_note(ctx, doc, period, originals, add)
+	return out
+
+
+def _periods(ctx) -> list[dict]:
+	"""R13 (tie-out gap) and R14 (books changed after the period locked) from the filed-period records."""
+	out = []
+	for doc in frappe.get_all(
+		"Accounts Intelligence GST Period",
+		filters={"gstin": ["in", ctx.gstins]},
+		fields=["name", "gstin", "period", "status", "locked", "difference", "drift"],
+	):
+		if not ctx.in_scope(doc.period):
+			continue
+		if doc.status in ("Gap", "Explained") and doc.difference:
+			diff = json.loads(doc.difference)
+			out.append(
+				_item(
+					ctx, "R13", doc.gstin, doc.period, "Accounts Intelligence GST Period", doc.name,
+					f"GSTR-3B {doc.period} of {doc.gstin}: net ITC (4C) filed differs from the register by "
+					+ ", ".join(f"{HEAD_LABEL[h]} {flt(diff.get(h)):.2f}" for h in HEADS if flt(diff.get(h))) + ".",
+					"Correct the register to what was filed (claim or unclaim), or explain the gap.",
+					amounts=diff, section="earlier",
+				)
+			)  # fmt: skip
+		if doc.locked and doc.drift:
+			drift = json.loads(doc.drift)
+			out.append(
+				_item(
+					ctx, "R14", doc.gstin, doc.period, "Accounts Intelligence GST Period", doc.name,
+					f"GSTR-3B {doc.period} of {doc.gstin} is locked but the books changed since: "
+					+ ", ".join(f"{HEAD_LABEL[h]} {flt(drift.get(h)):.2f}" for h in HEADS if flt(drift.get(h))) + ".",
+					"Find the back-dated entry (reversal journal or cancelled claimed bill) and report it in the next GSTR-3B.",
+					amounts=drift, section="earlier",
+				)
+			)  # fmt: skip
 	return out
 
 

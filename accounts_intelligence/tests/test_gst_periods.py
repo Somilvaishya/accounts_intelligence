@@ -74,7 +74,10 @@ class TestPeriods(FrappeTestCase):
 		bill.bill_date = datetime.date(2026, 5, 1)  # after posting
 		self.assertEqual(periods.invoice_date(bill), datetime.date(2026, 4, 5))
 		bill.bill_date = None
-		self.assertEqual(periods.invoice_date(frappe._dict(posting_date="2026-04-05", bill_of_entry_date="2026-04-01")), datetime.date(2026, 4, 1))
+		self.assertEqual(
+			periods.invoice_date(frappe._dict(posting_date="2026-04-05", bill_of_entry_date="2026-04-01")),
+			datetime.date(2026, 4, 1),
+		)
 
 	def test_latest_open_period_is_this_month(self):
 		self.assertEqual(periods.latest_open_period("2026-12-11"), "122026")

@@ -64,6 +64,7 @@ def before_update_after_submit(doc, method=None):
 	new = doc.get("itc_claim_period")
 	row.ai_itc_defer_reason = doc.get("ai_itc_defer_reason")
 
+	doc.flags.ai_gst_recheck = [(row.company_gstin, row.ai_itc_claimed_in), (row.company_gstin, new)]
 	if new == gst.DEFERRED:
 		if row.ai_itc_status == gst.STATUS_CLAIMED:
 			_refuse(chain.unclaim_refusal(row))
@@ -82,6 +83,15 @@ def before_update_after_submit(doc, method=None):
 	register.log("Claim", doc.doctype, [doc.name], period=new, message=_("ITC Claim Period set on the bill"))
 
 
+def on_update_after_submit(doc, method=None):
+	"""A claim or unclaim made on the form: tie the filed periods it touched out again."""
+	pairs = doc.flags.ai_gst_recheck
+	if pairs and gst.enabled():
+		from accounts_intelligence.gst import tieout
+
+		tieout.recheck(pairs)
+
+
 def on_cancel(doc, method=None):
 	"""A cancelled bill's claim is taken back unless its period is locked."""
 	if not gst.enabled() or doc.get("ai_itc_status") != gst.STATUS_CLAIMED:
@@ -91,6 +101,7 @@ def on_cancel(doc, method=None):
 		return
 	register._write(doc.doctype, [doc.name], gst.STATUS_UNCLAIMED, None, None)
 	register.log("Unclaim", doc.doctype, [doc.name], period=claimed_in, message=_("Bill cancelled"))
+	register._recheck([(doc.get("company_gstin"), claimed_in)])
 	_set(doc, gst.STATUS_UNCLAIMED, None, None)
 	doc.itc_claim_period = gst.DEFERRED
 

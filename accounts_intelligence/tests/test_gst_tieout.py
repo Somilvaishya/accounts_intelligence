@@ -1,0 +1,206 @@
+"""Tests for the filed-period tie-out: filed GSTR-3B Table 4 against the register, lock, R13, R14, D3."""
+
+import frappe
+
+from accounts_intelligence import gst
+from accounts_intelligence.gst import api, chain, missing, red, register, tieout
+from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN, GSTTestCase, this_period
+
+PERIOD_DOC = "Accounts Intelligence GST Period"
+ZERO = (0, 0, 0, 0)
+
+
+def _heads(values):
+	return dict(zip(("iamt", "camt", "samt", "csamt"), values, strict=True))
+
+
+def retsum(oth=ZERO, isrc=ZERO, rul=ZERO, oth_rev=ZERO, net=True):
+	"""A GSTR-3B summary in GSTN's JSON shape (what RETSUM returns and India Compliance's report writes)."""
+	avl = [{"ty": ty, **_heads(ZERO)} for ty in ("IMPG", "IMPS", "ISD")]
+	avl += [{"ty": "ISRC", **_heads(isrc)}, {"ty": "OTH", **_heads(oth)}]
+	rev = [{"ty": "RUL", **_heads(rul)}, {"ty": "OTH", **_heads(oth_rev)}]
+	itc = {
+		"itc_avl": avl,
+		"itc_rev": rev,
+		"itc_inelg": [{"ty": "RUL", **_heads(ZERO)}, {"ty": "OTH", **_heads(ZERO)}],
+	}
+	if net:
+		itc["itc_net"] = _heads([oth[i] + isrc[i] - rul[i] - oth_rev[i] for i in range(4)])
+	return {"gstin": COMPANY_GSTIN, "ret_period": this_period(), "itc_elg": itc}
+
+
+class TestTieout(GSTTestCase):
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		# every test starts with nothing claimed, no ITC journal entries and no filed records
+		frappe.db.sql(
+			"""update `tabPurchase Invoice` set ai_itc_status='Unclaimed', ai_itc_claimed_in=null,
+			itc_claim_period='Deferred' where ai_itc_status='Claimed'"""
+		)
+		frappe.db.sql(
+			"""update `tabJournal Entry` set docstatus=2
+			where voucher_type in ('Reversal Of ITC', 'Reclaim of ITC Reversal') and docstatus=1"""
+		)
+		frappe.db.delete(PERIOD_DOC)
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN, "return_type": "GSTR3B"})
+
+	def claim(self, **pi):
+		bill = self.make_pi(**pi)
+		if not pi.get("is_reverse_charge"):
+			self.make_inward(
+				bill, return_period_2b=this_period(), ims_action="Accepted", previous_ims_action="Accepted",
+				is_downloaded_from_2b=1, is_downloaded_from_ims=1,
+			)  # fmt: skip
+		self.assertEqual(
+			register.claim("Purchase Invoice", [bill.name], this_period())["claimed"], [bill.name]
+		)
+		return bill
+
+	def file(self):
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B",
+			 "return_period": this_period(), "filing_status": "Filed", "acknowledgement_number": "AA1"}
+		).insert(ignore_permissions=True)  # fmt: skip
+
+	def reversal(self, amount, reason="As per rules 42 & 43 of CGST Rules"):
+		from india_compliance.gst_india.utils.tests import create_itc_reversal_journal_entry
+
+		return create_itc_reversal_journal_entry(
+			posting_date=frappe.utils.getdate(),
+			ineligibility_reason=reason,
+			tax_amount=amount,
+			company_gstin=COMPANY_GSTIN,
+		)
+
+	def reclaim(self, amount):
+		from india_compliance.gst_india.utils.tests import create_itc_reclaim_journal_entry
+
+		return create_itc_reclaim_journal_entry(
+			posting_date=frappe.utils.getdate(), tax_amount=amount, company_gstin=COMPANY_GSTIN
+		)
+
+	def record(self):
+		return frappe.get_doc(PERIOD_DOC, f"{COMPANY_GSTIN}-{this_period()}")
+
+	# parser --------------------------------------------------------------------------------------
+	def test_parse_bare_and_wrapped(self):
+		bare = tieout.parse_filed(retsum(oth=(0, 9, 9, 0)))
+		self.assertEqual(bare["4A"]["OTH"], {"igst": 0, "cgst": 9, "sgst": 9, "cess": 0})
+		self.assertEqual(bare["4C"], {"igst": 0, "cgst": 9, "sgst": 9, "cess": 0})
+		self.assertEqual(tieout.parse_filed({"data": retsum(oth=(0, 9, 9, 0))}), bare)
+		self.assertEqual(tieout.parse_filed({"result": {"data": retsum(oth=(0, 9, 9, 0))}}), bare)
+
+	def test_parse_unreadable(self):
+		self.assertIsNone(tieout.parse_filed({"error": "not found"}))
+		self.assertIsNone(tieout.parse_filed("garbage"))
+		self.assertIsNone(tieout.parse_filed({"itc_elg": {"itc_avl": "x"}}))
+
+	def test_4c_worked_out_when_itc_net_missing(self):
+		parsed = tieout.parse_filed(retsum(oth=(0, 9, 9, 0), rul=(0, 2, 2, 0), net=False))
+		self.assertEqual(parsed["4C"], {"igst": 0, "cgst": 7, "sgst": 7, "cess": 0})
+
+	# books ---------------------------------------------------------------------------------------
+	def test_books_rows_and_journal_entries(self):
+		self.claim()
+		self.claim(supplier="_Test Unregistered Supplier", is_reverse_charge=1, is_in_state_rcm=1)
+		self.reversal(2)
+		self.reversal(1, reason="Others")
+		self.reclaim(1)
+		books = tieout.books(COMPANY_GSTIN, this_period())
+		self.assertEqual(books["4A"]["OTH"]["cgst"], 9)
+		self.assertEqual(books["4A"]["ISRC"]["cgst"], 9)
+		self.assertEqual(books["4B"]["RUL"]["cgst"], 2)
+		self.assertEqual(books["4B"]["OTH"]["sgst"], 1)
+		self.assertEqual(books["reclaim"]["cgst"], 1)
+		self.assertEqual(books["4C"], {"igst": 0, "cgst": 16, "sgst": 16, "cess": 0})
+
+	# tie-out -------------------------------------------------------------------------------------
+	def test_tie_locks_period_and_refuses_changes(self):
+		bill = self.claim()
+		other = self.make_pi()
+		self.file()
+		tieout.store_filed(COMPANY_GSTIN, this_period(), {"data": retsum(oth=(0, 9, 9, 0))})
+		record = self.record()
+		self.assertEqual((record.status, record.locked, record.source), ("Tied", 1, "Portal"))
+		self.assertTrue(chain.is_locked(COMPANY_GSTIN, this_period()))
+		self.assertIn("locked", register.unclaim("Purchase Invoice", [bill.name])["refused"][bill.name])
+		self.assertIn(
+			"locked", register.claim("Purchase Invoice", [other.name], this_period())["refused"][other.name]
+		)
+
+	def test_gap_is_r13(self):
+		self.claim()
+		self.file()
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 7, 0)))
+		self.assertEqual((self.record().status, self.record().locked), ("Gap", 0))
+		item = next(i for i in red.items() if i["code"] == "R13")
+		self.assertEqual(item["section"], "earlier")
+		self.assertEqual(item["amounts"]["sgst"], -2)
+		self.assertFalse(chain.is_locked(COMPANY_GSTIN, this_period()))
+
+	def test_both_lawful_filing_practices_tie(self):
+		self.claim()
+		self.file()
+		# practice 1: 4A(5) edited to the books figure
+		self.assertEqual(
+			tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 9, 0))).status, "Tied"
+		)
+		self.assertEqual(
+			tieout.reopen(COMPANY_GSTIN, this_period()).status, "Reopened"
+		)  # unlocked, not re-tied
+		self.assertFalse(chain.is_locked(COMPANY_GSTIN, this_period()))
+		# practice 2: 4A(5) left at the full GSTR-2B, the deferred part reversed in 4B(2)
+		record = tieout.store_filed(
+			COMPANY_GSTIN, this_period(), retsum(oth=(0, 19, 19, 0), oth_rev=(0, 10, 10, 0))
+		)
+		self.assertEqual(record.status, "Tied")
+
+	def test_r14_drift_after_lock(self):
+		self.claim()
+		self.file()
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 9, 0)))
+		self.reversal(2)  # booked later, dated in the locked period
+		tieout.check(COMPANY_GSTIN, this_period())
+		item = next(i for i in red.items() if i["code"] == "R14")
+		self.assertEqual(item["amounts"]["cgst"], -2)
+		self.assertEqual(self.record().status, "Tied")
+
+	def test_explain_locks_and_reopen_unlocks(self):
+		self.claim()
+		self.file()
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 7, 0)))
+		api.explain_period(
+			COMPANY_GSTIN, this_period(), "SGST short-claimed by 2 in the return; carried to next month"
+		)
+		record = self.record()
+		self.assertEqual((record.status, record.locked), ("Explained", 1))
+		self.assertTrue(next(i for i in red.items() if i["code"] == "R13")["explained"])
+		api.reopen_period(COMPANY_GSTIN, this_period())
+		self.assertEqual((self.record().status, self.record().locked), ("Gap", 0))
+
+	def test_d3_awaiting_and_unreadable(self):
+		self.file()
+		d3 = [i for i in missing.items(gstin=COMPANY_GSTIN, today="2027-01-25") if i["code"] == "D3"]
+		self.assertEqual([i["period"] for i in d3], [this_period()])
+		tieout.store_filed(COMPANY_GSTIN, this_period(), {"error": "something else"})
+		self.assertEqual(self.record().status, "Unreadable")
+		d3 = [i for i in missing.items(gstin=COMPANY_GSTIN, today="2027-01-25") if i["code"] == "D3"]
+		self.assertIn("could not be read", d3[0]["message"])
+
+	def test_manual_figures(self):
+		self.claim()
+		self.file()
+		api.set_filed_figures(COMPANY_GSTIN, this_period(), {"4A": {"OTH": {"cgst": 9, "sgst": 9}}, "4B": {}})
+		record = self.record()
+		self.assertEqual((record.status, record.source), ("Tied", "Manual"))
+
+	def test_claim_into_filed_period_rechecks(self):
+		self.file()
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 9, 0)))
+		self.assertEqual(self.record().status, "Gap")  # nothing claimed yet
+		self.claim()
+		self.assertEqual(self.record().status, "Tied")
+
+	def test_unfiled_period_has_no_record(self):
+		self.assertIsNone(tieout.check(COMPANY_GSTIN, this_period()))
+		self.assertFalse(frappe.db.exists(PERIOD_DOC, f"{COMPANY_GSTIN}-{this_period()}"))

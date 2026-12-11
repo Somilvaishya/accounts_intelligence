@@ -282,7 +282,11 @@ scheduler_events = {
 		# drifted (gst/coupling.py).
 		"*/10 * * * *": ["accounts_intelligence.gst.coupling.scheduled_sweep"],
 	},
-	"daily": ["accounts_intelligence.auth.audit.clear_routine_entries"],
+	"daily": [
+		"accounts_intelligence.auth.audit.clear_routine_entries",
+		# GST: tie every filed GSTR-3B period out again (gst/tieout.py), so later changes show as drift.
+		"accounts_intelligence.gst.tieout.check_all",
+	],
 }
 
 # The reconciliation frontend (frontend/) is a single page app: every path under /intelligence serves it.
@@ -308,6 +312,7 @@ before_uninstall = ["accounts_intelligence.account.remove", "accounts_intelligen
 _GST_BILL_EVENTS = {
 	"validate": "accounts_intelligence.gst.bill_hooks.validate",
 	"before_update_after_submit": "accounts_intelligence.gst.bill_hooks.before_update_after_submit",
+	"on_update_after_submit": "accounts_intelligence.gst.bill_hooks.on_update_after_submit",
 	"on_cancel": "accounts_intelligence.gst.bill_hooks.on_cancel",
 }
 doc_events = {

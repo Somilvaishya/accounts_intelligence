@@ -163,7 +163,9 @@ class TestChain(GSTTestCase):
 		bill = _bill(posting_date="2025-05-10", cls=bills.RCM_UNREGISTERED)
 		with patch.object(periods, "today", return_value=getdate("2026-11-15")):
 			self.assertIsNone(_refusal(bill=bill, inward=None, period=EARLIER))
-			self.assertIn("16(4)", _refusal(bill=bill, inward=None, period=P))  # November's return is filed in December
+			self.assertIn(
+				"16(4)", _refusal(bill=bill, inward=None, period=P)
+			)  # November's return is filed in December
 		with patch.object(periods, "today", return_value=getdate("2026-12-01")):
 			self.assertIn("16(4)", _refusal(bill=bill, inward=None, period=EARLIER))  # 30 November has passed
 

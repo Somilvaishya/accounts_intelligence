@@ -1,0 +1,210 @@
+{
+ "actions": [],
+ "autoname": "format:{gstin}-{period}",
+ "creation": "2026-12-11 15:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "gstin",
+  "period",
+  "status",
+  "locked",
+  "column_break",
+  "source",
+  "arn",
+  "filing_date",
+  "last_checked",
+  "figures_section",
+  "filed",
+  "books",
+  "difference",
+  "column_break_2",
+  "books_at_lock",
+  "drift",
+  "explanation_section",
+  "explanation",
+  "explained_by",
+  "raw_section",
+  "filed_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "gstin",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "GSTIN",
+   "read_only": 1,
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "period",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Period",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Awaiting filed data\nUnreadable\nGap\nTied\nExplained\nReopened",
+   "read_only": 1
+  },
+  {
+   "fieldname": "locked",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Locked",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "source",
+   "fieldtype": "Select",
+   "label": "Filed Figures From",
+   "options": "\nPortal\nManual",
+   "read_only": 1
+  },
+  {
+   "fieldname": "arn",
+   "fieldtype": "Data",
+   "label": "ARN",
+   "read_only": 1
+  },
+  {
+   "fieldname": "filing_date",
+   "fieldtype": "Date",
+   "label": "Filing Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_checked",
+   "fieldtype": "Datetime",
+   "label": "Last Checked",
+   "read_only": 1
+  },
+  {
+   "fieldname": "figures_section",
+   "fieldtype": "Section Break",
+   "label": "Figures"
+  },
+  {
+   "fieldname": "filed",
+   "fieldtype": "JSON",
+   "label": "Filed Table 4",
+   "read_only": 1
+  },
+  {
+   "fieldname": "books",
+   "fieldtype": "JSON",
+   "label": "Books Table 4 (now)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "difference",
+   "fieldtype": "JSON",
+   "label": "Filed 4C minus Books 4C",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "books_at_lock",
+   "fieldtype": "JSON",
+   "label": "Books Table 4 at Lock",
+   "read_only": 1
+  },
+  {
+   "fieldname": "drift",
+   "fieldtype": "JSON",
+   "label": "Books Now minus at Lock",
+   "read_only": 1
+  },
+  {
+   "fieldname": "explanation_section",
+   "fieldtype": "Section Break",
+   "label": "Explanation"
+  },
+  {
+   "fieldname": "explanation",
+   "fieldtype": "Small Text",
+   "label": "Explanation",
+   "read_only": 1
+  },
+  {
+   "fieldname": "explained_by",
+   "fieldtype": "Link",
+   "label": "Explained By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "raw_section",
+   "fieldtype": "Section Break",
+   "label": "Filed Return as Received"
+  },
+  {
+   "fieldname": "filed_json",
+   "fieldtype": "Code",
+   "label": "Filed JSON",
+   "options": "JSON",
+   "read_only": 1
+  }
+ ],
+ "in_create": 1,
+ "links": [],
+ "modified": "2026-12-11 15:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "Accounts Intelligence",
+ "name": "Accounts Intelligence GST Period",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  },
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager"
+  },
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts User"
+  },
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Intelligence Manager"
+  },
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Intelligence User"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "period",
+ "track_changes": 1
+}

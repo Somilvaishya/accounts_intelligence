@@ -49,6 +49,7 @@ def claim(doctype: str, names, period: str, source: str = gst.SOURCE_CLAIM) -> d
 				claimed.append(name)
 	if claimed:
 		_write(doctype, claimed, gst.STATUS_CLAIMED, period, source)
+		_recheck((rows[name].company_gstin, period) for name in claimed)
 	log("Claim", doctype, claimed, period=period, refused=refused)
 	return {"claimed": claimed, "refused": refused}
 
@@ -68,6 +69,7 @@ def unclaim(doctype: str, names) -> dict:
 			done.append(name)
 	if done:
 		_write(doctype, done, gst.STATUS_UNCLAIMED, None, None)
+		_recheck((rows[name].company_gstin, rows[name].ai_itc_claimed_in) for name in done)
 	log("Unclaim", doctype, done, refused=refused)
 	return {"unclaimed": done, "refused": refused}
 
@@ -107,6 +109,13 @@ def log(action, doctype, names, period=None, refused=None, message=None, result=
 			"message": "\n".join(lines) or None,
 		}
 	).insert(ignore_permissions=True)
+
+
+def _recheck(pairs):
+	"""A filed period whose claims changed is tied out again (tieout.py)."""
+	from accounts_intelligence.gst import tieout
+
+	tieout.recheck(list(pairs))
 
 
 def _permitted(doctype: str, names) -> set[str]:

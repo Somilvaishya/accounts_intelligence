@@ -106,6 +106,24 @@ def _due_items(out, gstin, period, today, downloaded, returns):
 	if today <= _following(period, 24 if quarterly else 20):
 		return
 	log = returns.get((gstin, period))
+	if log and log.filing_status == "Filed":
+		record = frappe.db.get_value(
+			"Accounts Intelligence GST Period", f"{gstin}-{period}", ["status", "source"], as_dict=True
+		)
+		if not record or record.status == "Awaiting filed data":
+			out.append(
+				_item(
+					"D3", gstin, period, f"Filed GSTR-3B {period} figures of {gstin} are not downloaded: the period "
+					"cannot be tied out.", "Pull the filed return, or enter its Table 4 by hand.",
+				)
+			)  # fmt: skip
+		elif record.status == "Unreadable":
+			out.append(
+				_item(
+					"D3", gstin, period, f"Filed GSTR-3B {period} of {gstin} could not be read (its format is not the "
+					"expected GSTR-3B JSON).", "Check the stored filed return, or enter its Table 4 by hand.",
+				)
+			)  # fmt: skip
 	if not log or log.filing_status != "Filed":
 		out.append(
 			_item(
