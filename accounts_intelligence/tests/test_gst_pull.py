@@ -1,0 +1,182 @@
+"""Tests for portal pulls through India Compliance's functions (all mocked: no GSTN call is ever made)."""
+
+from contextlib import ExitStack
+from unittest.mock import MagicMock, patch
+
+import frappe
+from frappe.utils import add_days, add_to_date, now_datetime
+
+from accounts_intelligence import gst
+from accounts_intelligence.gst import api, pull, stamps
+from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase, this_period
+from accounts_intelligence.tests.test_gst_tieout import retsum
+
+GSTR2 = "india_compliance.gst_india.utils.gstr_2"
+RETURNS = "india_compliance.gst_india.api_classes.taxpayer_returns"
+STATUS = "Accounts Intelligence GSTIN Status"
+
+
+class TestPull(GSTTestCase):
+	def setUp(self):
+		frappe.db.set_single_value(
+			gst.SETTINGS,
+			{"gst_enabled": 1, "gst_start_period": "042026", "gst_pull_enabled": 1, "gst_ims_interval": 6},
+		)
+		for doctype in ("GST Credential", "GSTR Import Log", "GST Return Log"):
+			frappe.db.delete(doctype, {"gstin": COMPANY_GSTIN})
+		frappe.db.delete(STATUS)
+		frappe.db.delete("Accounts Intelligence GST Period")
+		stamps.reset_request_cache()
+
+	def session(self, hours=3):
+		frappe.get_doc(
+			{
+				"doctype": "GST Credential", "parent": "GST Settings", "parenttype": "GST Settings",
+				"parentfield": "credentials", "company": COMPANY, "gstin": COMPANY_GSTIN, "service": "Returns",
+				"username": "test", "auth_token": "token", "session_expiry": add_to_date(now_datetime(), hours=hours),
+			}
+		).db_insert()  # fmt: skip
+
+	def mocks(self, retsum_data=None):
+		"""Every India Compliance function a pull may call, mocked."""
+		stack = ExitStack()
+		m = {
+			"ims": stack.enter_context(patch(f"{GSTR2}.download_ims_invoices")),
+			"gstr2b": stack.enter_context(patch(f"{GSTR2}.download_gstr_2b")),
+			"ims_reco": stack.enter_context(patch.object(pull, "_reconcile_ims")),
+			"pr_reco": stack.enter_context(patch.object(pull, "_reconcile_2b")),
+			"api3b": stack.enter_context(patch(f"{RETURNS}.GSTR3bAPI")),
+			"api2b": stack.enter_context(patch(f"{RETURNS}.GSTR2bAPI")),
+		}
+		m["api3b"].return_value.get_data.return_value = retsum_data or retsum(oth=(0, 0, 0, 0))
+		return stack, m
+
+	def test_no_session_no_call(self):
+		stack, m = self.mocks()
+		with stack:
+			result = pull.pull(COMPANY_GSTIN)
+		self.assertEqual(result["skipped"], "no valid portal session")
+		for mock in m.values():
+			mock.assert_not_called()
+
+	def test_session_expiring_within_ten_minutes_counts_as_invalid(self):
+		frappe.get_doc(
+			{
+				"doctype": "GST Credential", "parent": "GST Settings", "parenttype": "GST Settings",
+				"parentfield": "credentials", "company": COMPANY, "gstin": COMPANY_GSTIN, "service": "Returns",
+				"username": "test", "auth_token": "token", "session_expiry": add_to_date(now_datetime(), minutes=5),
+			}
+		).db_insert()  # fmt: skip
+		self.assertFalse(pull.session_valid(COMPANY_GSTIN))
+
+	def test_pull_downloads_ims_2b_reconciles_and_fetches_filed_3b(self):
+		self.session()
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "return_period": "102026",
+			 "filing_status": "Filed", "acknowledgement_number": "AA"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		stack, m = self.mocks()
+		with stack:
+			result = pull.pull(COMPANY_GSTIN, today="2026-12-20")
+		m["ims"].assert_called_once_with(COMPANY_GSTIN)
+		requested = m["gstr2b"].call_args.args[1]
+		self.assertIn("042026", requested)  # due and never downloaded
+		self.assertIn("112026", requested)  # due after 14 December
+		m["ims_reco"].assert_called_once()
+		m["pr_reco"].assert_called_once()
+		m["api3b"].assert_called_once_with(company_gstin=COMPANY_GSTIN, return_period="102026")
+		self.assertEqual(
+			frappe.db.get_value("Accounts Intelligence GST Period", f"{COMPANY_GSTIN}-102026", "status"),
+			"Tied",
+		)
+		self.assertEqual(result["errors"], {})
+		self.assertTrue(frappe.db.get_value(STATUS, COMPANY_GSTIN, "last_pull"))
+		self.assertEqual(frappe.get_last_doc("Accounts Intelligence GST Log").action, "Pull")
+
+	def test_fresh_ims_not_downloaded_again_unless_forced(self):
+		self.session()
+		frappe.get_doc(
+			{"doctype": STATUS, "gstin": COMPANY_GSTIN, "last_ims_received": now_datetime()}
+		).insert(ignore_permissions=True)
+		stack, m = self.mocks()
+		with stack:
+			pull.pull(COMPANY_GSTIN)
+			m["ims"].assert_not_called()
+			pull.pull(COMPANY_GSTIN, force=True)
+			m["ims"].assert_called_once()
+
+	def test_downloaded_2b_of_a_filed_period_not_asked_again(self):
+		self.session()
+		for period in ("042026", "052026"):
+			frappe.get_doc(
+				{"doctype": "GSTR Import Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR2b", "return_period": period,
+				 "last_updated_on": add_days(now_datetime(), -40)}
+			).insert(ignore_permissions=True)  # fmt: skip
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "return_period": "042026",
+			 "filing_status": "Filed", "acknowledgement_number": "AA"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		stack, m = self.mocks()
+		with stack:
+			pull.pull(COMPANY_GSTIN, today="2026-12-20")
+		requested = m["gstr2b"].call_args.args[1]
+		self.assertNotIn("042026", requested)  # filed: its GSTR-2B is final
+		self.assertIn("052026", requested)  # open and older than a day: refreshed
+
+	def test_one_failing_step_does_not_stop_the_others(self):
+		self.session()
+		stack, m = self.mocks()
+		m["ims"].side_effect = frappe.ValidationError("portal down")
+		with stack:
+			result = pull.pull(COMPANY_GSTIN, today="2026-12-20")
+		self.assertIn("portal down", result["errors"]["ims"])
+		m["gstr2b"].assert_called_once()
+		self.assertIn("portal down", frappe.db.get_value(STATUS, COMPANY_GSTIN, "last_pull_result"))
+
+	def test_scheduled_pull_off_by_default_setting(self):
+		self.session()
+		frappe.db.set_single_value(gst.SETTINGS, "gst_pull_enabled", 0)
+		with patch.object(pull, "pull") as one:
+			pull.scheduled_pull()
+		one.assert_not_called()
+
+	def test_scheduled_pull_isolates_gstins(self):
+		with (
+			patch.object(gst, "company_gstins", return_value=["A", "B"]),
+			patch.object(pull, "pull", side_effect=[RuntimeError("boom"), {"errors": {}}]) as one,
+		):
+			pull.scheduled_pull()
+		self.assertEqual(one.call_count, 2)
+
+	def test_regenerate_needs_session_then_polls_and_downloads(self):
+		with self.assertRaisesRegex(frappe.ValidationError, "session"):
+			pull.regenerate_2b(COMPANY_GSTIN, this_period())
+		self.session()
+		stack, m = self.mocks()
+		api2b = m["api2b"].return_value
+		api2b.regenerate.return_value = frappe._dict(reference_id="REF1")
+		api2b.generation_status.side_effect = [frappe._dict(status_cd="IP"), frappe._dict(status_cd="P")]
+		with stack, patch.object(pull.time, "sleep"):
+			pull.regenerate_2b(COMPANY_GSTIN, this_period())
+		api2b.regenerate.assert_called_once_with(this_period())
+		self.assertEqual(api2b.generation_status.call_count, 2)
+		m["gstr2b"].assert_called_once_with(COMPANY_GSTIN, [this_period()])
+
+	def test_endpoints_need_act_roles(self):
+		frappe.set_user("Guest")
+		try:
+			for call in (
+				lambda: api.pull_now(COMPANY_GSTIN),
+				lambda: api.request_otp(COMPANY_GSTIN),
+				lambda: api.regenerate_2b(COMPANY_GSTIN, this_period()),
+			):
+				with self.assertRaises(frappe.PermissionError):
+					call()
+		finally:
+			frappe.set_user("Administrator")
+
+	def test_pull_now_enqueues(self):
+		with patch("frappe.enqueue", MagicMock()) as enqueue:
+			api.pull_now(COMPANY_GSTIN)
+		self.assertEqual(enqueue.call_args.kwargs["gstin"], COMPANY_GSTIN)
+		self.assertTrue(enqueue.call_args.kwargs["force"])

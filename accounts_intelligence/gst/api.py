@@ -138,3 +138,48 @@ def reopen_period(gstin: str, period: str):
 	register.log(
 		"Reopen", "Accounts Intelligence GST Period", [name], period=period, message="Period reopened"
 	)
+
+
+def _own_gstin(gstin: str):
+	from accounts_intelligence import gst
+
+	if gstin not in gst.company_gstins(gst.site_company()):
+		frappe.throw(_("{0} is not a GSTIN of this company.").format(gstin))
+
+
+@frappe.whitelist(methods=["POST"])
+def pull_now(gstin: str):
+	"""Fetch the GSTIN's portal data now, in the background."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	frappe.enqueue("accounts_intelligence.gst.pull.pull", queue="long", timeout=1800, gstin=gstin, force=True)
+
+
+@frappe.whitelist(methods=["POST"])
+def regenerate_2b(gstin: str, period: str):
+	"""Regenerate the GSTIN's GSTR-2B for the period and download it again, in the background."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	frappe.enqueue(
+		"accounts_intelligence.gst.pull.regenerate_2b", queue="long", timeout=900, gstin=gstin, period=period
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def request_otp(gstin: str):
+	"""Ask the portal for an OTP to log the GSTIN in (India Compliance's own call)."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	from india_compliance.gst_india.utils.gstr_utils import request_otp as ic_request_otp
+
+	return ic_request_otp(gstin)
+
+
+@frappe.whitelist(methods=["POST"])
+def authenticate_otp(gstin: str, otp: str):
+	"""Log the GSTIN in with the OTP (India Compliance's own call)."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	from india_compliance.gst_india.utils.gstr_utils import authenticate_otp as ic_authenticate_otp
+
+	return ic_authenticate_otp(gstin, otp)

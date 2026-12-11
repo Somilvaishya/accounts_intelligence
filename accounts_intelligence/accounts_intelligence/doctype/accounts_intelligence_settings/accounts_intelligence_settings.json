@@ -40,7 +40,9 @@
   "gst_start_period",
   "gst_column",
   "gst_tolerance",
-  "gst_16_4_amber_days"
+  "gst_16_4_amber_days",
+  "gst_pull_enabled",
+  "gst_ims_interval"
  ],
  "fields": [
   {
@@ -274,11 +276,25 @@
    "fieldname": "gst_16_4_amber_days",
    "fieldtype": "Int",
    "label": "Section 16(4) Warning Days"
+  },
+  {
+   "default": "0",
+   "description": "Every hour, for each GSTIN with a valid portal session: download IMS and GSTR-2B, reconcile, and fetch filed GSTR-3B figures, through India Compliance. Nothing is called for a GSTIN whose session has expired.",
+   "fieldname": "gst_pull_enabled",
+   "fieldtype": "Check",
+   "label": "Pull from GST Portal"
+  },
+  {
+   "default": "6",
+   "depends_on": "eval:doc.gst_pull_enabled",
+   "fieldname": "gst_ims_interval",
+   "fieldtype": "Int",
+   "label": "IMS Refresh Interval (hours)"
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-11 12:00:00.000000",
+ "modified": "2026-12-11 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence Settings",

@@ -282,6 +282,8 @@ scheduler_events = {
 		# drifted (gst/coupling.py).
 		"*/10 * * * *": ["accounts_intelligence.gst.coupling.scheduled_sweep"],
 	},
+	# GST portal pulls through India Compliance, when "Pull from GST Portal" is on (gst/pull.py).
+	"hourly_long": ["accounts_intelligence.gst.pull.scheduled_pull"],
 	"daily": [
 		"accounts_intelligence.auth.audit.clear_routine_entries",
 		# GST: tie every filed GSTR-3B period out again (gst/tieout.py), so later changes show as drift.
