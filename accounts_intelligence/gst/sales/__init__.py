@@ -100,9 +100,9 @@ CHECK_CODES = ("E1", "E2", "E3", "E4", "E5", "H1", "H2", "H3")
 
 def check_sources() -> list:
 	"""The sales checks' sources (E1–E5, H1–H3), in screen order."""
-	from accounts_intelligence.gst.sales import einvoice
+	from accounts_intelligence.gst.sales import einvoice, hsn
 
-	return [einvoice.items]
+	return [einvoice.items, hsn.items]
 
 
 def checks(gstin: str | None = None, code: str | None = None) -> dict:
