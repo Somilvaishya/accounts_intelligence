@@ -8,7 +8,7 @@ Accountants of the group still do most GST reconciliation by hand even though In
 
 This round builds **ITC claim control**: an always-current, bill-by-bill register of what is claimed and what is not, where claiming a bill and accepting it in IMS are tied together in strict steps, every break of those steps is blocked or shown in red, and every month whose portal data is missing is shown in red. It lives inside Accounts Intelligence (AI) so the group server sees every company's position next to the existing inter-company reconciliation.
 
-The register is AI's own (fields on the bill, Section 5.5). IC's `itc_claim_period` is left to IC: AI never writes it and never blocks it (owner: "let India Compliance work its way out, and put a new claimed/unclaimed field").
+The register is AI's own (fields on the bill, Section 5.5), and IC's `itc_claim_period` is tightly coupled to it (owner: "put a new claimed/unclaimed field", then "use your own claim/unclaim also with itc_claim_period, tightly coupled"): for every bill AI controls, `itc_claim_period` always equals the register — the claimed period, or `Deferred` when unclaimed. Claiming or unclaiming in AI writes it; editing it on the bill is a claim or unclaim through the same checks; IC's own automatic moves are filtered out for those bills. IC's GSTR-3B report filtered by ITC Claim Period therefore shows exactly the register.
 
 The owner's words that set the bar: "anytime reco, each and every bill claimed or not, URD and RD separate, tight"; "not that claimed in ERP rejected in IMS"; "block, keep it tighter"; "if any of the previous month's data not downloaded show it separately red"; "100% system, up and running without bugs, errors, logic errors"; existing AI pages must stay clean with an easy switch to the new section.
 
@@ -29,7 +29,8 @@ Non-goals (later rounds, each with its own design): GSTR-1 vs books table-wise; 
 
 Anti-goals (failure even if it "works"):
 - Showing a period as fine while any of its portal data is missing or any red item is open.
-- Writing to, overriding or blocking IC's `itc_claim_period` or IC's 3B filing status. IC keeps managing its own fields; AI reads them only.
+- Two different answers to "is this bill claimed, and in which period": the register and IC's `itc_claim_period` never disagree for a bill AI controls (a disagreement is fixed at once, or red where it cannot be fixed).
+- Overriding IC's 3B filing status: AI reads it only.
 - Any write to the GST portal that breaks the chain.
 - A register that can differ from the filed 3B without showing it.
 - Live GSTN calls from the local copies of production sites (real credentials; OTPs go to real phones) without the owner's explicit OK.
@@ -39,7 +40,7 @@ Anti-goals (failure even if it "works"):
 ## 3. Constraints (verified in code, IC v16.10.1, AI `development` @ 0d135eb)
 
 India Compliance:
-- `Purchase Invoice.itc_claim_period` (Autocomplete, MMYYYY or `Deferred`), also on Bill of Entry and ISD Recipient Invoice. IC sets it on submit (posting month), on match (later of posting month and 2B period, or `Deferred`), on IMS action (Accepted: IMS period; Rejected/Pending: `Deferred`), skipping bills in filed periods; its form script also sets it on drafts; IC's migration back-filled the posting month on old bills. **AI reads it once, for the opening register (5.5), and shows it as an information column; nothing else.**
+- `Purchase Invoice.itc_claim_period` (Autocomplete, MMYYYY or `Deferred`), also on Bill of Entry and ISD Recipient Invoice. IC sets it on submit (posting month), on match (later of posting month and 2B period, or `Deferred`), on IMS action (Accepted: IMS period; Rejected/Pending: `Deferred`), skipping bills in filed periods; its form script also sets it on drafts; IC's migration back-filled the posting month on old bills (`patches/v15/update_itc_claim_period.py`). Every automatic move (match `purchase_reconciliation_tool/__init__.py:1003`, manual link `purchase_reconciliation_utils.py:49`, IMS action `gst_invoice_management_system.py:194`) ends in one function, `itc_claim._bulk_update(updates, doctype, source)`, which writes with `frappe.db.set_value` and adds an Info comment per bill; it is looked up at call time, so wrapping it covers every caller. Form path: `set_or_validate_itc_claim_period` on validate (PI `overrides/purchase_invoice.py:74`, BoE `bill_of_entry.py:72`, ISD `isd_recipient_invoice.py:46`) and `validate_itc_claim_period_on_update_after_submit` (warns only). Unlinking does not reset it. Quarterly filers: `GST Return Log` period = quarter-end month, while IC's report filter accepts any month of the quarter. Frappe runs `before_request` (`frappe/app.py:244`) and `before_job` (`utils/background_jobs.py:269`) hooks in every request and job.
 - `GST Inward Supply`: one row per portal document; `is_downloaded_from_2b/2a/ims`, `return_period_2b`, `sup_return_period`, `itc_availability` (Yes/No/Temporary), `ims_action` (local wish), `previous_ims_action` (portal value at last download; differ ⇒ pending upload), `link_doctype/link_name`, `match_status`, declared ITC reduction fields (`itc_reduction_required`, `declared_igst/cgst/sgst/cess`, `is_itc_reduction_blocked`), `is_pending_action_allowed`, `is_supplier_return_filed`. Merge key excludes `company_gstin`. IC writes `ims_action` by raw SQL in `update_action`, unlink, declared overrides; only `create_inward_supply` saves the doc.
 - IMS covers B2B, B2BA, B2B-DN, DNA, CN, CNA only. Downloads: `download_gstr_2b(gstin, periods)`, `download_gstr_2a`, `download_ims_invoices(gstin)` (utils/gstr_2), wrapper `download_gstr` (PRT, skips already-logged periods unless `force`). 2A/2B downloads write `GSTR Import Log` (gstin, return_type `GSTR2b`/`GSTR2a`, return_period, classification, `data_not_found`, `dont_redownload`, `request_id` for queued); a 2B that is `not_generated` or fails writes nothing. **IMS downloads write no import log** unless queued, and `IMS-ALL-<gstin>` (GST Return Log) is created once and never updated — IC keeps no "last IMS download" time. `create_inward_supply` saves each row (doc events fire). Queued tokens are processed by IC's `*/5` cron.
 - 2B regenerate: `GSTR2bAPI.regenerate` (GEN2B) + `generation_status`; IC polls only from the browser, so a server job must poll and re-download itself.
@@ -68,8 +69,9 @@ Where the code lives:
 - B. Separate app plugged into AI — rejected: owner asked for it inside AI; would still need extension points upstream.
 
 Where "claimed" is recorded:
-- **A. AI's own register fields on the bill (chosen by owner).** IC's `itc_claim_period` keeps doing what IC does; AI never fights its automatic moves. The register can be corrected until the filed 3B ties out, then locks.
-- B. IC's `itc_claim_period` as the register, with blocks on every change and a sweep after IC's raw-SQL moves — rejected by owner: it fights IC on every match and IMS action, and IC's back-filled history (posting month on every old bill) could not be corrected once periods were filed.
+- **A. AI's own register fields on the bill, with IC's `itc_claim_period` tightly coupled to it (chosen by owner).** One decision (claim / unclaim) writes both; IC's automatic moves are filtered out for bills AI controls, so nothing has to be undone afterwards. The register can be corrected until the filed 3B ties out, then locks.
+- B. IC's `itc_claim_period` alone as the register, with blocks on every change and a sweep after IC's raw-SQL moves — rejected: it fights IC after every match and IMS action, and IC's back-filled history (posting month on every old bill) could not be corrected once periods were filed.
+- C. Own register with IC's field left uncoupled — rejected by owner: two answers to the same question, and IC's 3B report would disagree with the register.
 
 How the state is kept:
 - **A. Live computation from IC's data and the register on every request, plus one stored record per GSTIN × filed period (chosen).** Anytime reconciliation needs no "Compute" step; the stored period record freezes what was filed and the tie-out result.
@@ -143,7 +145,15 @@ Fields on Purchase Invoice, Bill of Entry and ISD Recipient Invoice (Section 11)
 - **Lock**: a period is locked once its tie-out is Tied or Explained (Section 9), and every period before the GST start period is locked. No claim into or out of a locked period. Reopening an explained tie-out (Accounts Manager) unlocks it; logged.
 - **Cancel**: a claimed bill in an unlocked period is unclaimed automatically (logged); in a locked period it stays claimed and shows red (R12).
 - **Opening register** (once, when GST control is first enabled, as a background job, logged): for bills submitted before that moment, if IC's `itc_claim_period` is a period IC shows as filed (quarterly mapped to quarter end) ⇒ Claimed in that period, source "Opening (IC)"; otherwise Unclaimed (or Not claimable). Opening claims in periods on or after the GST start period are a starting point only: those periods stay unlocked until their filed 3B is pulled and ties, so the accountant can correct them (unclaim, or claim through B1) to match what was really filed. Opening claims before the start period are shown for information and never raised as red.
-- Every register change writes one `Accounts Intelligence GST Log` row (user, time, action, period, bills, result). Writes go through one function; a `validate` / `before_update_after_submit` hook refuses register changes made any other way (form, import, API).
+- Every register change writes one `Accounts Intelligence GST Log` row (user, time, action, period, bills, result) and an Info comment on the bill. Writes go through one function; a `validate` / `before_update_after_submit` hook refuses register changes made any other way (form, import, API).
+
+**Coupling with IC's `itc_claim_period`** ("controlled bill" = a bill in a claimable class, GST control on, its company GSTIN in scope):
+- Mirror rule: Claimed in P ⇒ `itc_claim_period` = P; Unclaimed ⇒ `Deferred`. Not claimable bills keep IC's own value (they carry no ITC in 4A).
+- Claim / unclaim in AI writes the register and `itc_claim_period` in the same transaction.
+- Editing `itc_claim_period` on a submitted bill (form, import, API) is a claim (new value P) or an unclaim (new value `Deferred`) and runs the same checks (B1); if refused, the save fails with the reason. Any other value is refused.
+- On save of a draft and on submit, our `validate` (after IC's) sets `Deferred` on controlled bills: a bill is never claimed just by being entered.
+- IC's automatic moves (match, manual link, IMS action) are filtered at `itc_claim._bulk_update`: controlled bills are removed from IC's update list before IC writes, so IC never moves them; other bills pass through unchanged (B5).
+- Safety net: a sweep compares the mirror rule with the stored value for every controlled bill — every 10 minutes, after each AI action, and on dashboard load for the GSTIN shown. A difference in an unlocked period is set back to the mirror (logged); in a locked period it is red (R16), never changed silently.
 
 ## 6. Red list
 
@@ -166,6 +176,7 @@ Each rule has a code, the bills/documents it lists, the amount (per head) and an
 | R13 | Period tie-out gap (Section 9), per head | earlier |
 | R14 | Drift: a tied period's books figure changed after it locked (back-dated reversal JE, cancelled claimed bill) | earlier |
 | R15 | Unclaimed bill that can carry ITC, past the Sec 16(4) date (30 Nov after its FY); amber within 30 days | both |
+| R16 | Controlled bill in a locked period whose `itc_claim_period` differs from the register (changed outside AI, e.g. by direct SQL or with the filter not active) | earlier |
 
 R1–R4 and R9–R10 cannot arise from AI's own claim action (B1 refuses them); they catch opening claims and portal changes after a claim (supplier amendment, IMS action changed on the portal directly).
 
@@ -173,7 +184,7 @@ All comparisons use a tolerance of ₹1 per head (setting), never float equality
 
 ## 7. Blocks
 
-One module (`gst/chain.py`) holds every check; the claim action, the IMS overrides and our endpoints all call it. AI never writes IC's fields except through IC's own functions (IMS action, upload).
+One module (`gst/chain.py`) holds every check; the claim action, the `itc_claim_period` form edit, the IMS overrides and our endpoints all call it. The only IC field AI writes directly is `itc_claim_period` (5.5 coupling); IMS actions and uploads go through IC's own functions.
 
 B1 — **Claim** (register write for bill X into period P), refused when:
 - P is locked, or before the GST start period, or later than the latest open 3B period;
@@ -182,7 +193,7 @@ B1 — **Claim** (register write for bill X into period P), refused when:
 - Imports / ISD / SEZ / UIN / Overseas goods: step ④ fails for P;
 - RCM: P is before the bill's posting month;
 - P is after the Sec 16(4) date for X.
-Unclaim is refused when P is locked. Register changes made outside the claim function are refused by the bill's `validate` / `before_update_after_submit` hook. No manager override: blocks are hard stops; each refusal says what to do first.
+Unclaim is refused when P is locked. The same rules apply when the user edits `itc_claim_period` on the bill (5.5). Register changes made outside the claim function are refused by the bill's `validate` / `before_update_after_submit` hook. No manager override: blocks are hard stops; each refusal says what to do first.
 
 B2 — **IMS action save**: override `GST Invoice Management System.update_action` (`override_doctype_class`, subclass calling `super()`): refuse Rejected / Pending on a B2B or B2B-DN/CN record linked to a Claimed bill (unclaim first, if its period is not locked); refuse Accept with an IMS period that is already filed. Amendment records (B2BA, DNA, CNA) are checked by the declaration rule (5.3, R11) instead, because the portal itself allows them to stay pending.
 
@@ -190,7 +201,9 @@ B3 — **IMS upload**: override the whitelisted `...gst_invoice_management_syste
 
 B4 — Our own endpoints (claim, unclaim, defer, IMS action, upload, regenerate) call the same checks and write a log row.
 
-Not blocked (red instead): cancelling a claimed bill (R12) — a cancellation is sometimes the only way to correct a bill, and the ITC reversal is a 3B entry, not an ERPNext state. Portal-side facts (supplier amendments, 2B contents, IMS actions taken directly on the portal) cannot be blocked. IC's `itc_claim_period` and IC's filing-status toggle are not blocked (owner's decision).
+B5 — **IC's automatic claim-period moves**: wrap `india_compliance.gst_india.utils.itc_claim._bulk_update` so that controlled bills are dropped from `updates` before IC's original runs (no write, no comment for them). The wrap is applied idempotently from `before_request` and `before_job` hooks and in test setup; it checks it is wrapping the expected signature and, if IC ever renames or changes the function, logs an error and shows a red "coupling inactive" banner — the 10-minute sweep (5.5) keeps the mirror right meanwhile. A test fails if the wrap is not in place.
+
+Not blocked (red instead): cancelling a claimed bill (R12) — a cancellation is sometimes the only way to correct a bill, and the ITC reversal is a 3B entry, not an ERPNext state. Portal-side facts (supplier amendments, 2B contents, IMS actions taken directly on the portal) cannot be blocked. IC's filing-status toggle is read, not blocked.
 
 Every refusal names the step, the document and what to do first (e.g. "Accept SUP/123 in IMS and upload, then claim").
 
@@ -279,7 +292,7 @@ Server matches chain rows to the seller's synced sales invoices with the existin
 
 ## 14. Verification (definition of done)
 
-1. Python tests (`accounts_intelligence/tests/test_gst_*.py`) on the IC test site: every class rule (5.1), every step (5.2), CN declaration (5.3), amounts (5.4), every register path (5.5: submit, claim, bulk claim with refusals, unclaim, defer, lock, cancel, opening register, writes outside the claim function refused, `no_copy` on amend), every red rule R1–R15 with a positive and a negative case, every block B1–B4 (refused and allowed paths; IC's own claim-period moves and IMS flow still work untouched), every D rule, tie-out (both filing practices give Tied), lock and drift, pulls with mocked IC API classes (valid / expired session — never wipes a token / queued / not generated / no docs), sync stream (store, PAN refusal, truncation), permissions.
+1. Python tests (`accounts_intelligence/tests/test_gst_*.py`) on the IC test site: every class rule (5.1), every step (5.2), CN declaration (5.3), amounts (5.4), every register path (5.5: submit, claim, bulk claim with refusals, unclaim, defer, lock, cancel, opening register, writes outside the claim function refused, `no_copy` on amend), the coupling (mirror after every path; `itc_claim_period` edit = claim / unclaim with the same refusals; IC match, manual link and IMS action leave controlled bills untouched and still move other bills; sweep fixes unlocked drift and raises R16 in locked periods; wrap present), every red rule R1–R16 with a positive and a negative case, every block B1–B5 (refused and allowed paths; IC's IMS flow still works), every D rule, tie-out (both filing practices give Tied), lock and drift, pulls with mocked IC API classes (valid / expired session — never wipes a token / queued / not generated / no docs), sync stream (store, PAN refusal, truncation), permissions.
 2. All existing AI tests pass unchanged except the one asserting a client redirects (updated for the GST case).
 3. GGIL dry run on `ggil.localhost` with pulls off: every count and amount the dashboard shows is reproduced by an independently written SQL script; both must agree to the paisa.
 4. Frontend: `yarn typecheck` and `yarn build` clean; browser check of every page on a client and on the server site, light and dark, desktop and 375 px wide, no console errors, every number clickable to its rows.
@@ -291,6 +304,11 @@ Server matches chain rows to the seller's synced sales invoices with the existin
 Exact file layout under `accounts_intelligence/gst/`; query shapes (frappe.qb, aggregates first, rows only for lists); React component split; test fixtures; how the section switch looks within the existing header style; which local site plays the group server; batch size of bulk claims (background job above a threshold).
 
 ## 16. Calls made by Claude (owner to check)
+
+- Coupling: unclaimed controlled bills carry `itc_claim_period` = `Deferred` (also on drafts and at submit); IC's automatic moves are filtered for them at `_bulk_update` (wrap of an IC internal function, guarded by a test, a banner and the 10-minute sweep).
+- Editing `itc_claim_period` on the bill is the same as Claim / Unclaim in the dashboard, with the same refusals.
+- Not claimable bills keep IC's own `itc_claim_period`.
+- Quarterly filers: claimed period and `itc_claim_period` = quarter-end month.
 
 - Opening register: bills whose IC claim period is a filed period start as Claimed in it ("Opening (IC)"); periods from the GST start period stay correctable until their filed 3B ties out, then lock. Periods before the start period are information only, never red.
 - GST start period defaults to April of the current financial year.
