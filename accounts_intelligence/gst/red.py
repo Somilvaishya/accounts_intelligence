@@ -272,22 +272,22 @@ def _unclaimed(ctx, doctype) -> list[dict]:
 
 
 def _section_16_4(ctx, doctype, name, row) -> list[dict]:
-	invoice_date = row.get("bill_date") or row.get("bill_of_entry_date") or row.posting_date
+	invoice_date = periods.invoice_date(row)
 	deadline = periods.deadline_16_4(invoice_date)
-	gstin = row.company_gstin
-	if periods.key(ctx.latest) > periods.key(deadline):
+	last = periods.last_claim_period_16_4(invoice_date)
+	when = deadline.strftime("%d %b %Y")
+	if ctx.today > deadline:
 		severity = "red"
-		message = f"{name} is unclaimed and past its Section 16(4) date ({deadline}): its ITC is lost."
+		message = f"{name} is unclaimed and past its Section 16(4) limit ({when}): its ITC is lost."
 	else:
-		last_day = get_last_day(periods.to_date(deadline))
-		if ctx.today < add_days(last_day, -ctx.amber_days):
+		if ctx.today < add_days(deadline, -ctx.amber_days):
 			return []
 		severity = "amber"
-		message = f"{name} is unclaimed; its Section 16(4) date is {deadline}."
+		message = f"{name} is unclaimed; its Section 16(4) limit is {when} (GSTR-3B {last} at the latest)."
 	return [
 		_item(
-			ctx, "R15", gstin, deadline, doctype, name, message,
-			f"Claim {name} in GSTR-3B {deadline} at the latest, or record why not.",
+			ctx, "R15", row.company_gstin, last, doctype, name, message,
+			f"Claim {name} in GSTR-3B {last} filed by {when}, or record why not.",
 			bill=name, amounts=row.itc, severity=severity,
 		)
 	]  # fmt: skip

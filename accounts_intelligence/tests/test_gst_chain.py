@@ -1,6 +1,9 @@
 """Tests for the claim chain: what must be true before a bill's ITC can be claimed in a GSTR-3B period."""
 
+from unittest.mock import patch
+
 import frappe
+from frappe.utils import getdate
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import bills, chain, periods
@@ -156,14 +159,18 @@ class TestChain(GSTTestCase):
 		)
 
 	def test_past_16_4_refused(self):
+		"""A FY 2025-26 bill: last claim in the October 2026 return, filed by 30 November 2026."""
 		bill = _bill(posting_date="2025-05-10", cls=bills.RCM_UNREGISTERED)
-		self.assertEqual(periods.deadline_16_4("2025-05-10"), "112026")
-		self.assertIsNone(_refusal(bill=bill, inward=None, period=P))
-		self.assertIn("16(4)", _refusal(bill=bill, inward=None, period=LATER))
+		with patch.object(periods, "today", return_value=getdate("2026-11-15")):
+			self.assertIsNone(_refusal(bill=bill, inward=None, period=EARLIER))
+			self.assertIn("16(4)", _refusal(bill=bill, inward=None, period=P))  # November's return is filed in December
+		with patch.object(periods, "today", return_value=getdate("2026-12-01")):
+			self.assertIn("16(4)", _refusal(bill=bill, inward=None, period=EARLIER))  # 30 November has passed
 
 	def test_return_not_held_by_16_4(self):
 		bill = _bill(posting_date="2025-05-10", cls=bills.RCM_UNREGISTERED, is_return=1)
-		self.assertIsNone(_refusal(bill=bill, inward=None, period=LATER))
+		with patch.object(periods, "today", return_value=getdate("2026-12-11")):
+			self.assertIsNone(_refusal(bill=bill, inward=None, period=LATER))
 
 	def test_before_start_period_refused(self):
 		frappe.db.set_single_value(gst.SETTINGS, "gst_start_period", LATER)
@@ -235,7 +242,8 @@ class TestChain(GSTTestCase):
 			)
 
 	def test_16_4_counts_from_invoice_date_not_posting_date(self):
-		"""Review #6: a March 2026 invoice booked in April 2026 is time-barred after 112026."""
+		"""Review #6: a March 2026 invoice booked in April 2026 has the FY 2025-26 limit (October 2026 return)."""
 		bill = _bill(posting_date="2026-04-05", bill_date="2026-03-20", cls=bills.RCM_UNREGISTERED)
-		self.assertIsNone(_refusal(bill=bill, inward=None, period=P))
-		self.assertIn("16(4)", _refusal(bill=bill, inward=None, period=LATER))
+		with patch.object(periods, "today", return_value=getdate("2026-11-15")):
+			self.assertIsNone(_refusal(bill=bill, inward=None, period=EARLIER))
+			self.assertIn("16(4)", _refusal(bill=bill, inward=None, period=P))

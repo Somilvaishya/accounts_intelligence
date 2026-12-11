@@ -56,8 +56,25 @@ class TestPeriods(FrappeTestCase):
 		self.assertTrue(periods.is_valid("012026"))
 
 	def test_deadline_16_4(self):
-		self.assertEqual(periods.deadline_16_4("2026-05-10"), "112027")
-		self.assertEqual(periods.deadline_16_4("2027-02-10"), "112027")
+		"""ITC is taken by 30 November after the invoice's financial year, in a GSTR-3B filed by then: the
+		October return at the latest (November's can only be filed in December)."""
+		import datetime
+
+		self.assertEqual(periods.deadline_16_4("2026-05-10"), datetime.date(2027, 11, 30))
+		self.assertEqual(periods.deadline_16_4("2027-02-10"), datetime.date(2027, 11, 30))
+		self.assertEqual(periods.last_claim_period_16_4("2026-05-10"), "102027")
+
+	def test_invoice_date_falls_back_to_posting_date(self):
+		import datetime
+
+		bill = frappe._dict(posting_date=datetime.date(2026, 4, 5), bill_date=datetime.date(2026, 3, 20))
+		self.assertEqual(periods.invoice_date(bill), datetime.date(2026, 3, 20))
+		bill.bill_date = datetime.date(27, 1, 5)  # typo in the bill date
+		self.assertEqual(periods.invoice_date(bill), datetime.date(2026, 4, 5))
+		bill.bill_date = datetime.date(2026, 5, 1)  # after posting
+		self.assertEqual(periods.invoice_date(bill), datetime.date(2026, 4, 5))
+		bill.bill_date = None
+		self.assertEqual(periods.invoice_date(frappe._dict(posting_date="2026-04-05", bill_of_entry_date="2026-04-01")), datetime.date(2026, 4, 1))
 
 	def test_latest_open_period_is_this_month(self):
 		self.assertEqual(periods.latest_open_period("2026-12-11"), "122026")

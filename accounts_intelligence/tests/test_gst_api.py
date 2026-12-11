@@ -40,7 +40,7 @@ class TestAPI(GSTTestCase):
 		)
 
 	def r6(self, doc):
-		return [i for i in red.items() if i["code"] == "R6" and i["reference_name"] == doc.name][0]
+		return next(i for i in red.items() if i["code"] == "R6" and i["reference_name"] == doc.name)
 
 	def test_explain_keeps_item_listed_as_explained(self):
 		doc = self.unbilled()

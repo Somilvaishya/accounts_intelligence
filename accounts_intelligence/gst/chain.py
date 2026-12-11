@@ -205,10 +205,14 @@ def claim_refusal(doctype: str, bill, inward, period: str) -> str | None:
 
 	if not bill.get("is_return"):
 		# Section 16(4) runs from the financial year of the invoice, not of the day it was booked.
-		invoice_date = bill.get("bill_date") or bill.get("bill_of_entry_date") or bill.posting_date
+		invoice_date = periods.invoice_date(bill)
 		deadline = periods.deadline_16_4(invoice_date)
-		if periods.key(period) > periods.key(deadline):
-			return f"{name} is past its Section 16(4) date: ITC on it could be claimed until {deadline} only."
+		last = periods.last_claim_period_16_4(invoice_date)
+		if periods.today() > deadline or periods.key(period) > periods.key(last):
+			return (
+				f"{name} is past its Section 16(4) limit: ITC on it can only be taken in a GSTR-3B filed by "
+				f"{deadline.strftime('%d %b %Y')} (period {last} at the latest)."
+			)
 	return None
 
 

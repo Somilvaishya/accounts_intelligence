@@ -5,6 +5,7 @@ A quarterly filer's 3B period is the quarter's last month; India Compliance keep
 its GST Return Log rows, and the filing status of each 3B there too.
 """
 
+import datetime
 import re
 from contextlib import contextmanager
 
@@ -104,11 +105,36 @@ def is_filed(gstin: str, period: str) -> bool:
 	return period in filed_periods(gstin)
 
 
-def deadline_16_4(posting_date) -> str:
-	"""Last period ITC on a bill dated posting_date can be claimed in: November after its financial year."""
-	from india_compliance.gst_india.utils.itc_claim import _get_section_16_4_deadline
+GST_START = datetime.date(2017, 7, 1)
 
-	return _get_section_16_4_deadline(posting_date)
+
+def today() -> datetime.date:
+	return getdate()
+
+
+def invoice_date(row) -> datetime.date:
+	"""The supplier's invoice date (bill date, or bill-of-entry date), else the posting date. A date before
+	GST began or after the posting date is a typing error and is not used."""
+	posted = getdate(row.get("posting_date"))
+	for field in ("bill_date", "bill_of_entry_date"):
+		value = row.get(field)
+		if value:
+			value = getdate(value)
+			if GST_START <= value <= posted:
+				return value
+	return posted
+
+
+def deadline_16_4(date) -> datetime.date:
+	"""Section 16(4): ITC on an invoice is taken by 30 November following the end of its financial year."""
+	date = getdate(date)
+	return datetime.date(date.year + 1 if date.month >= 4 else date.year, 11, 30)
+
+
+def last_claim_period_16_4(date) -> str:
+	"""The last GSTR-3B period ITC on the invoice can go into: October, whose return is due by 20 November.
+	November's return can only be filed in December, after the limit."""
+	return f"10{deadline_16_4(date).year}"
 
 
 def latest_open_period(today=None) -> str:
