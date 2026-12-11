@@ -8,7 +8,8 @@
 	D6  no valid portal session for the GSTIN: pulls stop
 	D7  a queued download still waiting after 24 hours
 	D8  a GSTIN of another PAN on a company address: not counted as the company's (company-wide list only)
-	D9  a filed GSTR-1 whose figures India Compliance has not downloaded: the books cannot be compared with it
+	D9  a filed GSTR-1 whose figures India Compliance has not downloaded (or whose file is gone or unreadable):
+	    the books cannot be compared with it
 D3 (filed GSTR-3B figures not downloaded) comes with the filed-period record. Any D item on a period means
 that period cannot show as fine.
 """
@@ -22,6 +23,18 @@ from accounts_intelligence import gst
 from accounts_intelligence.gst import periods
 
 STATUS = "Accounts Intelligence GSTIN Status"
+# What each code is about, in a line (next actions sum items of several periods up with it).
+LABELS = {
+	"D1": "GSTR-2B not downloaded",
+	"D2": "GSTR-3B filing status not known",
+	"D3": "Filed GSTR-3B figures not downloaded",
+	"D4": "No IMS row received in the last 24 hours",
+	"D5": "GSTR-2B downloaded before the last IMS upload",
+	"D6": "No valid GST portal session",
+	"D7": "GSTR-2B download queued for over 24 hours",
+	"D8": "GSTIN of another PAN on a company address",
+	"D9": "Filed GSTR-1 figures not downloaded",
+}
 
 
 def items(gstin: str | None = None, today=None) -> list[dict]:
@@ -73,9 +86,13 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 	gstr1_logs = frappe.get_all(
 		"GST Return Log",
 		filters={"gstin": ["in", gstins], "return_type": "GSTR1", "filing_status": "Filed"},
-		fields=["gstin", "return_period", "filed"],
+		fields=["name", "gstin", "return_period", "filed", "modified"],
 		order_by="return_period",
 	)
+	if gstr1_logs:
+		from accounts_intelligence.gst.sales import gstr1
+
+		gstr1.has_filed_data(gstr1_logs, gstins)
 
 	out = setup
 	with periods.cached():
@@ -91,9 +108,10 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 
 
 def _gstr1_items(out, log, start):
-	"""D9: GSTR-1 filed (a return period: a quarter end for a quarterly filer) without its figures downloaded."""
+	"""D9: GSTR-1 filed (a return period: a quarter end for a quarterly filer) without its figures downloaded, or
+	with a file that is gone or unreadable (gstr1.has_filed_data)."""
 	period = log.return_period
-	if not periods.is_valid(period) or periods.key(period) < periods.key(start) or log.filed:
+	if not periods.is_valid(period) or periods.key(period) < periods.key(start) or log.has_data:
 		return
 	if periods.return_period(log.gstin, period) != period:
 		return

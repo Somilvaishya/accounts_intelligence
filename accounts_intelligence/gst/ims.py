@@ -125,11 +125,14 @@ def _bill_status(found) -> dict[tuple, dict]:
 	return status
 
 
-def ims_period(gstin: str, row) -> str | None:
-	"""The GSTR-3B period an IMS action on the document counts for: its GSTR-2B period, else its supplier's
-	return period (a quarter end for a quarterly filer)."""
-	period = row.get("return_period_2b") or row.get("sup_return_period")
-	return periods.return_period(gstin, period) if periods.is_valid(period) else None
+def ims_period(gstin: str, row) -> str:
+	"""The GSTR-3B period an IMS action on the document counts for (a quarter end for a quarterly filer): its
+	GSTR-2B period; a document in no GSTR-2B yet goes into the next one, the open period's, whatever its
+	supplier's return period."""
+	period = row.get("return_period_2b")
+	if not periods.is_valid(period):
+		period = periods.latest_open_period()
+	return periods.return_period(gstin, period)
 
 
 def _refusals(gstin: str, rows, action: str) -> dict[str, str]:

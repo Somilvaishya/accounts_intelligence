@@ -16,9 +16,11 @@ theirs (reversals in 6; every 3B table in 7). A step that returns None is not li
 	7 GSTR-3B filed                  done once India Compliance shows it filed, else its due date
 	8 Tie-out                        Tied / Explained done; Gap blocked; filed figures missing
 A quarterly filer's periods are quarter ends only: a mid-quarter month means its quarter. Every step has links:
-more pages its work is on, each {label, page, params}, next to its main link.
+more pages its work is on, each {label, page, params}, next to its main link. A link to a Claims tab carries the
+range (from, to) that shows the period's bills only.
 """
 
+import calendar
 import json
 
 import frappe
@@ -57,6 +59,17 @@ def _plural(count, word) -> str:
 	return f"{count} {word}{'' if count == 1 else 's'}"
 
 
+def month_label(period: str) -> str:
+	"""Dec 2026 for 122026."""
+	return f"{calendar.month_abbr[int(period[:2])]} {period[2:]}"
+
+
+def _span(found: list[str]) -> str:
+	"""The first and last of periods (oldest first): Apr 2026 – Dec 2026, or one period."""
+	first, last = month_label(found[0]), month_label(found[-1])
+	return first if first == last else f"{first} – {last}"
+
+
 def portal_step(ctx):
 	items = [i for i in ctx.missing if i["period"] is None or i["period"] in ctx.months]
 	if not items:
@@ -86,12 +99,15 @@ def matched_step(ctx):
 		and periods.period_of(r["posting_date"]) in ctx.months
 	]
 	only_2b = [d for d in ctx.only_2b if d["month"] in ctx.months]
+	# the Claims tabs show the bills posted, and the documents of, the period's months only; no step filter on
+	# Stuck (a bill of an import with no document is stuck at step 4)
+	months = {"from": ctx.months[0], "to": ctx.period}
 	kinds = [
 		(len(in_ims), _plural(len(in_ims), "IMS document") + " with no bill", "ims", {"view": "unmatched"}),
 		(len(bills_alone), _plural(len(bills_alone), "bill") + " with no supplier document", "claims",
-		 {"tab": "stuck", "step": "1"}),
+		 {"tab": "stuck", **months}),
 		(len(only_2b), _plural(len(only_2b), "GSTR-2B document") + " not in IMS with no bill", "claims",
-		 {"tab": "portal"}),
+		 {"tab": "portal", **months}),
 	]  # fmt: skip
 	count = sum(k[0] for k in kinds)
 	detail = (
@@ -142,8 +158,10 @@ def claims_step(ctx):
 			f"{_plural(len(ready), 'bill')} ready to claim; "
 			f"{_plural(len(missed), 'bill')} missed in a filed return to claim late."
 		)
+	# the tab's range: bills posted up to the period (a bill ready for it may be posted earlier); the page narrows
+	# Ready and Missed to the period itself
 	return _step(ctx, "claims", 6, _("Claims"), TODO if count else DONE, count, detail, "claims",
-				 tab="ready" if ready or not missed else "missed")  # fmt: skip
+				 tab="ready" if ready or not missed else "missed", to=ctx.period)  # fmt: skip
 
 
 def due_date(gstin: str, period: str):
@@ -200,7 +218,11 @@ def tieout_step(ctx):
 
 
 def sales_step(ctx):
-	found = [i for i in ctx.sales if i["period"] in ctx.months or i["period"] == ctx.period]
+	found = [
+		i
+		for i in ctx.sales
+		if (i["period"] in ctx.months or i["period"] == ctx.period) and not i["explained"]
+	]
 	documents = sum(1 for i in found if i["code"].startswith("E"))
 	hsn = len(found) - documents
 	count = len(found)
@@ -326,9 +348,11 @@ def steps(gstin: str, period: str) -> dict:
 
 
 def next_actions(gstin: str | None = None) -> list[dict]:
-	"""The first step not done of every period of every GSTIN (start period to the open one): data missing
-	first, then blocked periods, then work to do; earlier periods first within each. Missing-data items of no
-	period (of the GSTIN as a whole) count once, on the GSTIN's latest open period, not on every period."""
+	"""What to do next for every GSTIN: the first step not done of each period (start period to the open one),
+	data missing first, then blocked, then work to do; earlier periods first within each. One step left in
+	several periods of a GSTIN is one action (count: the periods, periods: which, link: the earliest's), except
+	a blocked tie-out, which needs work in its own period. Missing-data items of no period (of the GSTIN as a
+	whole) count once, on the GSTIN's latest open period."""
 	if not gst.enabled():
 		return []
 	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
@@ -338,12 +362,50 @@ def next_actions(gstin: str | None = None) -> list[dict]:
 			data = _data(g)
 			dated = frappe._dict(data, missing=[i for i in data.missing if i["period"]])
 			listed = selectable(g)
-			for period in listed:
-				result = _result(g, period, data if period == listed[0] else dated)
-				step = next((s for s in result["steps"] if s["state"] in URGENCY), None)
+			by_step = {}
+			for period in reversed(listed):  # oldest first
+				view = data if period == listed[0] else dated
+				step = next((s for s in _result(g, period, view)["steps"] if s["state"] in URGENCY), None)
 				if step:
-					found.append(
-						{"gstin": g, "period": period, **{k: step[k] for k in ("state", "key", "title", "detail", "count", "link")}}
-					)  # fmt: skip
+					months = tieout.months(g, period)
+					items = [i for i in view.missing if i["period"] is None or i["period"] in months]
+					by_step.setdefault((step["key"], step["state"]), []).append((period, step, items))
+			for (key, state), group in by_step.items():
+				if len(group) == 1 or (key == "tieout" and state == BLOCKED):
+					found += [
+						_action(g, [period], step, step["detail"], step["count"])
+						for period, step, _i in group
+					]
+				else:
+					found.append(_collapsed(g, key, group))
 	found.sort(key=lambda a: (URGENCY[a["state"]], periods.key(a["period"]), a["gstin"]))
 	return found
+
+
+def _action(gstin, found, step, detail, count) -> dict:
+	return {
+		"gstin": gstin, "period": found[0], "periods": found, "state": step["state"], "key": step["key"],
+		"title": step["title"], "detail": detail, "count": count, "link": step["link"],
+	}  # fmt: skip
+
+
+def _collapsed(gstin, key, group) -> dict:
+	"""One action for a step left in several periods (oldest first): the earliest's link; for missing data, each
+	kind with its periods ("GSTR-2B not downloaded for 9 periods: Apr 2026 – Dec 2026")."""
+	found = [period for period, _step, _items in group]
+	first = group[0][1]
+	if key == "portal":
+		codes = {}
+		for period, _step, items in group:
+			for item in items:
+				if period not in codes.setdefault(item["code"], []):
+					codes[item["code"]].append(period)
+		detail = "; ".join(
+			f"{missing.LABELS.get(code, code)} for {_plural(len(on), 'period')}: {_span(on)}"
+			for code, on in codes.items()
+		)
+	else:
+		detail = f"{first['title']}: {_plural(len(found), 'period')} to do, {_span(found)}. {month_label(found[0])}: "
+		detail += first["detail"] or ""
+	detail = detail.rstrip(" :")
+	return _action(gstin, found, first, detail if detail.endswith(".") else detail + ".", len(found))

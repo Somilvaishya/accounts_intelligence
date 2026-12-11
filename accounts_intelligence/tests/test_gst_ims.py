@@ -118,9 +118,9 @@ class TestIMS(GSTTestCase):
 		self.assertEqual(frappe.db.get_value(INWARD, doc.name, "ims_action"), "Accepted")
 
 	def test_act_refuses_a_document_of_a_filed_period(self):
-		"""Final review 5: each document is checked against its own IMS period (its GSTR-2B period, else its
-		supplier's return period): a decision on a document of a filed GSTR-3B is refused on this page too, and
-		accept_ok says so before the click."""
+		"""Final review 5: each document is checked against its own IMS period: a decision on a document in the
+		GSTR-2B of a filed GSTR-3B is refused on this page too, and accept_ok says so before the click. A document
+		in no GSTR-2B yet goes into the next one (the open period), whatever its supplier's return period."""
 		in_2b = self.doc(return_period_2b="102026", is_downloaded_from_2b=1, sup_return_period="102026")
 		by_supplier = self.doc(sup_return_period="102026")
 		later_2b = self.doc(sup_return_period="102026", return_period_2b="112026", is_downloaded_from_2b=1)
@@ -131,14 +131,14 @@ class TestIMS(GSTTestCase):
 		).insert(ignore_permissions=True)  # fmt: skip
 		ok = {r["name"]: r["accept_ok"] for r in ims.rows(COMPANY_GSTIN)["rows"]}
 		self.assertEqual(
-			[ok[d.name] for d in (in_2b, by_supplier, later_2b, open_doc)], [False, False, True, True]
+			[ok[d.name] for d in (in_2b, by_supplier, later_2b, open_doc)], [False, True, True, True]
 		)
 		names = [in_2b.name, by_supplier.name, later_2b.name, open_doc.name]
 		result = ims.act(COMPANY_GSTIN, names, "Accepted")
-		self.assertEqual(result["done"], [later_2b.name, open_doc.name])
-		for doc in (in_2b, by_supplier):
-			self.assertIn("already filed", result["refused"][doc.name])
-			self.assertEqual(frappe.db.get_value(INWARD, doc.name, "ims_action"), "No Action")
+		self.assertEqual(result["done"], [by_supplier.name, later_2b.name, open_doc.name])
+		self.assertEqual(list(result["refused"]), [in_2b.name])
+		self.assertIn("already filed", result["refused"][in_2b.name])
+		self.assertEqual(frappe.db.get_value(INWARD, in_2b.name, "ims_action"), "No Action")
 
 	def test_act_refuses_pending_where_the_portal_does_not_allow_it(self):
 		doc = self.doc(is_pending_action_allowed=0)

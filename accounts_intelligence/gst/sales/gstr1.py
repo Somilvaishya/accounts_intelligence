@@ -17,13 +17,18 @@ status:
 	Ties             filed, every head within the tolerance and no differing row
 	Differs          filed, a head or a row differs
 Screens read the stored records (a GSTIN may have thousands of invoices a month); a submitted, cancelled or
-amended Sales Invoice marks its period stale and recomputes it in the background; a daily job recomputes stale
-and never-computed periods and the latest two.
+amended Sales Invoice marks its period stale (a stale record from the first submit on) and recomputes it in the
+background; a stale record reads Not computed. A daily job recomputes every stale and never-computed period, the
+latest two, and periods whose filing status or filed data changed since. Filed data counts only when India
+Compliance's "filed" attachment is there and readable (has_filed_data): a link to a file that is gone, or that
+could not be read when the period was last worked out, is no filed data (Filed – no data, D9, pulled again).
 """
 
 import calendar
 import copy
 import json
+import os
+import zlib
 
 import frappe
 from frappe import _
@@ -121,8 +126,53 @@ def attached_json(log: str, field: str = "filed") -> dict | None:
 	try:
 		file = get_file_doc(IC_LOG, log, field)
 		return get_decompressed_data(file.get_content(encodings=[])) if file else None
-	except (FileNotFoundError, OSError):
+	except (OSError, EOFError, ValueError, zlib.error):  # gone, or not India Compliance's gzipped JSON
 		return None
+
+
+def _on_disk(file) -> bool:
+	try:
+		return os.path.isfile(frappe.get_doc({"doctype": "File", **file}).get_full_path())
+	except Exception:
+		return False
+
+
+def has_filed_data(logs, gstins=None):
+	"""Set has_data on each GST Return Log row of a filed GSTR-1 (name, gstin, return_period, filed, modified): its
+	"filed" attachment is a File whose file is on disk, and it was not found unreadable when the period was last
+	worked out (a stored Filed – no data checked after the log last changed). Returns the rows."""
+	for log in logs:
+		log.has_data = False
+	linked = [log for log in logs if log.get("filed")]
+	if not linked:
+		return logs
+	files = {
+		f.attached_to_name: f
+		for f in frappe.get_all(
+			"File",
+			filters={"attached_to_doctype": IC_LOG, "attached_to_name": ["in", [log.name for log in linked]],
+					 "attached_to_field": "filed"},
+			fields=["attached_to_name", "file_url", "file_name", "is_private"],
+		)
+	}  # fmt: skip
+	unreadable = {
+		(r.gstin, r.period): r.checked_on
+		for r in frappe.get_all(
+			DOCTYPE,
+			filters={"gstin": ["in", list(gstins or {log.gstin for log in linked})], "return_type": RETURN_TYPE,
+					 "status": FILED_NO_DATA, "stale": 0},
+			fields=["gstin", "period", "checked_on"],
+		)
+	}  # fmt: skip
+	for log in linked:
+		file = files.get(log.name)
+		if not file or not _on_disk({k: v for k, v in file.items() if k != "attached_to_name"}):
+			continue
+		checked = unreadable.get((log.gstin, log.return_period))
+		if checked and log.get("modified") and get_datetime(checked) >= get_datetime(log.modified):
+			continue
+		log.has_data = True
+	return logs
 
 
 _BOOKS_CLASS = None
@@ -382,19 +432,30 @@ def mark_stale(doc, method=None):
 	name = name_of(gstin, period)
 	if frappe.db.exists(DOCTYPE, name):
 		frappe.db.set_value(DOCTYPE, name, "stale", 1)
+	else:
+		# stale from the first submit on: a submit while the first compute runs keeps it stale (_store)
+		frappe.get_doc(
+			{"doctype": DOCTYPE, "gstin": gstin, "return_type": RETURN_TYPE, "period": period, "stale": 1}
+		).insert(ignore_permissions=True, ignore_if_duplicate=True)
 	now = bool(frappe.flags.in_test)
 	options = {} if now else {"deduplicate": True, "job_id": f"ai-gstr1-{gstin}-{period}", "enqueue_after_commit": True}
 	frappe.enqueue(JOB, queue="long", timeout=1800, now=now, gstin=gstin, period=period, **options)
 
 
 def _status_moved(record, log) -> bool:
-	"""India Compliance's filing status or filed data changed since the record was worked out."""
+	"""India Compliance's filing status or filed data changed since the record was worked out: filed since, filed
+	data arrived or is gone, or downloaded again (the log changed after the record was checked)."""
 	filed = bool(log and log.filing_status == "Filed")
 	if record.status in UNFILED:
 		return filed
+	if not filed:
+		return True
 	if record.status == FILED_NO_DATA:
-		return not filed or bool(log.filed)
-	return not filed
+		return log.has_data
+	changed = bool(
+		record.checked_on and log.modified and get_datetime(log.modified) > get_datetime(record.checked_on)
+	)
+	return not log.has_data or changed
 
 
 def due_for_compute(gstin: str) -> list[str]:
@@ -402,7 +463,9 @@ def due_for_compute(gstin: str) -> list[str]:
 	records = {
 		r.period: r
 		for r in frappe.get_all(
-			DOCTYPE, filters={"gstin": gstin, "return_type": RETURN_TYPE}, fields=["period", "status", "stale"]
+			DOCTYPE,
+			filters={"gstin": gstin, "return_type": RETURN_TYPE},
+			fields=["period", "status", "stale", "checked_on"],
 		)
 	}
 	logs = _logs([gstin])
@@ -436,14 +499,15 @@ def scheduled_compute():
 
 
 def _logs(gstins) -> dict:
-	return {
-		(log.gstin, log.return_period): log
-		for log in frappe.get_all(
-			IC_LOG,
-			filters={"gstin": ["in", list(gstins)], "return_type": GSTR1},
-			fields=["gstin", "return_period", "filing_status", "filing_date", "filed", "filing_preference"],
-		)
-	}
+	"""{(gstin, period): India Compliance's GSTR-1 log}, each with has_data (has_filed_data)."""
+	logs = frappe.get_all(
+		IC_LOG,
+		filters={"gstin": ["in", list(gstins)], "return_type": GSTR1},
+		fields=["name", "gstin", "return_period", "filing_status", "filing_date", "filed", "filing_preference",
+				"modified"],
+	)  # fmt: skip
+	has_filed_data([log for log in logs if log.filing_status == "Filed"], gstins)
+	return {(log.gstin, log.return_period): log for log in logs}
 
 
 def _parse(value):
@@ -455,12 +519,12 @@ def _parse(value):
 def live_status(record, log, period, due, day) -> str:
 	"""The period's status now: a GSTR-1 not filed by India Compliance's log moves on with the date (Not due → Due
 	→ Overdue) without a compute; filed without its figures is Filed – no data; filed with figures, the stored
-	comparison (Ties / Differs), or Not computed while it has not been worked out since."""
+	comparison (Ties / Differs), or Not computed while it has not been worked out since or is stale."""
 	if not (log and log.filing_status == "Filed"):
 		return time_status(period, due, day)
-	if not log.filed:
+	if not log.get("has_data"):
 		return FILED_NO_DATA
-	if record and record.status in (TIES, DIFFERS):
+	if record and not record.stale and record.status in (TIES, DIFFERS):
 		return record.status
 	return NOT_COMPUTED
 
@@ -480,7 +544,7 @@ def period_row(gstin, period, record, log, day) -> dict:
 		"books": _parse(record.books) if record else None,
 		"filed": _parse(record.filed) if record else None,
 		"difference": _parse(record.difference) if record else None,
-		"counts": _parse(record.counts) if record else dict.fromkeys(COUNT_KEYS.values(), 0),
+		"counts": (_parse(record.counts) if record else None) or dict.fromkeys(COUNT_KEYS.values(), 0),
 		"checked_on": str(record.checked_on) if record and record.checked_on else None,
 	}
 
@@ -517,13 +581,23 @@ def row_of(gstin: str, period: str) -> dict:
 
 
 def detail(gstin: str, period: str) -> dict:
-	"""Summaries and differing rows of the period: stored, or worked out now (not stored) if never computed."""
+	"""Summaries and differing rows of the period as stored (never worked out here: a GSTIN may have thousands of
+	invoices a month), with a note when it has not been worked out yet or changed since."""
 	period = periods.return_period(gstin, period)
-	record = load(gstin, period) or compute(gstin, period, save=False)
+	record = load(gstin, period)
+	note = None
+	if not record or not record.get("checked_on"):
+		note = f"GSTR-1 {period} of {gstin} is not worked out yet: recompute it to compare the books with the return."
+	elif record.get("stale"):
+		note = (
+			f"Sales documents of GSTR-1 {period} changed since it was worked out on {record['checked_on']}: "
+			"recompute it."
+		)
 	return {
-		"summary_books": record["books_summary"] or [],
-		"summary_filed": record["filed_summary"],
-		"rows": record["rows"]["rows"],
+		"summary_books": (record or {}).get("books_summary") or [],
+		"summary_filed": (record or {}).get("filed_summary"),
+		"rows": (record or {}).get("rows", {}).get("rows", []),
+		"note": note,
 	}
 
 
@@ -617,16 +691,23 @@ def _s2(gstins) -> list[dict]:
 				continue
 			log = logs.get((gstin, period))
 			from_date, to_date = date_range(gstin, period, log.filing_preference if log else None)
+			# submitted: when its first GL Entry was made (a draft made before the filing may be submitted after);
+			# cancelled: when it was last changed
 			for row in frappe.db.sql(
 				"""
-				select name, posting_date, docstatus, customer_name, grand_total, is_return, creation, modified
-				from `tabSales Invoice`
-				where company_gstin = %(gstin)s and docstatus in (1, 2) and ifnull(is_opening, 'No') != 'Yes'
-					and posting_date between %(from_date)s and %(to_date)s
-					and ifnull(billing_address_gstin, '') != company_gstin
-					and ((docstatus = 1 and date(creation) > %(filed_on)s)
-						or (docstatus = 2 and date(modified) > %(filed_on)s))
-				order by posting_date, name
+				select si.name, si.posting_date, si.docstatus, si.customer_name, si.grand_total, si.is_return,
+					si.creation, si.modified
+				from `tabSales Invoice` si
+				where si.company_gstin = %(gstin)s and si.docstatus in (1, 2)
+					and ifnull(si.is_opening, 'No') != 'Yes'
+					and si.posting_date between %(from_date)s and %(to_date)s
+					and ifnull(si.billing_address_gstin, '') != si.company_gstin
+					and ((si.docstatus = 1 and date(coalesce(
+							(select min(gle.creation) from `tabGL Entry` gle
+							where gle.voucher_type = 'Sales Invoice' and gle.voucher_no = si.name),
+							si.creation)) > %(filed_on)s)
+						or (si.docstatus = 2 and date(si.modified) > %(filed_on)s))
+				order by si.posting_date, si.name
 				""",
 				{"gstin": gstin, "from_date": from_date, "to_date": to_date, "filed_on": filed_on},
 				as_dict=True,

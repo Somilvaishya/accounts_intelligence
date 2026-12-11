@@ -5,6 +5,7 @@ section, gstin, period, reference, bill, document, amounts per head, message, ac
 screen can show any area's items the same way.
 """
 
+import frappe
 from frappe.utils import flt
 
 from accounts_intelligence import gst
@@ -48,6 +49,27 @@ def items(gstin: str | None = None) -> list[dict]:
 	for source in SOURCES:
 		for item in source(gstin):
 			found.append(normalise(item))
+	return with_reviews(found)
+
+
+def with_reviews(found: list[dict]) -> list[dict]:
+	"""Mark the items an explanation covers (Accounts Intelligence GST Review, Explained; by code and reference),
+	as red.items does for its own: every other area's items but missing data (D), which cannot be explained."""
+	pending = [i for i in found if not i.get("review") and not i["code"].startswith("D")]
+	if not pending:
+		return found
+	reviews = {
+		(r.rule, r.reference_doctype, r.reference_name): r.name
+		for r in frappe.get_all(
+			red.REVIEW,
+			filters={"status": "Explained", "rule": ["in", list({i["code"] for i in pending})]},
+			fields=["name", "rule", "reference_doctype", "reference_name"],
+		)
+	}
+	for item in pending:
+		review = reviews.get((item["code"], item.get("reference_doctype"), item.get("reference_name")))
+		if review:
+			item["review"], item["explained"] = review, True
 	return found
 
 

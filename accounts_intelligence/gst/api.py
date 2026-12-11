@@ -24,9 +24,9 @@ VIEW_ROLES = (
 )
 EXPLAIN_ROLES = ("Accounts Manager", "Accounts Intelligence Manager", "System Manager")
 ACT_ROLES = ("Accounts Manager", "System Manager")
-# Red items a review can explain; a tie-out gap (R13) is explained on its period (explain_period), and missing
-# data (D) cannot be explained away.
-RULE = re.compile(r"^R([1-9]|1[0-24-6])$")
+# Issues a review can explain: every code of every area (R, S, E, H and later ones) but missing data (D), which
+# cannot be explained away, and the tie-out gap R13, explained on its period (explain_period).
+RULE = re.compile(r"^(R([1-9]|1[0-24-6])|[A-CE-QS-Z][0-9]{1,2})$")
 REASONS = ("Timing difference", "Supplier to correct", "Accepted risk", "Wrong match", "Other")
 
 
@@ -38,10 +38,10 @@ def require(roles):
 @frappe.whitelist(methods=["POST"])
 def explain(rule: str, reference_doctype: str, reference_name: str, reason: str, note: str, gstin: str | None = None,
 			period: str | None = None) -> str:  # fmt: skip
-	"""Explain a red item: it stays listed, marked Explained. Returns the review's name."""
+	"""Explain an issue: it stays listed, marked Explained. Returns the review's name."""
 	require(EXPLAIN_ROLES)
 	if not RULE.match(rule or ""):
-		frappe.throw(_("{0} is not a GST red-list rule.").format(rule))
+		frappe.throw(_("{0} is not an issue that can be explained.").format(rule))
 	if reason not in REASONS:
 		frappe.throw(_("{0} is not a reason.").format(reason))
 	note = (note or "").strip()
@@ -515,8 +515,9 @@ def gstr1_detail(gstin: str, period: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def gstr1_recompute(gstin: str, period: str) -> dict:
-	"""Work the period out again from the books and India Compliance's filed data (changes no books)."""
-	require(VIEW_ROLES)
+	"""Work the period out again from the books and India Compliance's filed data (changes no books, but stores
+	the result and commits it: the claim roles)."""
+	require(ACT_ROLES)
 	_own_gstin(gstin)
 	_period_arg(period)
 	from accounts_intelligence.gst.sales import gstr1

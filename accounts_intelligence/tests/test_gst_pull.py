@@ -235,14 +235,22 @@ DOWNLOAD = "india_compliance.gst_india.utils.gstr_1.gstr_1_download.download_gst
 class TestPullGSTR1(PullCase):
 	"""Filed GSTR-1 data through India Compliance's download (mocked), when "Download GSTR-1 filed data" is on."""
 
-	def filed(self, *found, data=()):
+	def filed(self, *found, data=(), gone=()):
+		"""Filed GSTR-1 logs; data: its filed data attached (India Compliance's file); gone: attached, then the
+		file deleted from disk (the link stays)."""
+		import os
+
 		for period in found:
 			log = frappe.get_doc(
 				{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR1", "return_period": period,
 				 "filing_status": "Filed", "company": COMPANY}
 			).insert(ignore_permissions=True)  # fmt: skip
-			if period in data:
-				frappe.db.set_value("GST Return Log", log.name, "filed", "/private/files/x.json.gz")
+			if period in data or period in gone:
+				log.update_json_for("filed", {"period": period})
+				file = frappe.get_doc("File", {"attached_to_name": log.name, "attached_to_field": "filed"})
+				self.addCleanup(frappe.delete_doc, "File", file.name, force=True, ignore_permissions=True)
+				if period in gone:
+					os.remove(file.get_full_path())
 
 	def run_pull(self, enabled=True, download=None):
 		from accounts_intelligence.gst.sales import gstr1
@@ -282,6 +290,20 @@ class TestPullGSTR1(PullCase):
 		self.assertIn("gstr1 092026", result["done"])
 		_result, download, _compute = self.run_pull()
 		download.assert_not_called()  # tried in the last day
+
+	def test_a_filed_link_whose_file_is_gone_is_downloaded_again(self):
+		"""Final review M7 10: a link to a file that is gone is no filed data: the period is downloaded again, after
+		India Compliance's own remove_json_for has taken the dead link off (so its download attaches a new file)."""
+		self.session()
+		frappe.db.set_single_value(gst.SETTINGS, "gst_download_gstr1", 1)
+		self.filed("092026", "102026", data=("092026",), gone=("102026",))
+		seen = {}
+
+		def download(log):
+			seen[log.name] = frappe.db.get_value("GST Return Log", log.name, "filed")
+
+		self.run_pull(download=MagicMock(side_effect=download))
+		self.assertEqual(seen, {f"GSTR1-102026-{COMPANY_GSTIN}": None})
 
 	def test_failure_is_recorded_and_the_next_step_runs(self):
 		self.session()

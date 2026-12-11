@@ -238,13 +238,14 @@ def _gstr1_to_fetch(gstin) -> list[str]:
 	}
 	day_ago = add_days(now_datetime(), -1)
 	wanted = []
-	for log in frappe.get_all(
+	logs = frappe.get_all(
 		"GST Return Log",
 		filters={"gstin": gstin, "return_type": "GSTR1", "filing_status": "Filed"},
-		fields=["return_period", "filed"],
-	):
+		fields=["name", "gstin", "return_period", "filed", "modified"],
+	)
+	for log in gstr1.has_filed_data(logs, [gstin]):  # a link to a file gone or unreadable is no filed data
 		period = log.return_period
-		if not periods.is_valid(period) or periods.key(period) < start or log.filed:
+		if not periods.is_valid(period) or periods.key(period) < start or log.has_data:
 			continue
 		if periods.return_period(gstin, period) != period:
 			continue
@@ -266,7 +267,12 @@ def _fetch_gstr1(gstin, period):
 		).insert(ignore_permissions=True)
 	# Recorded before the call: a failing download is tried again the next day, not every hour.
 	frappe.db.set_value(gstr1.DOCTYPE, name, "last_fetch", now_datetime(), update_modified=False)
-	download_gstr1_json_data(frappe.get_doc("GST Return Log", gstr1.log_name(gstin, period)))
+	log = frappe.get_doc("GST Return Log", gstr1.log_name(gstin, period))
+	if log.filed:
+		# picked without filed data: the link is to a file gone or unreadable. India Compliance's own
+		# remove_json_for takes it off, so its download attaches a new file instead of failing on the old one.
+		log.remove_json_for("filed")
+	download_gstr1_json_data(log)
 	gstr1.compute(gstin, period)
 
 

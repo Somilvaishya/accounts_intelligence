@@ -110,7 +110,9 @@ def checks(gstin: str | None = None, code: str | None = None) -> dict:
 	counts always whole."""
 	from accounts_intelligence.gst import issues
 
-	found = [issues.normalise(item) for source in check_sources() for item in source(gstin)]
+	found = issues.with_reviews(
+		[issues.normalise(item) for source in check_sources() for item in source(gstin)]
+	)
 	counts = dict.fromkeys(CHECK_CODES, 0)
 	for item in found:
 		counts[item["code"]] += 1

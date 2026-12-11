@@ -140,13 +140,15 @@ class TestClose(GSTTestCase):
 			"1 GSTR-2B document not in IMS with no bill.",
 		)
 		params = {"gstin": COMPANY_GSTIN, "period": "102026"}
-		self.assertEqual(step["link"], {"page": "claims", "params": {**params, "tab": "stuck", "step": "1"}})
+		# Claims tabs narrowed to the period by its range; no step filter (imports stuck at step 4 would hide)
+		only = {"from": "102026", "to": "102026"}
+		self.assertEqual(step["link"], {"page": "claims", "params": {**params, "tab": "stuck", **only}})
 		self.assertEqual(
 			step["links"],
 			[
 				{"label": "1 IMS document with no bill", "page": "ims", "params": {**params, "view": "unmatched"}},
 				{"label": "1 GSTR-2B document not in IMS with no bill", "page": "claims",
-				 "params": {**params, "tab": "portal"}},
+				 "params": {**params, "tab": "portal", **only}},
 			],
 		)  # fmt: skip
 		self.assertEqual(ims.rows(COMPANY_GSTIN, "unmatched", "102026")["counts"]["unmatched"], 1)
@@ -166,6 +168,10 @@ class TestClose(GSTTestCase):
 			is_downloaded_from_2b=1, is_downloaded_from_ims=1,
 		)  # fmt: skip
 		self.assertEqual((count("102026"), count("112026")), (october, november + 1))
+		# the Missed tab of November: bills posted up to November, narrowed to it by its period
+		link = self.step(close.steps(COMPANY_GSTIN, "112026"), "claims")["link"]
+		self.assertEqual(link["params"]["to"], "112026")
+		self.assertNotIn("from", link["params"])
 
 	def test_next_actions_list_an_item_of_no_period_once(self):
 		"""Final review 6: an item of no period (a GSTIN-wide warning) is listed once per GSTIN, on its latest
@@ -173,14 +179,46 @@ class TestClose(GSTTestCase):
 		from accounts_intelligence.gst import missing
 
 		wide = {
-			"code": "D6", "area": "data", "severity": "red", "gstin": COMPANY_GSTIN, "period": None,
-			"message": "Test: a warning of the whole GSTIN.", "action": "Log in again with the OTP.",
+			"code": "D8", "area": "data", "severity": "red", "gstin": COMPANY_GSTIN, "period": None,
+			"message": "Test: a warning of the whole GSTIN.", "action": "Remove the GSTIN from the address.",
 		}  # fmt: skip
 		real = missing.items
 		with patch.object(missing, "items", side_effect=lambda *a, **kw: [wide, *real(*a, **kw)]):
-			actions = close.next_actions(COMPANY_GSTIN)
-		self.assertEqual([a["period"] for a in actions if wide["message"] in a["detail"]], [this_period()])
-		self.assertIn(("042026", "portal", "missing"), [(a["period"], a["key"], a["state"]) for a in actions])
+			action = next(a for a in close.next_actions(COMPANY_GSTIN) if a["key"] == "portal")
+		self.assertIn(
+			f"{missing.LABELS['D8']} for 1 period: {close.month_label(this_period())}", action["detail"]
+		)
+		self.assertEqual(action["period"], "042026")  # the periods' own items stay on their periods
+
+	def test_next_actions_collapse_one_step_over_periods(self):
+		"""Coordinator follow-up (GGIL: 27 actions): one step left undone in several periods of a GSTIN is one
+		action, counting the periods and linking to the earliest; GSTR-2B missing for months reads as one line."""
+		from accounts_intelligence.gst import missing
+
+		d1 = sorted({i["period"] for i in missing.items(COMPANY_GSTIN) if i["code"] == "D1"}, key=periods.key)
+		self.assertGreater(len(d1), 1)
+		actions = close.next_actions(COMPANY_GSTIN)
+		portal = [a for a in actions if a["key"] == "portal"]
+		self.assertEqual(len(portal), 1)
+		action = portal[0]
+		self.assertEqual((action["period"], action["link"]["params"]["period"]), (d1[0], d1[0]))
+		self.assertEqual(action["count"], len(action["periods"]))
+		self.assertEqual(action["periods"][0], d1[0])
+		span = f"{close.month_label(d1[0])} – {close.month_label(d1[-1])}"
+		self.assertIn(f"GSTR-2B not downloaded for {len(d1)} periods: {span}", action["detail"])
+		self.assertEqual(len({(a["gstin"], a["key"], a["state"]) for a in actions}), len(actions))
+
+	def test_tie_out_gaps_stay_one_action_per_period(self):
+		"""Coordinator follow-up: a blocked tie-out needs work in its own period: one action each."""
+		for period in ("082026", "092026"):  # months without the October bills of the other tests
+			self.file(period)
+			self.downloaded(period)
+			self.file_gstr1(period)
+			self.assertEqual(
+				tieout.store_filed(COMPANY_GSTIN, period, retsum(oth=(0, 9, 9, 0))).status, "Gap"
+			)
+		gaps = [a["period"] for a in close.next_actions(COMPANY_GSTIN) if a["key"] == "tieout"]
+		self.assertEqual(gaps, ["082026", "092026"])
 
 	def test_due_date_of_an_unfiled_return(self):
 		filed = self.step(close.steps(COMPANY_GSTIN, "112026"), "filed")
@@ -205,7 +243,8 @@ class TestClose(GSTTestCase):
 		oct_action = next(a for a in actions if a["period"] == "102026")
 		self.assertEqual((oct_action["key"], oct_action["state"]), ("tieout", "blocked"))
 		self.assertEqual(
-			set(oct_action), {"gstin", "state", "period", "key", "title", "detail", "count", "link"}
+			set(oct_action),
+			{"gstin", "state", "period", "periods", "key", "title", "detail", "count", "link"},
 		)
 		ranks = [("missing", "blocked", "todo").index(a["state"]) for a in actions]
 		self.assertEqual(ranks, sorted(ranks))

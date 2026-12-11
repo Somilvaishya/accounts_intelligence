@@ -45,12 +45,14 @@ def fy_periods(period: str) -> list[str]:
 
 @contextmanager
 def cached():
-	"""Inside the block, each GSTIN's filing preference and filed periods are read once (bulk work)."""
+	"""Inside the block, each GSTIN's filing preference and filed periods are read once (bulk work). A block inside
+	another has its own cache and gives the outer one back on exit."""
+	previous = getattr(frappe.local, "ai_gst_period_cache", None)
 	frappe.local.ai_gst_period_cache = {}
 	try:
 		yield
 	finally:
-		frappe.local.ai_gst_period_cache = None
+		frappe.local.ai_gst_period_cache = previous
 
 
 def _cache():

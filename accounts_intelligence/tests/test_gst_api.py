@@ -86,6 +86,27 @@ class TestAPI(GSTTestCase):
 		frappe.set_user(_user("ai-gst-manager@example.com", ["Accounts Manager"]))
 		self.assertTrue(api.explain("R6", INWARD, doc.name, "Accepted risk", "x"))
 
+	def test_any_issue_but_missing_data_can_be_explained(self):
+		"""Final review M7 9: sales issues (S, E, H) and later areas' can be explained; the item shows explained on
+		the issues list and on the sales checks."""
+		from unittest.mock import patch
+
+		from accounts_intelligence.gst import issues, sales
+
+		doc = self.unbilled()
+
+		def e1(gstin=None):
+			return [{"code": "E1", "area": "sales", "gstin": doc.company_gstin, "period": this_period(),
+					 "reference_doctype": INWARD, "reference_name": doc.name, "message": "No IRN.", "action": "x"}]  # fmt: skip
+
+		name = api.explain("E1", INWARD, doc.name, "Other", "IRN made on the portal by hand")
+		with patch.object(sales, "check_sources", return_value=[e1]):
+			listed = next(i for i in issues.items() if i["code"] == "E1")
+			checked = sales.checks(code="E1")["rows"][0]
+		self.assertEqual((listed["explained"], listed["review"]), (True, name))
+		self.assertEqual((checked["explained"], checked["review"]), (True, name))
+		self.assertTrue(api.explain("S1", INWARD, doc.name, "Timing difference", "amended in December"))
+
 	def test_generic_explain_refuses_r13_and_d_codes(self):
 		doc = self.unbilled()
 		for rule in ("R13", "D1"):

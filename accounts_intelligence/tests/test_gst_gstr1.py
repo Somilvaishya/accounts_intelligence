@@ -173,6 +173,39 @@ class TestGSTR1Compute(GSTR1TestCase):
 		self.assertEqual(result["status"], "Filed – no data")
 		self.assertTrue(frappe.db.get_value("GST Return Log", log.name, "filed"))  # India Compliance's link kept
 
+	def test_a_filed_link_whose_file_is_gone_is_no_filed_data(self):
+		"""Final review M7 10 and GGIL 09AANCR5086K1ZL Jun 2026: a filed GSTR-1 whose attachment's file is gone
+		(130 on GGIL) is Filed – no data with D9, before and after it is worked out; not Not computed."""
+		import os
+
+		self.sale()
+		log = self.gstr1_log(data=self.books())
+		os.remove(
+			frappe.get_doc(
+				"File", {"attached_to_name": log.name, "attached_to_field": "filed"}
+			).get_full_path()
+		)
+		d9 = lambda: [i["period"] for i in missing.items(COMPANY_GSTIN) if i["code"] == "D9"]  # noqa: E731
+		self.assertEqual(gstr1.row_of(COMPANY_GSTIN, PERIOD)["status"], "Filed – no data")
+		self.assertIn(PERIOD, d9())
+		gstr1.compute(COMPANY_GSTIN, PERIOD)
+		self.assertEqual(gstr1.row_of(COMPANY_GSTIN, PERIOD)["status"], "Filed – no data")
+		self.assertIn(PERIOD, d9())
+		self.assertIsNone(api.gstr1_detail(COMPANY_GSTIN, PERIOD)["summary_filed"])
+
+	def test_an_unreadable_filed_file_is_no_filed_data(self):
+		"""Final review M7 10: a file that cannot be read counts as no filed data once the period is worked out."""
+		self.sale()
+		log = self.gstr1_log(data=self.books())
+		path = frappe.get_doc(
+			"File", {"attached_to_name": log.name, "attached_to_field": "filed"}
+		).get_full_path()
+		with open(path, "wb") as f:
+			f.write(b"not gzip")
+		self.assertEqual(gstr1.compute(COMPANY_GSTIN, PERIOD)["status"], "Filed – no data")
+		self.assertEqual(gstr1.row_of(COMPANY_GSTIN, PERIOD)["status"], "Filed – no data")
+		self.assertIn(PERIOD, [i["period"] for i in missing.items(COMPANY_GSTIN) if i["code"] == "D9"])
+
 	def test_rows_capped_with_truncated_flag(self):
 		self.sale()
 		self.sale()
@@ -217,6 +250,7 @@ class TestGSTR1Compute(GSTR1TestCase):
 
 	def test_compute_without_saving(self):
 		self.sale()
+		frappe.db.delete(gstr1.DOCTYPE)  # the submit's stale record
 		result = gstr1.compute(COMPANY_GSTIN, PERIOD, save=False)
 		self.assertEqual(result["books"]["cgst"], 9)
 		self.assertFalse(frappe.db.exists(gstr1.DOCTYPE, gstr1.name_of(COMPANY_GSTIN, PERIOD)))
@@ -237,9 +271,55 @@ class TestGSTR1Stale(GSTR1TestCase):
 			invoice.cancel()
 		self.assertTrue(enqueue.called)
 
+	def test_first_submit_leaves_a_stale_record(self):
+		"""Final review M7 4: a period never worked out gets a stale record at the first submit, so a submit during
+		the first compute is not lost; it reads as zero counts until worked out (review 1)."""
+		self.sale()  # the job is not run
+		name = gstr1.name_of(COMPANY_GSTIN, PERIOD)
+		self.assertEqual(frappe.db.get_value(gstr1.DOCTYPE, name, "stale"), 1)
+
+	def test_a_record_without_figures_reads_as_zero_counts(self):
+		"""Final review M7 1: a stub record (from the pull or a first submit) has no counts yet: the period row
+		gives zeros, never None."""
+		frappe.get_doc(
+			{
+				"doctype": gstr1.DOCTYPE,
+				"gstin": COMPANY_GSTIN,
+				"return_type": "GSTR-1",
+				"period": PERIOD,
+				"stale": 1,
+			}
+		).insert(ignore_permissions=True)
+		row = gstr1.row_of(COMPANY_GSTIN, PERIOD)
+		self.assertEqual(row["counts"], {"mismatch": 0, "missing_in_gstr1": 0, "missing_in_books": 0})
+
+	def test_a_stale_record_reads_not_computed(self):
+		"""Final review M7 2: a filed period whose record is stale is not shown as Ties or Differs."""
+		self.sale()
+		self.gstr1_log(data=copy.deepcopy(self.books()))
+		self.assertEqual(gstr1.compute(COMPANY_GSTIN, PERIOD)["status"], "Ties")
+		frappe.db.set_value(gstr1.DOCTYPE, gstr1.name_of(COMPANY_GSTIN, PERIOD), "stale", 1)
+		self.assertEqual(gstr1.row_of(COMPANY_GSTIN, PERIOD)["status"], "Not computed")
+
+	def test_daily_recomputes_filed_data_downloaded_again_and_every_stale_period(self):
+		"""Final review M7 2: filed data India Compliance downloaded again after the record was worked out, and
+		any stale period (not only the latest two), are worked out again by the daily job."""
+		self.sale(posting_date="2026-09-10")
+		log = self.gstr1_log("092026", data=copy.deepcopy(self.books("092026")), filing_date="2026-10-10")
+		self.assertEqual(gstr1.compute(COMPANY_GSTIN, "092026")["status"], "Ties")
+		self.assertNotIn("092026", gstr1.due_for_compute(COMPANY_GSTIN))
+		frappe.get_doc("GST Return Log", log.name).update_json_for(
+			"filed", copy.deepcopy(self.books("092026"))
+		)
+		self.assertIn("092026", gstr1.due_for_compute(COMPANY_GSTIN))
+		gstr1.compute(COMPANY_GSTIN, "092026")
+		self.assertNotIn("092026", gstr1.due_for_compute(COMPANY_GSTIN))
+		frappe.db.set_value(gstr1.DOCTYPE, gstr1.name_of(COMPANY_GSTIN, "092026"), "stale", 1)
+		self.assertIn("092026", gstr1.due_for_compute(COMPANY_GSTIN))
+
 	def test_job_recomputes_now_in_tests(self):
 		self.sale()
-		self.assertEqual(frappe.db.get_value(gstr1.DOCTYPE, gstr1.name_of(COMPANY_GSTIN, PERIOD), "stale"), None)
+		self.assertEqual(frappe.db.get_value(gstr1.DOCTYPE, gstr1.name_of(COMPANY_GSTIN, PERIOD), "stale"), 1)
 		from india_compliance.gst_india.utils.tests import create_sales_invoice
 
 		create_sales_invoice(posting_date=NOV, is_in_state=1, set_posting_time=1)  # enqueued with now=True in tests
@@ -311,6 +391,19 @@ class TestGSTR1Issues(GSTR1TestCase):
 		self.assertEqual(found[0]["period"], PERIOD)
 		self.assertEqual(found[0]["amounts"]["cgst"], 9)
 
+	def test_s2_draft_made_before_filing_and_submitted_after(self):
+		"""Final review M7 3: what counts is when the invoice was submitted (its first GL Entry), not when its
+		draft was made."""
+		from frappe.utils import add_to_date, now_datetime
+
+		self.gstr1_log(data={}, filing_date=add_days(getdate(), -1))
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)  # the sales block refuses it while on
+		late = self.sale()  # submitted today, after November's filing date
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 1)
+		drafted = add_to_date(now_datetime(), days=-3)  # the draft was made before the filing
+		frappe.db.sql("update `tabSales Invoice` set creation = %s where name = %s", (drafted, late.name))
+		self.assertEqual([i["reference_name"] for i in self.items("S2")], [late.name])
+
 	def test_s2_cancelled_after_filing(self):
 		invoice = self.sale()
 		self.gstr1_log(data={}, filing_date=add_days(getdate(), 1))  # filed after it was made: fine
@@ -373,16 +466,32 @@ class TestGSTR1Api(GSTR1TestCase):
 		filed = self.books()
 		del filed["B2B Regular"][left_out.name]
 		self.gstr1_log(data=filed)
-		detail = api.gstr1_detail(COMPANY_GSTIN, PERIOD)  # not computed yet: worked out, not stored
-		self.assertEqual(set(detail), {"summary_books", "summary_filed", "rows"})
-		self.assertFalse(frappe.db.exists(gstr1.DOCTYPE, gstr1.name_of(COMPANY_GSTIN, PERIOD)))
-		self.assertIn("B2B Regular", [r["description"] for r in detail["summary_books"]])
-		self.assertEqual(detail["rows"][0]["document_number"], left_out.name)
+		frappe.db.delete(gstr1.DOCTYPE)  # never worked out (the submits leave a stale record)
+		with patch.object(gstr1, "compute") as compute:
+			detail = api.gstr1_detail(COMPANY_GSTIN, PERIOD)
+		compute.assert_not_called()  # Final review M7 7: opening it does not work it out
+		self.assertEqual(set(detail), {"summary_books", "summary_filed", "rows", "note"})
+		self.assertEqual((detail["summary_books"], detail["summary_filed"], detail["rows"]), ([], None, []))
+		self.assertIn("not worked out", detail["note"])
 		row = api.gstr1_recompute(COMPANY_GSTIN, PERIOD)
 		self.assertEqual(set(row), PERIOD_KEYS)
 		self.assertEqual(row["status"], "Differs")
 		self.assertEqual(row["counts"]["missing_in_gstr1"], 1)
-		self.assertEqual(api.gstr1_detail(COMPANY_GSTIN, PERIOD)["rows"][0]["name"], left_out.name)
+		detail = api.gstr1_detail(COMPANY_GSTIN, PERIOD)
+		self.assertEqual(detail["rows"][0]["name"], left_out.name)
+		self.assertIn("B2B Regular", [r["description"] for r in detail["summary_books"]])
+		self.assertIsNone(detail["note"])
+
+	def test_recompute_needs_the_claim_roles(self):
+		"""Final review M7 6: working a period out again writes and commits: view rights are not enough."""
+		from accounts_intelligence.tests.test_gst_api import _user
+
+		frappe.set_user(_user("ai-gst-viewer@example.com", ["Accounts User"]))
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				api.gstr1_recompute(COMPANY_GSTIN, PERIOD)
+		finally:
+			frappe.set_user("Administrator")
 
 	def test_endpoints_check_roles_and_gstin(self):
 		with self.assertRaisesRegex(frappe.ValidationError, "is not a GSTIN of this company"):
