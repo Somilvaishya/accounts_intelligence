@@ -122,6 +122,10 @@ export const PAGE_LABEL: Record<PageName, string> = {
   gstr3b: "GSTR-3B",
   ledger: "Credit ledger",
   reversals: "Reversals",
+  jobwork: "Job work (ITC-04)",
+  isd: "ISD",
+  tdstcs: "TDS / TCS credits",
+  suppliers: "Suppliers",
 };
 
 export const STATE_LABEL: Record<StepState, string> = {
@@ -188,6 +192,16 @@ export const RULES: Record<string, string> = {
   V2: "Rule 37: credit reclaimed while still unpaid",
   V3: "Rule 37A: supplier's GSTR-3B not filed, credit not reversed",
   V4: "Rules 42/43: common credit reversal not as required",
+  J1: "Inputs at a job worker for over a year",
+  J2: "Capital goods at a job worker for over three years",
+  J3: "ITC-04 not marked filed after its due date",
+  I1: "ISD credit received and not distributed",
+  I2: "ISD credit in GSTR-2B with no ISD invoice booked",
+  T1: "TDS / TCS credit on the portal differs from the books",
+  T2: "E-commerce sales with no TCS credit",
+  A1: "Bill from a supplier whose GSTIN was cancelled",
+  A2: "Bill not in the supplier's GSTR-1",
+  A3: "Supplier's GSTR-3B not filed",
 };
 
 export const MISSING: Record<string, string> = {
@@ -206,7 +220,8 @@ export const MISSING: Record<string, string> = {
 
 /** Issue areas: what the Issues page filters on. More come with later milestones. */
 export const AREAS: [string, string][] = [
-  ["itc", "ITC claims"], ["reversal", "Reversals"], ["sales", "Sales"], ["liability", "Liability"], ["data", "Missing data"],
+  ["itc", "ITC claims"], ["reversal", "Reversals"], ["suppliers", "Suppliers"], ["sales", "Sales"], ["liability", "Liability"],
+  ["jobwork", "Job work"], ["isd", "ISD"], ["tdstcs", "TDS / TCS"], ["data", "Missing data"],
 ];
 export const AREA_LABEL: Record<string, string> = Object.fromEntries(AREAS);
 

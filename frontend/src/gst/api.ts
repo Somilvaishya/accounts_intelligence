@@ -281,7 +281,8 @@ export interface PortalStatus extends GstinRef {
 }
 
 // Month close, next actions ---------------------------------------------------------------------------------
-export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger", "reversals"] as const;
+export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger", "reversals",
+  "jobwork", "isd", "tdstcs", "suppliers"] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** A screen and its query string: gstin, period, tab, view, rule. */
@@ -657,6 +658,82 @@ export interface Rule42 {
   why: string | null;
 }
 
+// Other returns: job work (ITC-04), ISD, TDS / TCS credits, suppliers ------------------------------------------
+export interface Challan {
+  doctype: string;
+  name: string;
+  gstin: string;
+  job_worker: string | null;
+  sent_on: string | null;
+  item_code: string | null;
+  qty_sent: number;
+  qty_back: number;
+  qty_open: number;
+  capital_goods: boolean | number;
+  /** One year after sending (inputs), three (capital goods): past it, a deemed supply on the day sent. */
+  limit_date: string | null;
+  state: "open" | "overdue" | "closed";
+}
+
+export interface Itc04Period {
+  /** "H1 2026-27" (half-yearly) or "2026-27" (annual). */
+  period: string;
+  movements: number;
+  filed: boolean;
+  due_date: string | null;
+  gstin?: string;
+}
+
+export interface Jobwork {
+  challans: Challan[];
+  itc04: Itc04Period[];
+}
+
+export interface IsdDistributor {
+  gstin: string;
+  period: string;
+  received: Heads;
+  distributed: Heads;
+  difference: Heads;
+}
+
+export interface IsdRecipient {
+  gstin: string;
+  period: string;
+  in_2b: Heads;
+  booked: Heads;
+  /** GST Inward Supply documents with no ISD Recipient Invoice. */
+  missing: string[];
+}
+
+export interface Isd {
+  distributor: IsdDistributor[];
+  recipient: IsdRecipient[];
+}
+
+export interface TdsTcsRow {
+  gstin: string;
+  period: string;
+  kind: "TDS" | "TCS";
+  portal: Heads | null;
+  /** null when the receivable accounts are not set. */
+  books: Heads | null;
+  difference: Heads | null;
+  operators: { etin: string; sales_value: number; credit: number }[];
+}
+
+export interface SupplierRow {
+  supplier_gstin: string;
+  supplier: string | null;
+  bills: number;
+  claimed_tax: number;
+  cancelled_on: string | null;
+  /** null when GSTR-2A is not downloaded: not known. */
+  not_in_gstr1: number | null;
+  gstr3b_not_filed: number | null;
+  state: string;
+}
+
 // Register correction of a filed period ------------------------------------------------------------------------
 export interface FixRow extends Heads {
   doctype: string;
@@ -774,6 +851,13 @@ export const bookReversal = (rule: string, gstin: string, items: ({ doctype: str
 export const bookReclaim = (registerNames: string[], period?: string) =>
   call<{ journal_entry: string }>(m("book_reclaim"), { register_names: JSON.stringify(registerNames), period }, true);
 export const getRule42 = (gstin: string, fy: string) => call<Rule42>(m("rule42"), { gstin, fy });
+
+export const getJobwork = (gstin?: string) => call<Jobwork>(m("jobwork"), { gstin });
+export const markItc04Filed = (gstin: string, period: string, filed: boolean) =>
+  call<unknown>(m("mark_itc04_filed"), { gstin, period, filed: filed ? "1" : "0" }, true);
+export const getIsd = (gstin?: string) => call<Isd>(m("isd"), { gstin });
+export const getTdsTcs = (gstin?: string) => call<TdsTcsRow[]>(m("tdstcs"), { gstin });
+export const getSuppliers = (gstin?: string) => call<SupplierRow[]>(m("suppliers"), { gstin });
 
 export const getCloseSteps = (gstin: string, period: string) => call<CloseSteps>(m("close_steps"), { gstin, period });
 export const getNextActions = (gstin?: string) => call<NextAction[]>(m("next_actions"), { gstin });

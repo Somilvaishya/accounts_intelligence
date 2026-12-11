@@ -187,10 +187,19 @@ const BLOCK_CAPTION: Record<string, [string, string]> = {
     "Periods whose GSTR-3B is filed: fixing these needs a register correction, a late claim, a reversal, or an explanation"],
   sales: ["Open periods: fix these before filing GSTR-1, or before the portal's time limit runs out",
     "Periods whose return is filed: correct them in a later GSTR-1 (an amendment), or explain"],
+  suppliers: ["Open periods: check these bills before claiming them", "Filed periods: reverse the credit, or explain"],
+  jobwork: ["Goods still at a job worker: bring them back before the limit", "Past the limit: a deemed supply on the day sent; or mark ITC-04 filed"],
+  isd: ["Open periods: distribute or book the ISD credit", "Filed periods: correct in the next return, or explain"],
+  tdstcs: ["Open periods: book the TDS / TCS credit", "Filed periods: correct the books, or explain"],
   reversal: ["Open periods: book the reversal before filing GSTR-3B",
     "Periods whose GSTR-3B is filed: book the reversal now (with interest), or explain"],
   liability: ["Open periods: fix these before filing GSTR-3B",
     "Periods whose GSTR-3B is filed: pay what is short in the next return (DRC-03 for interest), correct the books, or explain"],
+};
+
+/** The page an issue of the other areas is worked on. */
+const OTHER_PAGE: Record<string, [string, string]> = {
+  suppliers: ["/gst/suppliers", "Suppliers"], jobwork: ["/gst/jobwork", "Job work"], isd: ["/gst/isd", "ISD"], tdstcs: ["/gst/tdstcs", "TDS / TCS credits"],
 };
 
 /** The Reversals page's rule filter for a reversal issue. */
@@ -323,6 +332,11 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
             <Link className="text-xs font-medium text-accent hover:underline"
               to={shell.link("/gst/ims", { gstin: item.gstin, view: imsView, q: imsSearch })}>
               {imsView === "upload" ? "Upload in IMS & matching →" : imsView === "unmatched" ? "Match in IMS & matching →" : "Decide in IMS & matching →"}
+            </Link>
+          )}
+          {OTHER_PAGE[areaOf(item)] && (
+            <Link className="text-xs font-medium text-accent hover:underline" to={shell.link(OTHER_PAGE[areaOf(item)][0], { gstin: item.gstin })}>
+              Open in {OTHER_PAGE[areaOf(item)][1]} →
             </Link>
           )}
           {areaOf(item) === "reversal" && (

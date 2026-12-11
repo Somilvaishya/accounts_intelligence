@@ -270,12 +270,17 @@ function Sidebar({ boot, query, home, open, onClose }: { boot?: Boot; query: str
               {nav("/gst/ims", "inbox", "IMS & matching")}
               {nav("/gst/claims", "receipt", "Claims")}
               {nav("/gst/reversals", "undo", "Reversals")}
+              {nav("/gst/suppliers", "users", "Suppliers")}
               {group("Sales")}
               {nav("/gst/gstr1", "upload", "GSTR-1")}
               {nav("/gst/sales", "truck", "Invoices & HSN")}
               {group("Returns")}
               {nav("/gst/gstr3b", "calendar", "GSTR-3B")}
               {nav("/gst/ledger", "wallet", "Credit ledger")}
+              {group("More")}
+              {nav("/gst/jobwork", "wrench", "Job work (ITC-04)")}
+              {nav("/gst/isd", "share", "ISD")}
+              {nav("/gst/tdstcs", "percent", "TDS / TCS credits")}
               <div className="mt-3" />
               {nav("/gst/portal", "cloud", "Portal data")}
             </>
