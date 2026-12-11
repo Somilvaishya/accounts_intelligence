@@ -519,3 +519,15 @@ def gstr1_recompute(gstin: str, period: str) -> dict:
 	from accounts_intelligence.gst.sales import gstr1
 
 	return gstr1.recompute(gstin, period)
+
+
+@frappe.whitelist(methods=["GET"])
+def sales_checks(gstin: str | None = None, code: str | None = None) -> dict:
+	"""E-invoice, e-way bill and HSN issues (E1–E5, H1–H3) with their counts."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import sales
+
+	if code and code not in sales.CHECK_CODES:
+		frappe.throw(_("{0} is not a sales check.").format(code))
+	return sales.checks(gstin or None, code or None)

@@ -84,3 +84,34 @@ def invoice_heads(names) -> dict[str, dict]:
 		as_dict=True,
 	)
 	return {r.parent: {h: flt(r[h], 2) for h in HEADS} for r in rows}
+
+
+def document_fields(row) -> dict:
+	"""What a screen shows of the Sales Invoice behind an issue: posting date, customer and grand total."""
+	return {
+		"posting_date": str(row.posting_date) if row.get("posting_date") else None,
+		"customer_name": row.get("customer_name"),
+		"grand_total": flt(row.get("grand_total"), 2),
+	}
+
+
+CHECK_CODES = ("E1", "E2", "E3", "E4", "E5", "H1", "H2", "H3")
+
+
+def check_sources() -> list:
+	"""The sales checks' sources (E1–E5, H1–H3), in screen order."""
+	from accounts_intelligence.gst.sales import einvoice
+
+	return [einvoice.items]
+
+
+def checks(gstin: str | None = None, code: str | None = None) -> dict:
+	"""{"counts": {E1..H3: n}, "rows": [issue]} of the company's GSTINs (or one); rows only of code when given,
+	counts always whole."""
+	from accounts_intelligence.gst import issues
+
+	found = [issues.normalise(item) for source in check_sources() for item in source(gstin)]
+	counts = dict.fromkeys(CHECK_CODES, 0)
+	for item in found:
+		counts[item["code"]] += 1
+	return {"counts": counts, "rows": [i for i in found if not code or i["code"] == code]}

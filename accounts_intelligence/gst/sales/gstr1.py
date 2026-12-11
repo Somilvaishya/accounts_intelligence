@@ -610,7 +610,7 @@ def _s2(gstins) -> list[dict]:
 				"""
 				select name, posting_date, docstatus, customer_name, grand_total, is_return, creation, modified
 				from `tabSales Invoice`
-				where company_gstin = %(gstin)s and docstatus in (1, 2) and is_opening != 'Yes'
+				where company_gstin = %(gstin)s and docstatus in (1, 2) and ifnull(is_opening, 'No') != 'Yes'
 					and posting_date between %(from_date)s and %(to_date)s
 					and ifnull(billing_address_gstin, '') != company_gstin
 					and ((docstatus = 1 and date(creation) > %(filed_on)s)
