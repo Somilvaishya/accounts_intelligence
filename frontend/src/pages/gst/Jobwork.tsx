@@ -12,7 +12,7 @@ import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions"
 import DataTable, { type Column } from "../../gst/DataTable";
 import { count, deskUrl, humanize, type Tone } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, GstinPicker, PageHead, Tabs, oneGstin } from "../../gst/ui";
+import { Badge, GstinPicker, PageHead, PeriodChip, Tabs, oneGstin, usePeriodFilter, type PeriodFilter } from "../../gst/ui";
 
 type Tab = "overdue" | "open" | "closed";
 const STATE_TONE: Record<string, Tone> = { overdue: "bad", open: "warn", closed: "good" };
@@ -22,13 +22,37 @@ const CAPTION: Record<Tab, string> = {
   closed: "Everything sent has come back.",
 };
 
+/** An open challan this close to its limit is counted in the current period (itc04.AMBER_DAYS). */
+const AMBER_DAYS = 30;
+const pad = (n: number) => String(n).padStart(2, "0");
+const isoOf = (t: Date) => `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+/** "YYYY-MM-DD" moved by days, on the calendar (no time zone). */
+function addDays(iso: string, days: number) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return isoOf(new Date(y, m - 1, d + days));
+}
+/** "2026-11-03" → "112026". */
+const monthOf = (iso: string | null | undefined) => (iso ? `${iso.slice(5, 7)}${iso.slice(0, 4)}` : null);
+
+/** The month a challan falls due in, as the month close counts it: its limit date's; an open one within 30 days
+ * of its limit falls due now. */
+function dueMonth(c: Challan, today: string) {
+  if (c.state === "open" && c.limit_date && today >= addDays(c.limit_date, -AMBER_DAYS)) return monthOf(today);
+  return monthOf(c.limit_date);
+}
+
 export default function Jobwork() {
   const shell = useGst();
   const { gstin } = shell;
   const boot = readyBoot(shell);
   const [params, setParams] = useSearchParams();
+  // Opened from a month close step: what falls due in that GSTR-3B period only.
+  const only = usePeriodFilter();
   const loaded = useLoad(() => whenBoot(shell, () => getJobwork(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
-  const all = useMemo(() => loaded.data?.challans ?? [], [loaded.data]);
+  const all = useMemo(() => {
+    const today = isoOf(new Date());
+    return (loaded.data?.challans ?? []).filter((c) => only.has(dueMonth(c, today)));
+  }, [loaded.data, only.has]);
   // The tab asked for; else the first with something in it.
   const tab: Tab = (["overdue", "open", "closed"] as string[]).includes(params.get("tab") ?? "") ? (params.get("tab") as Tab)
     : (["overdue", "open", "closed"] as Tab[]).find((t) => all.some((c) => c.state === t)) ?? "overdue";
@@ -44,6 +68,7 @@ export default function Jobwork() {
     <div className="space-y-5">
       <PageHead title="Job work (ITC-04)" caption="Goods sent to job workers and what has come back, against the one-year (inputs) and three-year (capital goods) limits; and the ITC-04 returns.">
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <PeriodChip filter={only} />
       </PageHead>
 
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
@@ -53,13 +78,19 @@ export default function Jobwork() {
         <>
           <Tabs label="Challans" value={tab} onChange={(t) => setParams((p) => { const n = new URLSearchParams(p); n.set("tab", t); return n; }, { replace: true })}
             tabs={(["overdue", "open", "closed"] as Tab[]).map((t) => ({ key: t, label: t[0].toUpperCase() + t.slice(1), count: all.filter((c) => c.state === t).length, tone: t === "closed" ? undefined : STATE_TONE[t] }))} />
-          <p className="-mt-2 text-sm text-ink-2">{CAPTION[tab]}</p>
+          <p className="-mt-2 text-sm text-ink-2">
+            {CAPTION[tab]}
+            {only.period && <> Showing what falls due in {only.label}: challans whose limit date is in it (an open one within {AMBER_DAYS} days of its limit counts now), and ITC-04 returns due in it.</>}
+          </p>
           <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`} role="tabpanel">
             <DataTable rows={rows} columns={columns} rowKey={(c) => `${c.doctype}|${c.name}|${c.item_code ?? ""}`} search={search}
-              searchPlaceholder="Challan, job worker, item" csvName={`gst-jobwork-${tab}${gstin ? `-${gstin}` : ""}.csv`} resetKey={tab}
-              empty={{ overdue: "Nothing is past its limit.", open: "Nothing is out within its limit.", closed: "Nothing has come back yet." }[tab]} minWidth="1050px" />
+              searchPlaceholder="Challan, job worker, item" csvName={`gst-jobwork-${tab}${gstin ? `-${gstin}` : ""}${only.period ? `-${only.period}` : ""}.csv`}
+              resetKey={`${tab}|${only.label}`} minWidth="1050px"
+              empty={only.period
+                ? { overdue: `Nothing went past its limit in ${only.label}.`, open: `Nothing out falls due in ${only.label}.`, closed: `Nothing that came back had its limit in ${only.label}.` }[tab]
+                : { overdue: "Nothing is past its limit.", open: "Nothing is out within its limit.", closed: "Nothing has come back yet." }[tab]} />
           </section>
-          <Itc04 shell={shell} data={data} gstin={oneGstin(boot, gstin)} />
+          <Itc04 shell={shell} data={data} gstin={oneGstin(boot, gstin)} only={only} />
         </>
       )}
     </div>
@@ -96,9 +127,9 @@ const qty = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
 const Qty = ({ value }: { value: number }) => <span className={value ? "tabular-nums" : "tabular-nums text-ink-3"}>{qty.format(value ?? 0)}</span>;
 
 /** The ITC-04 returns: periods with movements, due dates and whether each is filed (marked here; filed on the portal). */
-function Itc04({ shell, data, gstin }: { shell: GstShell; data: JobworkData; gstin: string }) {
+function Itc04({ shell, data, gstin, only }: { shell: GstShell; data: JobworkData; gstin: string; only: PeriodFilter }) {
   const [dialog, setDialog] = useState<Itc04Period | null>(null);
-  const periods = data.itc04.filter((p) => !p.gstin || !gstin || p.gstin === gstin);
+  const periods = data.itc04.filter((p) => (!p.gstin || !gstin || p.gstin === gstin) && only.has(monthOf(p.due_date)));
   const canMark = !!shell.boot?.can_explain;
   const owner = (p: Itc04Period) => p.gstin || gstin;
   return (
@@ -143,7 +174,11 @@ function Itc04({ shell, data, gstin }: { shell: GstShell; data: JobworkData; gst
                 </tr>
               );
             })}
-            {!periods.length && <tr><td colSpan={5} className="px-4 py-6 text-center text-ink-3">No ITC-04 period with movements.</td></tr>}
+            {!periods.length && (
+              <tr><td colSpan={5} className="px-4 py-6 text-center text-ink-3">
+                {only.period ? `No ITC-04 return falls due in ${only.label}.` : "No ITC-04 period with movements."}
+              </td></tr>
+            )}
           </tbody>
         </table>
       </div>

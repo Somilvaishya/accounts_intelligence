@@ -7,23 +7,27 @@ import { HEADS, getTdsTcs, type Heads, type TdsTcsRow } from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { HEAD_LABEL, amount, byPeriod, humanize, periodLabel, taxOf } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
-import { Badge, GstinPicker, PageHead } from "../../gst/ui";
+import { Badge, GstinPicker, PageHead, PeriodChip, usePeriodFilter } from "../../gst/ui";
 
 export default function Tdstcs() {
   const shell = useGst();
   const { gstin } = shell;
   const boot = readyBoot(shell);
+  // Opened from a month close step: that GSTR-3B period's months only.
+  const only = usePeriodFilter();
   const loaded = useLoad(() => whenBoot(shell, () => getTdsTcs(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
-  const rows = loaded.data ?? [];
+  const every = loaded.data ?? [];
+  const rows = every.filter((r) => only.has(r.period));
   const state = (g: string) => boot.gstins.find((x) => x.gstin === g)?.state ?? g;
-  const noAccounts = rows.some((r) => !r.accounts_set);
+  const noAccounts = every.some((r) => !r.accounts_set);
 
   return (
     <div className="space-y-5">
       <PageHead title="TDS / TCS credits" caption="Tax deducted (TDS) or collected by an e-commerce operator (TCS) that the portal credits to the company, against the books.">
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <PeriodChip filter={only} />
       </PageHead>
       {noAccounts && (
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
@@ -36,7 +40,8 @@ export default function Tdstcs() {
       )}
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
       {!loaded.error && !loaded.data && <Message>Loading…</Message>}
-      {loaded.data && !rows.length && <Message>Not applicable: no TDS or TCS credit on the portal and none in the books since the start period.</Message>}
+      {loaded.data && !every.length && <Message>Not applicable: no TDS or TCS credit on the portal and none in the books since the start period.</Message>}
+      {!!every.length && !rows.length && <Message>No TDS or TCS credit on the portal or in the books in {only.label}.</Message>}
       {!!rows.length && (
         <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
           <div className="overflow-x-auto">

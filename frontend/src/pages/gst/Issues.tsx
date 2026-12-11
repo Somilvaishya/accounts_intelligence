@@ -401,7 +401,10 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
         {boot.can_explain && item.code !== EXPLAINED_ON_PERIOD && (
           item.explained && item.review
             ? <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "reopen", item })}>Reopen</button>
-            : !item.explained && <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "explain", item })}>Explain</button>
+            // An explanation is kept against a document: an issue that names none (a period's) cannot take one here.
+            : !item.explained && (item.reference_name
+              ? <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "explain", item })}>Explain</button>
+              : <span className="max-w-[9rem] text-right text-[11px] text-ink-3">no document to explain against</span>)
         )}
         {boot.can_explain && item.code === EXPLAINED_ON_PERIOD && (
           <span className="text-[11px] text-ink-3">explained on its period</span>

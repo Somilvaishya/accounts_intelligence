@@ -1,10 +1,10 @@
 // Small building blocks of the GST pages: badges, dialogs, tiles and the period and GSTIN pickers.
-import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
 import type { Boot, ReadyBoot, Tile } from "./api";
 import {
-  BADGE, count, financialYear, periodKey, periodLabel, periodsBetween, quarter, rupees, shiftPeriod, taxOf, type Tone,
+  BADGE, count, financialYear, isPeriod, periodKey, periodLabel, periodsBetween, quarter, rupees, shiftPeriod, taxOf, type Tone,
 } from "./format";
 
 export function Badge({ tone = "muted", children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
@@ -225,6 +225,55 @@ export function PeriodPicker({ boot, value, onChange }: { boot: ReadyBoot; value
         </>
       )}
     </div>
+  );
+}
+
+/** The GSTR-3B period a page was opened for, such as by a month close step: `period` in the address, with
+ * `quarter=1` when it is a quarterly filer's quarter (its last month). Without `period` the page shows every period. */
+export interface PeriodFilter {
+  /** Null: every period. */
+  period: string | null;
+  /** "Nov 2026", or "Oct–Dec 2026 (quarter)". */
+  label: string;
+  /** Whether a month ("MMYYYY") falls in the period; always true when there is none. */
+  has: (month: string | null | undefined) => boolean;
+  /** Show every period again. */
+  clear: () => void;
+}
+
+export function usePeriodFilter(): PeriodFilter {
+  const [params, setParams] = useSearchParams();
+  const asked = params.get("period");
+  const period = isPeriod(asked) ? asked : null;
+  const quarterly = !!period && params.get("quarter") === "1";
+  // The same function while the period stays: pages memoise their rows on it.
+  const has = useMemo(() => {
+    const months = new Set(!period ? [] : quarterly ? periodsBetween(quarter(period).from, period) : [period]);
+    return (month: string | null | undefined) => !period || (!!month && months.has(month));
+  }, [period, quarterly]);
+  return {
+    period,
+    label: !period ? "" : quarterly ? `${quarter(period).label} (quarter)` : periodLabel(period),
+    has,
+    clear: () => setParams((p) => {
+      const n = new URLSearchParams(p);
+      n.delete("period");
+      n.delete("quarter");
+      return n;
+    }, { replace: true }),
+  };
+}
+
+/** "Period: Nov 2026 · show all": the page shows one period's rows; the button widens it to every period. */
+export function PeriodChip({ filter }: { filter: PeriodFilter }) {
+  if (!filter.period) return null;
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
+      Period: {filter.label}
+      <button type="button" onClick={filter.clear} className="inline-flex items-center gap-1 hover:underline" title="Show every period">
+        · show all <Icon name="close" className="h-3 w-3" />
+      </button>
+    </span>
   );
 }
 

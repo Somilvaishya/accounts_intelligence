@@ -6,7 +6,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { Message } from "../../Layout";
-import { getCloseSteps, getNextActions, type CloseStep, type CloseSteps, type ReadyBoot } from "../../gst/api";
+import { getCloseSteps, getNextActions, type CloseStep, type CloseSteps, type PageLink, type ReadyBoot } from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
   PAGE_LABEL, STATE_LABEL, STATE_TONE, count, humanize, isPeriod, periodKey, periodLabel, quarter,
@@ -62,7 +62,7 @@ export default function Close() {
           {data && !loaded.error && (
             <div className={`space-y-4 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
               <Summary boot={boot} data={data} quarterly={!!data.quarterly} />
-              <Stepper steps={data.steps} shell={shell} />
+              <Stepper steps={data.steps} shell={shell} quarterly={!!data.quarterly} />
             </div>
           )}
         </>
@@ -157,8 +157,13 @@ const CIRCLE: Record<CloseStep["state"], string> = {
   na: "bg-sunken text-ink-3",
 };
 
-function Stepper({ steps, shell }: { steps: CloseStep[]; shell: GstShell }) {
+/** Pages that narrow their rows to the `period` of the step that opened them; `quarter=1` tells them a quarterly
+ * filer's period is the whole quarter. */
+const PERIOD_PAGES = new Set<string>(["reversals", "jobwork", "isd", "tdstcs", "suppliers"]);
+
+function Stepper({ steps, shell, quarterly }: { steps: CloseStep[]; shell: GstShell; quarterly: boolean }) {
   const next = steps.find((s) => s.state !== "done" && s.state !== "na");
+  const to = (l: PageLink) => shell.to(quarterly && l.params.period && PERIOD_PAGES.has(l.page) ? { ...l, params: { ...l.params, quarter: "1" } } : l);
   if (!steps.length) return <Message>No step applies to this period yet.</Message>;
   return (
     <ol className="space-y-0" aria-label="Steps">
@@ -188,12 +193,12 @@ function Stepper({ steps, shell }: { steps: CloseStep[]; shell: GstShell }) {
                 {s.state !== "na" && (s.link || !!s.links?.length) && (
                   <div className="flex flex-wrap items-center gap-2">
                     {s.link && (
-                      <Link className={isNext ? "btn-primary" : "btn"} to={shell.to(s.link)}>
+                      <Link className={isNext ? "btn-primary" : "btn"} to={to(s.link)}>
                         {s.state === "done" ? "View in" : "Open"} {PAGE_LABEL[s.link.page] ?? s.link.page} <Icon name="arrowRight" className="h-3.5 w-3.5" />
                       </Link>
                     )}
                     {s.links?.map((l) => (
-                      <Link key={`${l.page}|${l.label}`} className="btn" to={shell.to(l)}>
+                      <Link key={`${l.page}|${l.label}`} className="btn" to={to(l)}>
                         {humanize(l.label)} <Icon name="arrowRight" className="h-3.5 w-3.5" />
                       </Link>
                     ))}

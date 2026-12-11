@@ -8,23 +8,29 @@ import { HEADS, getIsd, type Heads } from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { HEAD_LABEL, addHeads, amount, byPeriod, humanize, periodLabel, taxOf, zeroHeads } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
-import { GstinPicker, PageHead } from "../../gst/ui";
+import { GstinPicker, PageHead, PeriodChip, usePeriodFilter } from "../../gst/ui";
 
 export default function Isd() {
   const shell = useGst();
   const { gstin } = shell;
   const boot = readyBoot(shell);
+  // Opened from a month close step: that GSTR-3B period's months only.
+  const only = usePeriodFilter();
   const loaded = useLoad(() => whenBoot(shell, () => getIsd(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
   const d = loaded.data;
   const state = (g: string) => boot.gstins.find((x) => x.gstin === g)?.state ?? g;
   const none = !!d && !d.distributor.length && !d.recipient.length;
+  const distributor = (d?.distributor ?? []).filter((r) => only.has(r.period));
+  const recipient = (d?.recipient ?? []).filter((r) => only.has(r.period));
+  const inPeriod = only.period ? ` in ${only.label}` : "";
 
   return (
     <div className="space-y-5">
       <PageHead title="ISD" caption="Input service distributor credit: distributed in the period it is received, and booked where an ISD gives it.">
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <PeriodChip filter={only} />
       </PageHead>
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
       {!loaded.error && !d && <Message>Loading…</Message>}
@@ -32,9 +38,9 @@ export default function Isd() {
       {d && !none && (
         <>
           <Section title="As distributor" caption="Credit received on the ISD GSTIN against credit distributed to the units, each period. What is received must go out the same period.">
-            {d.distributor.length ? (
+            {distributor.length ? (
               <Table head={["GSTIN", "Period", "Received", "Distributed", "Received − distributed"]}>
-                {[...d.distributor].sort((a, b) => byPeriod(b.period, a.period)).map((r) => (
+                {[...distributor].sort((a, b) => byPeriod(b.period, a.period)).map((r) => (
                   <tr key={`${r.gstin}|${r.period}`}>
                     <td className="px-4 py-2"><div>{state(r.gstin)}</div><div className="text-xs tabular-nums text-ink-3">{r.gstin}</div></td>
                     <td className="whitespace-nowrap px-3 py-2">{periodLabel(r.period)}</td>
@@ -44,12 +50,12 @@ export default function Isd() {
                   </tr>
                 ))}
               </Table>
-            ) : <p className="px-4 py-4 text-sm text-ink-3">No ISD GSTIN of the company distributes credit.</p>}
+            ) : <p className="px-4 py-4 text-sm text-ink-3">{d.distributor.length ? `No ISD credit received or distributed${inPeriod}.` : "No ISD GSTIN of the company distributes credit."}</p>}
           </Section>
           <Section title="As recipient" caption="Credit an ISD put in GSTR-2B against ISD Recipient Invoices booked. A document with no invoice is listed so it can be booked.">
-            {d.recipient.length ? (
+            {recipient.length ? (
               <Table head={["GSTIN", "Period", "In GSTR-2B", "Booked", "In 2B − booked", "Documents with no invoice"]}>
-                {[...d.recipient].sort((a, b) => byPeriod(b.period, a.period)).map((r) => (
+                {[...recipient].sort((a, b) => byPeriod(b.period, a.period)).map((r) => (
                   <tr key={`${r.gstin}|${r.period}`} className="align-top">
                     <td className="px-4 py-2"><div>{state(r.gstin)}</div><div className="text-xs tabular-nums text-ink-3">{r.gstin}</div></td>
                     <td className="whitespace-nowrap px-3 py-2">{periodLabel(r.period)}</td>
@@ -69,7 +75,7 @@ export default function Isd() {
                   </tr>
                 ))}
               </Table>
-            ) : <p className="px-4 py-4 text-sm text-ink-3">No ISD credit received in GSTR-2B.</p>}
+            ) : <p className="px-4 py-4 text-sm text-ink-3">No ISD credit received in GSTR-2B{d.recipient.length ? inPeriod : ""}.</p>}
           </Section>
         </>
       )}

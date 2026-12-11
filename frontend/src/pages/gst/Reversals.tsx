@@ -19,7 +19,7 @@ import {
   type Tone,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, GstinPicker, PageHead, Tabs, oneGstin } from "../../gst/ui";
+import { Badge, GstinPicker, PageHead, PeriodChip, Tabs, oneGstin, usePeriodFilter } from "../../gst/ui";
 
 type Tab = "due" | "booked" | "reclaim due" | "reclaimed" | "all";
 const TABS: [Tab, string, Tone | undefined][] = [
@@ -70,8 +70,10 @@ export default function Reversals() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [made, setMade] = useState<{ je: string; what: string } | null>(null);
+  // Opened from a month close step: the reversals of that GSTR-3B period only (the period each is due in).
+  const only = usePeriodFilter();
   const loaded = useLoad(() => whenBoot(shell, () => getReversals(gstin || undefined, undefined, "all")), `${gstin}|${shell.version}|${!!boot}`);
-  const all = useMemo(() => loaded.data?.rows ?? [], [loaded.data]);
+  const all = useMemo(() => (loaded.data?.rows ?? []).filter((r) => only.has(r.period_due)), [loaded.data, only.has]);
   const inRule = useMemo(() => all.filter((r) => !rule || ruleKey(r.rule) === rule), [all, rule]);
   const rows = useMemo(() => inRule.filter((r) => tab === "all" || r.state === tab), [inRule, tab]);
   const columns = useMemo(() => reversalColumns(), []);
@@ -100,6 +102,7 @@ export default function Reversals() {
     <div className="space-y-5">
       <PageHead title="Reversals" caption="Every reversal of input tax credit the law requires, booked or not, and the credit that can come back.">
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <PeriodChip filter={only} />
       </PageHead>
 
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Rule">
@@ -150,10 +153,11 @@ export default function Reversals() {
       {loaded.data && (
         <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`} role="tabpanel">
           <DataTable rows={rows} columns={columns} rowKey={rowKey} search={search} searchPlaceholder="Bill, supplier, journal entry"
-            csvName={`gst-reversals-${tab.replace(/ /g, "-")}${gstin ? `-${gstin}` : ""}.csv`} resetKey={`${tab}|${rule}`}
+            csvName={`gst-reversals-${tab.replace(/ /g, "-")}${gstin ? `-${gstin}` : ""}${only.period ? `-${only.period}` : ""}.csv`}
+            resetKey={`${tab}|${rule}|${only.label}`}
             onRowClick={(r) => r.reference_doctype && r.reference_name && isBill(r.reference_doctype) && shell.openBill({ doctype: r.reference_doctype, name: r.reference_name })}
             selection={selectable ? { selected, onChange: (next) => setSelected(new Set([...next].filter((k) => bookable.has(k)))) } : undefined}
-            empty={{ due: "No reversal is due.", booked: "No reversal is booked.", "reclaim due": "Nothing to reclaim.", reclaimed: "Nothing reclaimed.", all: "No reversal." }[tab]}
+            empty={`${{ due: "No reversal is due", booked: "No reversal is booked", "reclaim due": "Nothing to reclaim", reclaimed: "Nothing reclaimed", all: "No reversal" }[tab]}${only.period ? ` in ${only.label}` : ""}.`}
             minWidth="1300px" />
         </section>
       )}
