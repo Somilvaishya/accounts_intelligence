@@ -1,0 +1,133 @@
+{
+ "actions": [],
+ "autoname": "format:{gstin}-{fy}",
+ "creation": "2026-12-12 22:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "gstin",
+  "fy",
+  "complete",
+  "column_break",
+  "computed_on",
+  "figures_section",
+  "tables",
+  "missing",
+  "column_break_2",
+  "manual",
+  "notes"
+ ],
+ "fields": [
+  {
+   "fieldname": "gstin",
+   "fieldtype": "Data",
+   "label": "GSTIN",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
+   "description": "Financial year, e.g. 2026-2027",
+   "fieldname": "fy",
+   "fieldtype": "Data",
+   "label": "Financial Year",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "description": "Every return of the year (and of the next year up to October) filed with its figures here, and the year over",
+   "fieldname": "complete",
+   "fieldtype": "Check",
+   "label": "Complete",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "computed_on",
+   "fieldtype": "Datetime",
+   "label": "Worked Out On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "figures_section",
+   "fieldtype": "Section Break",
+   "label": "Figures"
+  },
+  {
+   "description": "GSTR-9 and GSTR-9C lines worked out from the filed returns, the claim register, GSTR-2B and the books",
+   "fieldname": "tables",
+   "fieldtype": "JSON",
+   "label": "Tables",
+   "read_only": 1
+  },
+  {
+   "description": "What the year is missing, in words",
+   "fieldname": "missing",
+   "fieldtype": "JSON",
+   "label": "Missing",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Lines typed by hand: {line: {taxable, igst, cgst, sgst, cess}}; kept when the year is worked out again",
+   "fieldname": "manual",
+   "fieldtype": "JSON",
+   "label": "Lines Typed by Hand"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes"
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-12 22:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Accounts Intelligence",
+ "name": "Accounts Intelligence GST Annual",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  },
+  {
+   "role": "Accounts Intelligence Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  },
+  {
+   "role": "Accounts Intelligence User",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "fy",
+ "track_changes": 0
+}

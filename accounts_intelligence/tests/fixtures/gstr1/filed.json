@@ -1,0 +1,69 @@
+{
+ "summary": {
+  "B2B, SEZ, DE": {"description": "B2B, SEZ, DE", "no_of_records": 5, "total_taxable_value": 2400, "total_igst_amount": 90, "total_cgst_amount": 90, "total_sgst_amount": 90, "total_cess_amount": 0},
+  "B2B Regular (Amended)": {"description": "B2B Regular (Amended)", "no_of_records": 1, "total_taxable_value": 50, "total_igst_amount": 0, "total_cgst_amount": 4.5, "total_sgst_amount": 4.5, "total_cess_amount": 0},
+  "SEZ Without Payment of Tax (Amended)": {"description": "SEZ Without Payment of Tax (Amended)", "no_of_records": 1, "total_taxable_value": 25, "total_igst_amount": 0, "total_cgst_amount": 0, "total_sgst_amount": 0, "total_cess_amount": 0},
+  "B2B, SEZ, DE (Amended)": {"description": "B2B, SEZ, DE (Amended)", "no_of_records": 2, "total_taxable_value": 75, "total_igst_amount": 0, "total_cgst_amount": 4.5, "total_sgst_amount": 4.5, "total_cess_amount": 0},
+  "B2C (Others) (Amended)": {"description": "B2C (Others) (Amended)", "no_of_records": 1, "total_taxable_value": -20, "total_igst_amount": 0, "total_cgst_amount": -1.8, "total_sgst_amount": -1.8, "total_cess_amount": 0}
+ },
+ "B2B Regular": {
+  "SINV-1": {"customer_gstin": "24AABCR6898M1ZN", "customer_name": "Test", "document_number": "SINV-1", "document_date": "2026-11-10", "document_type": "Regular B2B", "place_of_supply": "24-Gujarat", "reverse_charge": "N", "document_value": 1180, "items": [{"taxable_value": 1000, "igst_amount": 0, "cgst_amount": 90, "sgst_amount": 90, "cess_amount": 0, "tax_rate": 18}], "total_taxable_value": 1000, "total_igst_amount": 0, "total_cgst_amount": 90, "total_sgst_amount": 90, "total_cess_amount": 0}
+ },
+ "B2B Reverse Charge": {
+  "SINV-2": {"customer_gstin": "24AABCR6898M1ZN", "document_number": "SINV-2", "document_date": "2026-11-11", "reverse_charge": "Y", "document_value": 500, "items": [{"taxable_value": 500, "igst_amount": 0, "cgst_amount": 45, "sgst_amount": 45, "cess_amount": 0, "tax_rate": 18}], "total_taxable_value": 500, "total_igst_amount": 0, "total_cgst_amount": 45, "total_sgst_amount": 45, "total_cess_amount": 0}
+ },
+ "SEZ With Payment of Tax": {
+  "SINV-3": {"customer_gstin": "24AAQCA8719H2Z1", "document_number": "SINV-3", "document_date": "2026-11-12", "document_type": "SEZ supplies with payment", "items": [], "total_taxable_value": 300, "total_igst_amount": 54, "total_cgst_amount": 0, "total_sgst_amount": 0, "total_cess_amount": 0}
+ },
+ "SEZ Without Payment of Tax": {
+  "SINV-4": {"customer_gstin": "24AAQCA8719H2Z1", "document_number": "SINV-4", "document_date": "2026-11-12", "document_type": "SEZ supplies without payment", "items": [], "total_taxable_value": 400, "total_igst_amount": 0, "total_cgst_amount": 0, "total_sgst_amount": 0, "total_cess_amount": 0}
+ },
+ "Deemed Exports": {
+  "SINV-5": {"customer_gstin": "24AABCR6898M1ZN", "document_number": "SINV-5", "document_date": "2026-11-13", "document_type": "Deemed Exports", "items": [], "total_taxable_value": 200, "total_igst_amount": 36, "total_cgst_amount": 0, "total_sgst_amount": 0, "total_cess_amount": 0}
+ },
+ "B2C (Large)": {
+  "SINV-6": {"document_number": "SINV-6", "document_date": "2026-11-14", "place_of_supply": "27-Maharashtra", "items": [], "total_taxable_value": 300000, "total_igst_amount": 54000, "total_cgst_amount": 0, "total_sgst_amount": 0, "total_cess_amount": 0}
+ },
+ "B2C (Others)": {
+  "24-Gujarat - 18.0": [
+   {"document_type": "OE", "place_of_supply": "24-Gujarat", "tax_rate": 18, "total_taxable_value": 2000, "total_igst_amount": 0, "total_cgst_amount": 180, "total_sgst_amount": 180, "total_cess_amount": 0}
+  ]
+ },
+ "Export With Payment of Tax": {
+  "SINV-7": {"document_number": "SINV-7", "document_date": "2026-11-15", "document_type": "WPAY", "items": [], "total_taxable_value": 700, "total_igst_amount": 126, "total_cgst_amount": 0, "total_sgst_amount": 0, "total_cess_amount": 0}
+ },
+ "Export Without Payment of Tax": {
+  "SINV-8": {"document_number": "SINV-8", "document_date": "2026-11-15", "document_type": "WOPAY", "items": [], "total_taxable_value": 800, "total_igst_amount": 0, "total_cgst_amount": 0, "total_sgst_amount": 0, "total_cess_amount": 0}
+ },
+ "Nil-Rated, Exempted, Non-GST": {
+  "Intra-State supplies to registered persons": [
+   {"document_type": "Intra-State supplies to registered persons", "exempted_amount": 10, "nil_rated_amount": 20, "non_gst_amount": 30, "total_taxable_value": 60}
+  ]
+ },
+ "Credit/Debit Notes (Registered)": {
+  "CN-1": {"transaction_type": "Credit Note", "customer_gstin": "24AABCR6898M1ZN", "document_number": "CN-1", "document_date": "2026-11-20", "document_type": "Regular B2B", "reverse_charge": "N", "document_value": -118, "items": [], "total_taxable_value": -100, "total_igst_amount": 0, "total_cgst_amount": -9, "total_sgst_amount": -9, "total_cess_amount": 0},
+  "DN-1": {"transaction_type": "Debit Note", "customer_gstin": "24AABCR6898M1ZN", "document_number": "DN-1", "document_date": "2026-11-21", "document_type": "Regular B2B", "reverse_charge": "N", "document_value": 59, "items": [], "total_taxable_value": 50, "total_igst_amount": 0, "total_cgst_amount": 4.5, "total_sgst_amount": 4.5, "total_cess_amount": 0},
+  "CN-2": {"transaction_type": "Credit Note", "customer_gstin": "24AAQCA8719H2Z1", "document_number": "CN-2", "document_date": "2026-11-22", "document_type": "SEZ supplies without payment", "reverse_charge": "N", "document_value": -40, "items": [], "total_taxable_value": -40, "total_igst_amount": 0, "total_cgst_amount": 0, "total_sgst_amount": 0, "total_cess_amount": 0}
+ },
+ "Credit/Debit Notes (Unregistered)": {
+  "CN-3": {"transaction_type": "Credit Note", "document_number": "CN-3", "document_date": "2026-11-23", "document_type": "B2CL", "place_of_supply": "27-Maharashtra", "items": [], "total_taxable_value": -1000, "total_igst_amount": -180, "total_cgst_amount": 0, "total_sgst_amount": 0, "total_cess_amount": 0},
+  "CN-4": {"transaction_type": "Credit Note", "document_number": "CN-4", "document_date": "2026-11-24", "document_type": "EXPWP", "items": [], "total_taxable_value": -70, "total_igst_amount": -12.6, "total_cgst_amount": 0, "total_sgst_amount": 0, "total_cess_amount": 0}
+ },
+ "Advances Received": {
+  "24-Gujarat - 18.0": [
+   {"place_of_supply": "24-Gujarat", "tax_rate": 18, "total_taxable_value": 500, "total_igst_amount": 0, "total_cgst_amount": 45, "total_sgst_amount": 45, "total_cess_amount": 0}
+  ]
+ },
+ "Advances Adjusted": {
+  "24-Gujarat - 18.0": [
+   {"place_of_supply": "24-Gujarat", "tax_rate": 18, "total_taxable_value": -300, "total_igst_amount": 0, "total_cgst_amount": -27, "total_sgst_amount": -27, "total_cess_amount": 0}
+  ]
+ },
+ "HSN Summary - B2B": {
+  "8471 - NOS-NUMBERS - 18.0": {"document_type": "HSN Summary - B2B", "hsn_code": "8471", "description": "COMPUTERS", "uom": "NOS-NUMBERS", "quantity": 4, "tax_rate": 18, "total_taxable_value": 1000, "total_igst_amount": 0, "total_cgst_amount": 90, "total_sgst_amount": 90, "total_cess_amount": 0}
+ },
+ "HSN Summary - B2C": {
+  "8471 - NOS-NUMBERS - 18.0": {"document_type": "HSN Summary - B2C", "hsn_code": "8471", "description": "COMPUTERS", "uom": "NOS-NUMBERS", "quantity": 2, "tax_rate": 18, "total_taxable_value": 2000, "total_igst_amount": 0, "total_cgst_amount": 180, "total_sgst_amount": 180, "total_cess_amount": 0},
+  "9983 - NA - 18.0": {"document_type": "HSN Summary - B2C", "hsn_code": "9983", "description": "SERVICES", "uom": "NA", "quantity": 0, "tax_rate": 18, "total_taxable_value": 300, "total_igst_amount": 54, "total_cgst_amount": 0, "total_sgst_amount": 0, "total_cess_amount": 0}
+ }
+}
