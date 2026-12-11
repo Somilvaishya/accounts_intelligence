@@ -168,7 +168,7 @@ def claims(tab: str, gstin=None, from_period=None, to_period=None) -> dict:
 	rows.sort(
 		key=lambda r: (
 			r["gstin"],
-			r["posting_date"] if r["doctype"] != "GST Inward Supply" else r["bill_date"],
+			(r["posting_date"] if r["doctype"] != "GST Inward Supply" else r["bill_date"]) or "",
 			r["name"],
 		)
 	)
@@ -192,7 +192,7 @@ def _portal_only(gstins, inside) -> list[dict]:
 			continue
 		result.append(
 			{
-				"doctype": "GST Inward Supply", "name": doc.name, "bill_no": doc.bill_no, "bill_date": str(doc.bill_date),
+				"doctype": "GST Inward Supply", "name": doc.name, "bill_no": doc.bill_no, "bill_date": str(doc.bill_date) if doc.bill_date else None,
 				"posting_date": None, "supplier": doc.supplier_name,
 				"supplier_name": doc.supplier_name, "supplier_gstin": doc.supplier_gstin,
 				"gstin": doc.company_gstin, "cls": doc.classification, "row_3b": None, "status": "Portal only",
@@ -287,6 +287,9 @@ def bill(doctype: str, name: str) -> dict:
 		chain.claim_refusal(doctype, row, doc, target) if row.ai_itc_status == gst.STATUS_UNCLAIMED else None
 	)
 	result["document"] = dict(doc) if doc else None
+	# What R9 compares: the bill's whole tax (ineligible items too) and GSTR-2B with our sign.
+	result["tax"] = row.tax
+	result["document_amounts"] = red.signed(doc) if doc else None
 	result["log"] = frappe.get_all(
 		"Accounts Intelligence GST Log",
 		filters={"reference_doctype": doctype, "documents": ["like", f'%"{name}"%']},

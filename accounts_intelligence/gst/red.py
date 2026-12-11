@@ -124,7 +124,7 @@ def summary(found: list[dict]) -> dict:
 	return result
 
 
-def _item(ctx, code, gstin, period, reference_doctype, reference_name, message, action, *, bill=None,
+def _item(ctx, code, gstin, period, reference_doctype, reference_name, message, action, *, bill=None, bill_doctype=None,
 		  document=None, amounts=None, severity="red", section=None):  # fmt: skip
 	return {
 		"code": code,
@@ -135,6 +135,8 @@ def _item(ctx, code, gstin, period, reference_doctype, reference_name, message, 
 		"reference_doctype": reference_doctype,
 		"reference_name": reference_name,
 		"bill": bill,
+		"bill_doctype": bill_doctype
+		or (reference_doctype if bill and reference_doctype in gst.DOCTYPES else None),
 		"document": document,
 		"amounts": {h: flt((amounts or {}).get(h), 2) for h in HEADS},
 		"message": message,
@@ -325,7 +327,7 @@ def _documents(ctx) -> list[dict]:
 
 		def add(code, period, message, action, **kw):
 			out.append(_item(ctx, code, gstin, period, INWARD, doc.name, message, action, document=doc.name,
-							 bill=doc.link_name or None, amounts=amounts, **kw))  # fmt: skip
+							 bill=doc.link_name or None, bill_doctype=doc.link_doctype or None, amounts=amounts, **kw))  # fmt: skip
 
 		if in_2b and doc.itc_availability != "No" and not doc.link_name and ctx.in_scope(period_2b):
 			add(

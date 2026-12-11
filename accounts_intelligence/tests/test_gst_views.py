@@ -40,7 +40,9 @@ class TestViews(GSTTestCase):
 		self.assertIsNone(row["step"])
 		self.assertEqual((row["cgst"], row["sgst"]), (9, 9))
 		self.assertEqual(row["supplier_gstin"], "24AABCR6898M1ZN")
-		self.assertEqual(row["supplier_name"], frappe.db.get_value("Supplier", bill.supplier, "supplier_name"))
+		self.assertEqual(
+			row["supplier_name"], frappe.db.get_value("Supplier", bill.supplier, "supplier_name")
+		)
 
 	def test_unclaimed_row_stuck_at_step(self):
 		bill = self.make_pi()
@@ -124,6 +126,20 @@ class TestViews(GSTTestCase):
 				api.dashboard_boot()
 		finally:
 			frappe.set_user("Administrator")
+
+	def test_bill_detail_sends_whole_tax_and_signed_document(self):
+		"""The drawer compares GSTR-2B with the bill's whole tax, credit notes negated (as R9 does)."""
+		bill = self.ready()
+		detail = views.bill("Purchase Invoice", bill.name)
+		self.assertEqual(detail["tax"], {"igst": 0, "cgst": 9, "sgst": 9, "cess": 0})
+		self.assertEqual(detail["document_amounts"], {"igst": 0, "cgst": 9, "sgst": 9, "cess": 0})
+
+	def test_missing_dates_are_null_not_the_text_none(self):
+		doc = self.make_inward(
+			self.make_pi(), return_period_2b=this_period(), is_downloaded_from_2b=1, link_doctype=None,
+			link_name=None, bill_date=None,
+		)  # fmt: skip
+		self.assertIsNone(self.row("Portal only", doc.name)["bill_date"])
 
 
 class TestPageAccess(GSTTestCase):

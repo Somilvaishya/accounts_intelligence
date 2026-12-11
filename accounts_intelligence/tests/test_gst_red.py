@@ -340,3 +340,9 @@ class TestRed(GSTTestCase):
 			is_downloaded_from_2b=1, link_doctype=None, link_name=None,
 		)  # fmt: skip
 		self.assertEqual(self.one("R6", doc.name)["amounts"]["cgst"], -9)
+
+	def test_items_name_the_bill_doctype(self):
+		bill, doc = self.claimed()
+		frappe.db.set_value(INWARD, doc.name, {"ims_action": "Rejected", "previous_ims_action": "No Action"})
+		self.assertEqual(self.one("R7", doc.name)["bill_doctype"], "Purchase Invoice")
+		self.assertEqual(self.one("R1", bill.name)["bill_doctype"], "Purchase Invoice")
