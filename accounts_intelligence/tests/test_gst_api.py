@@ -136,3 +136,89 @@ class TestAPI(GSTTestCase):
 		):
 			with self.assertRaisesRegex(frappe.ValidationError, "Pull from GST Portal"):
 				call()
+
+
+class TestAPIArguments(GSTTestCase):
+	"""Round 2 review, items 6 and 7: every endpoint that takes a GSTIN or a period checks it, and the bill drawer shows
+	only the company's own bills."""
+
+	FOREIGN = "29AAAAA0000A1Z5"
+
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+
+	def test_period_endpoints_refuse_another_gstin_and_a_bad_period(self):
+		from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN
+
+		calls = {
+			"set_filed_figures": lambda g, p: api.set_filed_figures(g, p, "{}"),
+			"explain_period": lambda g, p: api.explain_period(g, p, "note"),
+			"reopen_period": lambda g, p: api.reopen_period(g, p),
+			"lock_period": lambda g, p: api.lock_period(g, p),
+			"explain": lambda g, p: api.explain("R6", INWARD, "x", "Other", "note", gstin=g, period=p),
+		}
+		for name, call in calls.items():
+			with self.subTest(name), self.assertRaisesRegex(frappe.ValidationError, "not a GSTIN of this company"):
+				call(self.FOREIGN, this_period())
+			with self.subTest(name), self.assertRaisesRegex(frappe.ValidationError, "is not a period"):
+				call(COMPANY_GSTIN, "2026-13")
+
+	def test_explain_without_gstin_or_period_still_works(self):
+		doc = TestAPI.unbilled(self)
+		self.assertTrue(api.explain("R6", INWARD, doc.name, "Accepted risk", "freight"))
+
+	def test_bill_detail_refuses_another_company_or_gstin(self):
+		bill = self.make_pi()
+		self.assertEqual(api.bill_detail("Purchase Invoice", bill.name)["name"], bill.name)
+		frappe.db.set_value("Purchase Invoice", bill.name, "company_gstin", self.FOREIGN)
+		with self.assertRaisesRegex(frappe.ValidationError, "not a GSTIN of this company"):
+			api.bill_detail("Purchase Invoice", bill.name)
+		frappe.db.set_value("Purchase Invoice", bill.name, "company", "_Test Company")
+		with self.assertRaisesRegex(frappe.ValidationError, "another company"):
+			api.bill_detail("Purchase Invoice", bill.name)
+
+
+class TestStableReferences(GSTTestCase):
+	"""Round 2 review, item 8: a V4 of an open period and a T1 with no document or voucher carry a reference an
+	explanation can point to (the period's GSTR-3B record, made when it is explained)."""
+
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		from accounts_intelligence.gst import tieout
+		from accounts_intelligence.gst.liability import gstr3b
+
+		frappe.db.delete(gstr3b.DOCTYPE)
+		frappe.db.delete(tieout.DOCTYPE)
+		frappe.db.delete("Accounts Intelligence GSTIN Status")
+
+	def explained(self, item):
+		from accounts_intelligence.gst import issues
+
+		self.assertTrue(item["reference_doctype"] and item["reference_name"], item)
+		api.explain(item["code"], item["reference_doctype"], item["reference_name"], "Other", "checked by hand",
+					gstin=item["gstin"], period=item["period"])  # fmt: skip
+		return issues.with_reviews([issues.normalise(dict(item))])[0]["explained"]
+
+	def test_v4_of_an_open_period(self):
+		from accounts_intelligence.gst.reversal import rule42
+		from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN
+
+		heads = lambda v: {"igst": v, "cgst": 0, "sgst": 0, "cess": 0}  # noqa: E731
+		row = {"period": this_period(), "required": heads(500), "booked": heads(0), "difference": heads(500),
+			   "exempt_turnover": 100, "total_turnover": 1000, "ratio": 0.1, "ratio_from": None,
+			   "common": heads(5000), "common_43": heads(0)}  # fmt: skip
+		short = rule42._items(COMPANY_GSTIN, row, None)[0]
+		self.assertTrue(self.explained(short))
+		none_common = rule42._items(COMPANY_GSTIN, {**row, "difference": heads(0), "common": heads(0)}, None)[0]
+		self.assertEqual(none_common["document"], "no common credit marked")
+		self.assertTrue(self.explained(none_common))
+
+	def test_t1_with_no_document_or_voucher(self):
+		from accounts_intelligence.gst.other import tdstcs
+		from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN
+
+		reference = tdstcs._reference({"gstin": COMPANY_GSTIN, "period": this_period(), "first_document": None,
+									   "first_voucher": None})  # fmt: skip
+		item = {"code": "T1", "area": "tdstcs", "severity": "red", "gstin": COMPANY_GSTIN, "period": this_period(),
+				"message": "T1", "action": "x", **reference}  # fmt: skip
+		self.assertTrue(self.explained(item))

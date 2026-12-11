@@ -20,7 +20,7 @@ import frappe
 from frappe.utils import add_to_date, get_datetime, now_datetime, today
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import bills, issues, periods, views
+from accounts_intelligence.gst import bills, cache, periods
 from accounts_intelligence.gst.liability import gstr3b
 from accounts_intelligence.gst.sales import gstr1
 from accounts_intelligence.sync import plain
@@ -79,9 +79,9 @@ def snapshot(company, parties) -> dict:
 
 	latest = periods.latest_open_period()
 	first = periods.shift(latest, -(MONTHS - 1))
-	claimed = views.claims("Claimed", from_period=first, to_period=latest)["rows"]
-	unclaimed = views.claims("Unclaimed", from_period=first, to_period=latest)["rows"]
-	found = [i for i in issues.items() if i.get("gstin") and periods.is_valid(i.get("period"))]
+	claimed = cache.claims("Claimed", from_period=first, to_period=latest)["rows"]
+	unclaimed = cache.claims("Unclaimed", from_period=first, to_period=latest)["rows"]
+	found = [i for i in cache.issues() if i.get("gstin") and periods.is_valid(i.get("period"))]
 	due = reversals.due_counts([i for i in found if i["area"] == "reversal"], gst.company_gstins(company))
 	records = {
 		(r.gstin, r.period): r

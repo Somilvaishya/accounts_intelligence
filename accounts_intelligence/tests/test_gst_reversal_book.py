@@ -131,6 +131,9 @@ class TestBook(Rule37Case):
 		reclaim = api.book_reclaim(result["rows"])["journal_entry"]
 		with self.assertRaisesRegex(frappe.ValidationError, reclaim):
 			frappe.get_doc("Journal Entry", reversal.name).cancel()
+		# round 2 review, minors: the refusal is kept in the GST Log as every other block is
+		log = frappe.get_last_doc("Accounts Intelligence GST Log")
+		self.assertEqual((log.action, log.result, log.reference_doctype), ("Blocked", "Refused", "Journal Entry"))
 		frappe.delete_doc("Journal Entry", reclaim)
 		frappe.get_doc("Journal Entry", reversal.name).cancel()
 		self.assertEqual(frappe.db.get_value(DOCTYPE, result["rows"][0], "status"), "Cancelled")

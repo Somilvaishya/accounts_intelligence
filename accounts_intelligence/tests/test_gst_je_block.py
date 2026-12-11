@@ -7,7 +7,7 @@ import frappe
 from accounts_intelligence import gst
 from accounts_intelligence.gst import tieout
 from accounts_intelligence.gst.liability import block, ledger
-from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN
+from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase
 from accounts_intelligence.tests.test_gst_gstr3b import PERIOD, LiabilityCase
 from accounts_intelligence.tests.test_gst_tieout import retsum
 
@@ -87,3 +87,30 @@ class TestJournalBlock(LiabilityCase):
 		entry.db_set({"company_gstin": None, "posting_date": NOV})  # an old entry without a GSTIN
 		with self.assertRaisesRegex(frappe.ValidationError, "no Company GSTIN"):
 			frappe.get_doc("Journal Entry", entry.name).cancel()
+
+
+class TestJournalStale(GSTTestCase):
+	"""Round 2 review, minors: a GST journal entry with no Company GSTIN changes the books of a return it cannot be
+	told: every GSTIN's period is marked stale (as the lock block refuses it on any GSTIN's locked period)."""
+
+	def test_a_gst_journal_entry_without_gstin_marks_every_gstin(self):
+		from unittest.mock import patch
+
+		from accounts_intelligence.gst import periods
+		from accounts_intelligence.gst.liability import gstr3b
+
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		other = "24AAAAA0000A1Z5"
+		out = {h: a for a, h in ledger.accounts(COMPANY, "Output").items()}["cgst"]
+		doc = frappe._dict(doctype="Journal Entry", company=COMPANY, company_gstin=None, posting_date=NOV,
+						   is_opening="No", accounts=[{"account": out}])  # fmt: skip
+		with patch.object(gst, "company_gstins", return_value=[COMPANY_GSTIN, other]), \
+				patch.object(periods, "is_filed", return_value=True), patch("frappe.enqueue") as enqueue:  # fmt: skip
+			gstr3b.mark_stale(doc)
+		self.assertEqual({c.kwargs["gstin"] for c in enqueue.call_args_list}, {COMPANY_GSTIN, other})
+		self.assertTrue(frappe.db.get_value(gstr3b.DOCTYPE, gstr3b.name_of(other, PERIOD), "stale"))
+
+	def test_one_gst_account_check(self):
+		from accounts_intelligence.gst.liability import block, gstr3b
+
+		self.assertIs(block._touches_gst, gstr3b._touches_gst)

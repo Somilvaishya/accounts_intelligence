@@ -249,7 +249,8 @@ def issues(gstin: str | None = None, today=None) -> list[dict]:
 
 
 def view(gstin: str | None = None, today=None) -> dict:
-	"""{"gstr2a_on", "source", "rows"}: one row per supplier GSTIN, troubled first."""
+	"""{"gstr2a_on", "source", "rows"}: one row per supplier GSTIN, troubled first; "periods" of a row: the GSTR-3B
+	periods of its A1 bills (red or amber), the periods its A1 issues and close step 4 count them in."""
 	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
 	found = work_out(gstins, today)
 	on = found.on
@@ -262,6 +263,7 @@ def view(gstin: str | None = None, today=None) -> dict:
 				"supplier_gstin": supplier_gstin, "supplier": supplier, "bills": 0, "claimed_tax": 0.0,
 				"cancelled_on": str(cancelled_on) if cancelled_on else None, "a1": 0, "a1_unknown": 0,
 				"not_in_gstr1": 0 if on else None, "gstr3b_not_filed": 0 if on else None, "not_known": 0 if on else None,
+				"periods": set(),
 			}  # fmt: skip
 		row = rows[supplier_gstin]
 		row["supplier"] = row["supplier"] or supplier
@@ -274,6 +276,8 @@ def view(gstin: str | None = None, today=None) -> dict:
 			row["claimed_tax"] = round(row["claimed_tax"] + sum(bill.itc.values()), 2)
 		row["a1"] += 1 if bill.a1 == "red" else 0  # cancelled on or before the invoice date
 		row["a1_unknown"] += 1 if bill.a1 == "amber" else 0  # shown cancelled with no date: cannot be told
+		if bill.a1:
+			row["periods"].add(bill.period)  # the A1 issue's period: what the close step's link filters by
 		if on and bill.old:
 			if bill.in_gstr1 is False:
 				row["not_in_gstr1"] += 1
@@ -283,6 +287,7 @@ def view(gstin: str | None = None, today=None) -> dict:
 		row_of(period.supplier_gstin)["gstr3b_not_filed"] += 1
 	for row in rows.values():
 		row["state"] = _state(row, on)
+		row["periods"] = sorted(row["periods"], key=periods.key)
 	order = {"cancelled": 0, "amber": 1, "unknown": 2, "ok": 3}
 	listed = sorted(rows.values(), key=lambda r: (order[r["state"]], -r["claimed_tax"], r["supplier_gstin"]))
 	return {"gstr2a_on": on, "source": SOURCE_ON if on else SOURCE_OFF, "rows": listed}

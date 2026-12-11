@@ -17,6 +17,14 @@ from accounts_intelligence.gst import bills, chain, missing, periods, red
 HEADS = bills.HEADS
 STEP = re.compile(r"^Step (\d)")
 TABS = ("Claimed", "Unclaimed", "Not claimable", "Portal only")
+# Bills whose chain needs a supplier document: B2B (IMS / GSTR-2B), and the classes GSTR-2B alone carries (imports, ISD).
+NEEDS_DOCUMENT = frozenset({bills.RD_B2B}) | chain.TWO_B_CLASSES
+
+
+def no_document(row) -> bool:
+	"""The one test of "a bill with no supplier document" (close step 4 counts it, Claims filters by it: nodoc=1): a
+	bill whose chain needs a supplier document and has none linked."""
+	return row["doctype"] != "GST Inward Supply" and not row["document"] and row["cls"] in NEEDS_DOCUMENT
 
 
 def _state(gstin: str) -> str:
@@ -97,6 +105,7 @@ def _bill_row(doctype, row, doc) -> dict:
 		"late_why": None,
 	}
 	result.update({h: flt(row.itc.get(h), 2) for h in HEADS})
+	result["no_document"] = no_document(result)
 	return result
 
 
@@ -222,7 +231,7 @@ def _portal_only(gstins, inside) -> list[dict]:
 				"portal_action": doc.previous_ims_action,
 				"period_2b": doc.return_period_2b if doc.is_downloaded_from_2b else None,
 				"itc_availability": doc.itc_availability, "step": None, "why": None, "ready_for": None,
-				"ready_kind": None, "late_period": None, "late_ok": False, "late_why": None,
+				"ready_kind": None, "late_period": None, "late_ok": False, "late_why": None, "no_document": False,
 				**red.signed(doc),
 			}
 		)  # fmt: skip
@@ -235,26 +244,26 @@ def _tile(rows) -> dict:
 
 def overview(gstin=None, from_period=None, to_period=None) -> dict:
 	"""Tiles per GSTIN and overall: Claimed, Ready (for an open period), Missed (in a filed or locked return,
-	claimable late), Unclaimed (stuck), Not claimable, Portal only; red and missing counts; GSTINs of another PAN
-	(setup)."""
-	from accounts_intelligence.gst import pull
+	claimable late), Unclaimed (stuck), Not claimable, Portal only; red, amber and explained counts of every area's
+	issues but missing data (the Issues page's), and missing-data counts; GSTINs of another PAN (setup, D8: counted
+	nowhere else). Each GSTIN's tabs and issues are the ones its close steps and next actions read (gst/cache.py)."""
+	from accounts_intelligence.gst import cache, pull
 
 	gstins = _gstins(gstin)
-	tabs = {tab: claims(tab, gstin, from_period, to_period)["rows"] for tab in TABS}
-	reds = red.items(gstin)
-	gaps = missing.items(gstin)
+	tabs = {tab: cache.claims_of(tab, gstins, from_period, to_period) for tab in TABS}
+	found = cache.issues_of(gstins)
 	status = {s.name: s for s in frappe.get_all("Accounts Intelligence GSTIN Status", fields=["*"])}
 
-	def tiles(select):
-		unclaimed = [r for r in tabs["Unclaimed"] if select(r)]
+	def tiles(rows_of):
+		unclaimed = rows_of("Unclaimed")
 		return {
-			"claimed": _tile([r for r in tabs["Claimed"] if select(r)]),
+			"claimed": _tile(rows_of("Claimed")),
 			# ready + missed + unclaimed = the Unclaimed tab
 			"ready": _tile([r for r in unclaimed if r["ready_kind"] == "open"]),
 			"missed": _tile([r for r in unclaimed if r["ready_kind"] == "filed"]),
 			"unclaimed": _tile([r for r in unclaimed if not r["ready_for"]]),
-			"not_claimable": _tile([r for r in tabs["Not claimable"] if select(r)]),
-			"portal_only": _tile([r for r in tabs["Portal only"] if select(r)]),
+			"not_claimable": _tile(rows_of("Not claimable")),
+			"portal_only": _tile(rows_of("Portal only")),
 		}
 
 	def red_counts(items):
@@ -273,6 +282,8 @@ def overview(gstin=None, from_period=None, to_period=None) -> dict:
 			"explained": sum(1 for i in items if i["explained"]),
 		}
 
+	reds = {g: [i for i in found[g] if i["area"] != "data"] for g in gstins}
+	gaps = {g: [i for i in found[g] if i["area"] == "data" and i["code"] != "D8"] for g in gstins}
 	result = []
 	for g in gstins:
 		s = status.get(g) or {}
@@ -280,19 +291,24 @@ def overview(gstin=None, from_period=None, to_period=None) -> dict:
 			{
 				"gstin": g,
 				"state": _state(g),
-				"tiles": tiles(lambda r, g=g: r["gstin"] == g),
-				"red": red_counts([i for i in reds if i["gstin"] == g]),
-				"missing": sum(1 for i in gaps if i["gstin"] == g),
+				"tiles": tiles(lambda tab, g=g: tabs[tab][g]["rows"]),
+				"red": red_counts(reds[g]),
+				"missing": len(gaps[g]),
 				"session_valid": pull.session_valid(g),
 				"last_pull": str(s.get("last_pull") or "") or None,
 				"last_pull_result": s.get("last_pull_result"),
 				"last_ims_received": str(s.get("last_ims_received") or "") or None,
 			}
 		)
+	every = lambda what: [x for g in gstins for x in what[g]]  # noqa: E731
 	return {
 		"gstins": result,
-		"overall": {"tiles": tiles(lambda r: True), "red": red_counts(reds), "missing": len(gaps)},
-		"missing": gaps,
+		"overall": {
+			"tiles": tiles(lambda tab: [r for g in gstins for r in tabs[tab][g]["rows"]]),
+			"red": red_counts(every(reds)),
+			"missing": len(every(gaps)),
+		},
+		"missing": every(gaps),
 		# GSTINs of another PAN on the company's addresses (setup warning D8): not counted anywhere else.
 		"setup": gst.foreign_gstins(gst.site_company()) if gst.enabled() else [],
 	}
@@ -410,23 +426,28 @@ def portal(gstin=None) -> list[dict]:
 		}
 		months, period = [], gst.start_period()
 		latest = periods.latest_open_period()
-		while periods.key(period) <= periods.key(latest):
-			log, ret = logs.get(period), returns.get(period)
-			codes = sorted({i["code"] for i in gaps if i["gstin"] == g and i["period"] == period})
-			months.append(
-				{
-					"period": period,
-					"gstr2b": ("no data" if log.data_not_found else "downloaded") if log else ("missing" if "D1" in codes else "not due"),
-					"gstr3b": (
-						("filed" if ret.acknowledgement_number else "not verified")
-						if ret and ret.filing_status == "Filed"
-						else ("unknown" if "D2" in codes else "not due")
-					),
-					"figures": records.get(period),
-					"missing": codes,
-				}
-			)  # fmt: skip
-			period = periods.shift(period, 1)
+		with periods.cached():
+			while periods.key(period) <= periods.key(latest):
+				# GSTR-2B is monthly; GSTR-3B is the return the month is in (a quarterly filer's quarter end)
+				filed_in = periods.return_period(g, period)
+				log, ret = logs.get(period), returns.get(filed_in)
+				codes = sorted({i["code"] for i in gaps if i["gstin"] == g and i["period"] == period})
+				return_codes = {i["code"] for i in gaps if i["gstin"] == g and i["period"] == filed_in}
+				months.append(
+					{
+						"period": period,
+						"return_period": filed_in,
+						"gstr2b": ("no data" if log.data_not_found else "downloaded") if log else ("missing" if "D1" in codes else "not due"),
+						"gstr3b": (
+							("filed" if ret.acknowledgement_number else "not verified")
+							if ret and ret.filing_status == "Filed"
+							else ("unknown" if "D2" in return_codes else "not due")
+						),
+						"figures": records.get(filed_in),
+						"missing": codes,
+					}
+				)  # fmt: skip
+				period = periods.shift(period, 1)
 		credential = frappe.db.get_value(
 			"GST Credential",
 			{"gstin": g, "service": "Returns", "parenttype": "GST Settings"},

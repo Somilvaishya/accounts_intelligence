@@ -206,6 +206,10 @@ def sync(gstins=None, today=None) -> int:
 		if row.status != wanted:
 			frappe.db.set_value(DOCTYPE, row.name, "status", wanted)
 			moved += 1
+	if moved:
+		from accounts_intelligence.gst import cache
+
+		cache.bump(gstins)
 	return moved
 
 

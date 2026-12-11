@@ -40,7 +40,7 @@ from accounts_intelligence.gst import bills, chain, ims, missing, periods, red, 
 
 DONE, TODO, BLOCKED, MISSING, NA = "done", "todo", "blocked", "missing", "na"
 URGENCY = {MISSING: 0, BLOCKED: 1, TODO: 2}
-NEEDS_DOCUMENT = frozenset({bills.RD_B2B}) | chain.TWO_B_CLASSES
+NEEDS_DOCUMENT = views.NEEDS_DOCUMENT
 
 
 def _step(ctx, key, number, title, state, count, detail, page, **params) -> dict:
@@ -85,19 +85,19 @@ def portal_step(ctx):
 def matched_step(ctx):
 	"""Each kind counted as the page it is worked on counts it: IMS documents with no bill (IMS view unmatched),
 	bills with no supplier document (Claims, Stuck at step 1), documents only in GSTR-2B with no bill, such as
-	imports and ISD (Claims, Portal only). The main link is the largest count's; the others are in links."""
+	imports and ISD (Claims, Portal only). Bills with no supplier document are views.no_document's, linked with nodoc=1
+	(Claims filters its rows by their no_document). The main link is the largest count's; the others are in links."""
 	in_ims = [
 		r
 		for r in ctx.ims
 		if not r["link_name"]
 		and (r["return_period_2b"] in ctx.months or r["sup_return_period"] in ctx.months)
 	]
+	# views.no_document, on the Stuck tab (every such bill is stuck) of the period's months: what Claims shows with nodoc=1
 	bills_alone = [
 		r
 		for r in ctx.unclaimed
-		if not r["document"]
-		and r["cls"] in NEEDS_DOCUMENT
-		and periods.period_of(r["posting_date"]) in ctx.months
+		if r["no_document"] and not r["ready_for"] and periods.period_of(r["posting_date"]) in ctx.months
 	]
 	only_2b = [d for d in ctx.only_2b if d["month"] in ctx.months]
 	cancelled = [
@@ -110,7 +110,7 @@ def matched_step(ctx):
 	kinds = [
 		(len(in_ims), _plural(len(in_ims), "IMS document") + " with no bill", "ims", {"view": "unmatched"}),
 		(len(bills_alone), _plural(len(bills_alone), "bill") + " with no supplier document", "claims",
-		 {"tab": "stuck", **months}),
+		 {"tab": "stuck", **months, "nodoc": 1}),
 		(len(only_2b), _plural(len(only_2b), "GSTR-2B document") + " not in IMS with no bill", "claims",
 		 {"tab": "portal", **months}),
 	]  # fmt: skip
@@ -152,8 +152,8 @@ def ims_step(ctx):
 def claims_step(ctx):
 	"""Bills ready for the period, and bills missed in a filed return whose late claim goes into the period. A
 	missed bill counts only there, never in the filed period too: one count everywhere. Reversals to book are the
-	period's unexplained V1–V4 (each counted in the period it is due in); with nothing to claim, the main link is the
-	Reversals page, else it is in links."""
+	period's due rows of the Reversals page (_reversals, each counted in the period it is due in); with nothing to
+	claim, the main link is the Reversals page, else it is in links."""
 	ready = [r for r in ctx.unclaimed if r["ready_kind"] == "open" and r["ready_for"] == ctx.period]
 	missed = [
 		r
@@ -455,18 +455,21 @@ def gstr3b_data(gstin: str) -> dict:
 	return gstr3b._load([gstin])
 
 
-def _reversals(gstin: str) -> list[dict]:
-	from accounts_intelligence.gst.reversal import view
+def _reversals(gstin: str, found: list[dict]) -> list[dict]:
+	"""The reversals to book of the GSTIN, each {code, period}, as the Reversals page lists its due rows (view.due_counts):
+	the reversal issues that are a reversal to book (V1, V3 not reclaimed, V4 short; explained or not: an explanation
+	books nothing) and the Rules 42 / 43 register rows still in draft. A V4 that cannot be worked out (no common credit
+	marked) is not a reversal to book."""
+	from accounts_intelligence.gst.reversal import DOCTYPE, DRAFT, RULE_42, RULE_43
 
-	return view.open_issues(gstin)
-
-
-def _suppliers(gstin: str) -> list[dict]:
-	"""The GSTIN's A1 issues, explanations marked."""
-	from accounts_intelligence.gst import issues
-	from accounts_intelligence.gst.other import suppliers
-
-	return issues.with_reviews([issues.normalise(i) for i in suppliers.issues(gstin) if i["code"] == "A1"])
+	due = [{"code": i["code"], "period": i["period"]} for i in found if i["area"] == "reversal" and i.get("reversal_due")]
+	for row in frappe.get_all(
+		DOCTYPE,
+		filters={"gstin": gstin, "rule": ["in", [RULE_42, RULE_43]], "status": DRAFT},
+		fields=["due_period"],
+	):
+		due.append({"code": "V4", "period": row.due_period})
+	return due
 
 
 def _other(gstin: str) -> dict:
@@ -475,22 +478,25 @@ def _other(gstin: str) -> dict:
 	return other.close_data(gstin)
 
 
-def _data(gstin: str):
-	"""What every period's steps read, loaded once per GSTIN."""
-	from accounts_intelligence.gst import sales
-	from accounts_intelligence.gst.sales import gstr1
+def _data(gstin: str, found: list[dict] | None = None):
+	"""What every period's steps read, loaded once per GSTIN. Its issues (found, when already read) and its Unclaimed
+	tab are the ones overview and the issues list read (gst/cache.py)."""
+	from accounts_intelligence.gst import cache
+	from accounts_intelligence.gst.sales import CHECK_CODES, gstr1
 
+	found = cache.issues(gstin) if found is None else found
 	return frappe._dict(
-		suppliers=_suppliers(gstin),
+		# A1 issues, explanations marked
+		suppliers=[i for i in found if i["code"] == "A1"],
 		other=_other(gstin),
-		sales=sales.checks(gstin)["rows"],
+		sales=[i for i in found if i["code"] in CHECK_CODES],
 		gstr1={row["period"]: row for row in gstr1.periods_list(gstin)},
-		missing=[i for i in missing.items(gstin) if i["gstin"] == gstin],
-		unclaimed=views.claims("Unclaimed", gstin)["rows"],
+		missing=[i for i in found if i["area"] == "data" and i["gstin"] == gstin],
+		unclaimed=cache.claims("Unclaimed", gstin)["rows"],
 		only_2b=_only_2b(gstin),
 		ims=ims.rows(gstin)["rows"],
 		gstr3b=gstr3b_data(gstin),
-		reversals=_reversals(gstin),
+		reversals=_reversals(gstin, found),
 		records={
 			r.period: r
 			for r in frappe.get_all(
@@ -539,11 +545,14 @@ def next_actions(gstin: str | None = None) -> list[dict]:
 	whole) count once, on the GSTIN's latest open period."""
 	if not gst.enabled():
 		return []
+	from accounts_intelligence.gst import cache
+
 	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
+	issues = cache.issues_of(gstins)
 	found = []
 	with periods.cached():
 		for g in gstins:
-			data = _data(g)
+			data = _data(g, issues[g])
 			dated = frappe._dict(data, missing=[i for i in data.missing if i["period"]])
 			listed = selectable(g)
 			by_step = {}

@@ -102,6 +102,17 @@ class TestIMSGuard(GSTTestCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "032026"):
 			self.ims(period="032026").update_action([doc.name], "Accepted")
 
+	def test_a_month_of_a_filed_quarter_is_refused(self):
+		"""Round 2 review, item 5: India Compliance's IMS period is a month; a quarterly filer's month is filed once its
+		quarter's GSTR-3B is."""
+		_, doc = self.unclaimed()
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "return_period": "122026",
+			 "filing_status": "Filed", "filing_preference": "Quarterly"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		with self.assertRaisesRegex(frappe.ValidationError, "122026"):
+			self.ims(period="102026").update_action([doc.name], "Accepted")
+
 	def test_guards_off_when_disabled(self):
 		_, doc = self.claimed()
 		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)

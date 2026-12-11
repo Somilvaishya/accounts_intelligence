@@ -91,10 +91,15 @@ class TestGSTFields(FrappeTestCase):
 		self.assertTrue(gst.enabled())
 
 	def test_tolerance_default_is_one_rupee(self):
-		frappe.db.set_single_value("Accounts Intelligence Settings", "gst_tolerance", 0)
+		"""Round 2 review, minors: ₹1 only when the tolerance was never set; 0 is a tolerance (exact, to the paisa: every
+		check reads "differs" as >= tolerance)."""
+		frappe.db.delete("Singles", {"doctype": "Accounts Intelligence Settings", "field": "gst_tolerance"})
 		self.assertEqual(gst.tolerance(), 1.0)
+		frappe.db.set_single_value("Accounts Intelligence Settings", "gst_tolerance", 0)
+		self.assertEqual(gst.tolerance(), 0.01)
 		frappe.db.set_single_value("Accounts Intelligence Settings", "gst_tolerance", 2.5)
 		self.assertEqual(gst.tolerance(), 2.5)
+		frappe.db.set_single_value("Accounts Intelligence Settings", "gst_tolerance", 1)
 
 	def test_site_company_ignores_user_defaults(self):
 		"""Review #2: the site's company must not change with the logged-in user's own defaults."""

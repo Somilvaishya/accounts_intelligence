@@ -35,7 +35,7 @@ from frappe.utils import flt, get_datetime, getdate, now_datetime
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import due, periods, tieout
-from accounts_intelligence.gst.liability import HEADS, RETURN_TYPE, add, issue, retsum, zero
+from accounts_intelligence.gst.liability import HEADS, RETURN_TYPE, add, issue, retsum, touches_gst, zero
 
 DOCTYPE = "Accounts Intelligence GST Return"
 TIES, DIFFERS, AWAITING, PARTLY, NOT_FILED = "Ties", "Differs", "Awaiting filed data", "Partly unreadable", "Not filed"
@@ -522,24 +522,30 @@ def _stub(gstin: str, period: str):
 	).insert(ignore_permissions=True, ignore_if_duplicate=True)
 
 
-def _touches_gst(doc) -> bool:
-	from india_compliance.gst_india.utils import get_all_gst_accounts
-
-	accounts = set(get_all_gst_accounts(doc.company)) if doc.get("company") else set()
-	return any(row.get("account") in accounts for row in doc.get("accounts") or [])
+_touches_gst = touches_gst
 
 
 def mark_stale(doc, method=None):
 	"""A Sales Invoice, Purchase Invoice or GST journal entry submitted, cancelled or changed: the books part of its
-	filed GSTR-3B period is stale and worked out again in the background."""
-	if not gst.enabled() or doc.get("is_opening") == "Yes":
+	filed GSTR-3B period is stale and worked out again in the background. A GST journal entry with no Company GSTIN
+	changes a return it cannot be told: every GSTIN's period is (the lock block refuses it on any of them)."""
+	if not gst.enabled() or doc.get("is_opening") == "Yes" or not doc.get("posting_date"):
 		return
+	own = gst.company_gstins(gst.site_company())
 	gstin = doc.get("company_gstin")
-	if not gstin or not doc.get("posting_date") or gstin not in gst.company_gstins(gst.site_company()):
-		return
-	if doc.doctype == "Journal Entry" and not _touches_gst(doc):
-		return
-	month = periods.period_of(doc.posting_date)
+	if doc.doctype == "Journal Entry":
+		if doc.get("company") != gst.site_company() or not touches_gst(doc):
+			return
+		gstins = [gstin] if gstin else own
+	else:
+		gstins = [gstin]
+	for g in gstins:
+		if g and g in own:
+			_mark_stale(g, doc.posting_date)
+
+
+def _mark_stale(gstin: str, posting_date):
+	month = periods.period_of(posting_date)
 	if periods.key(month) < periods.key(gst.start_period()):
 		return
 	period = periods.return_period(gstin, month)

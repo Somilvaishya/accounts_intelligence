@@ -147,6 +147,9 @@ def log(action, doctype, names, period=None, refused=None, message=None, result=
 		result = "Refused" if not names and refused else ("Partly done" if refused else "Done")
 	lines = [message] if message else []
 	lines += [f"{name}: {why}" for name, why in refused.items()]
+	from accounts_intelligence.gst import cache
+
+	cache.bump()  # every logged action changes what the GST pages show (a refusal changes nothing; no matter)
 	frappe.get_doc(
 		{
 			"doctype": LOG,
@@ -160,6 +163,17 @@ def log(action, doctype, names, period=None, refused=None, message=None, result=
 			"message": "\n".join(lines) or None,
 		}
 	).insert(ignore_permissions=True)
+
+
+def block(doctype: str, name: str, reason: str, message: str, title: str):
+	"""Refuse an action on a document: a Blocked row in the GST Log, kept even though the refusal rolls the request
+	back (written again after the rollback, as every block is), then the error."""
+	from accounts_intelligence.gst import ims_guard
+
+	entry = {"action": "Blocked", "doctype": doctype, "names": [], "refused": {name: reason}, "message": message}
+	log(entry["action"], entry["doctype"], entry["names"], refused=entry["refused"], message=entry["message"])
+	frappe.db.after_rollback.add(lambda: ims_guard._log_after_rollback(entry))
+	frappe.throw(reason, title=title)
 
 
 def _recheck(pairs):
@@ -231,6 +245,9 @@ def _write(
 	if period:
 		values["itc_claim_period"] = period
 	frappe.db.set_value(doctype, {"name": ["in", list(names)]}, values, update_modified=True)
+	from accounts_intelligence.gst import cache
+
+	cache.bump()
 	if not comment:
 		return
 	text = (

@@ -131,6 +131,18 @@ class TestLedger(LiabilityCase):
 		self.assertTrue(ledger.credit_ledger(COMPANY_GSTIN)["opening_set"])
 		self.assertEqual([i for i in missing.items(COMPANY_GSTIN) if i["code"] == "D12"], [])
 
+	def test_issues_read_no_books_balance_a_closing_cannot_use(self):
+		"""Round 2 review, item 1: with no opening every closing is unknown, so the books' input balance of each period
+		is not read for the issues (the credit ledger page still shows it)."""
+		from unittest.mock import patch
+
+		self.two_periods()
+		with patch.object(ledger, "_balance", wraps=ledger._balance) as balance:
+			ledger.issues(COMPANY_GSTIN)
+		self.assertEqual(balance.call_count, 0)
+		rows = ledger.credit_ledger(COMPANY_GSTIN)["rows"]
+		self.assertTrue(all(row["books_input"] is not None for row in rows))
+
 	def test_an_opening_that_cannot_be_read_is_not_entered(self):
 		"""Final review M8 9: a stored opening that is not a figure per head (the column only takes valid JSON) reads as
 		not entered, never an error."""

@@ -28,6 +28,9 @@ def stamp(gstin: str, field: str):
 	if (gstin, field) in done:
 		return
 	done.add((gstin, field))
+	from accounts_intelligence.gst import cache
+
+	cache.bump([gstin])
 	at = now_datetime()
 	if frappe.db.exists(STATUS, gstin):
 		frappe.db.set_value(STATUS, gstin, field, at, update_modified=False)

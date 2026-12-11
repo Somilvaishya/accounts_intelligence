@@ -229,6 +229,63 @@ class TestPull(PullCase):
 		self.assertIn("still in progress", frappe.db.get_value(STATUS, COMPANY_GSTIN, "last_pull_result"))
 
 
+class TestPullRoundTwo(PullCase):
+	"""Round 2 review: items 4, 9, 10 and the regeneration poll's switch."""
+
+	def test_a_month_of_a_filed_quarter_is_not_downloaded_again(self):
+		"""item 4: a quarterly filer's GSTR-2B month is closed once its quarter's GSTR-3B is filed."""
+		frappe.get_doc({"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B",
+						"return_period": "122026", "filing_status": "Filed", "acknowledgement_number": "AAQ",
+						"filing_preference": "Quarterly"}).insert(ignore_permissions=True)  # fmt: skip
+		frappe.get_doc({"doctype": "GSTR Import Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR2b",
+						"return_period": "102026", "last_updated_on": add_days(now_datetime(), -3)}).insert(
+			ignore_permissions=True
+		)  # fmt: skip
+		self.assertNotIn("102026", pull._2b_periods(COMPANY_GSTIN, frappe.utils.getdate("2027-01-20")))
+
+	def test_pull_now_is_queued_once_per_gstin(self):
+		"""item 9: pressing Pull now twice queues one job."""
+		with patch("frappe.enqueue", MagicMock()) as enqueue:
+			api.pull_now(COMPANY_GSTIN)
+		kwargs = enqueue.call_args.kwargs
+		self.assertTrue(kwargs["deduplicate"])
+		self.assertIn(COMPANY_GSTIN, kwargs["job_id"])
+
+	def test_reconciles_only_after_a_download_or_when_forced(self):
+		"""item 10: the hourly run reconciles only when a download step ran (or the pull is forced)."""
+		self.session()
+		stack, m = self.mocks()
+		with stack, patch.object(pull, "_ims_stale", return_value=False), patch.object(pull, "_2b_periods", return_value=[]), \
+				patch.object(pull, "_returns_check_due", return_value=False):  # fmt: skip
+			pull.pull(COMPANY_GSTIN)
+			m["ims_reco"].assert_not_called()
+			m["pr_reco"].assert_not_called()
+			pull.pull(COMPANY_GSTIN, force=True)
+			m["ims_reco"].assert_called_once()
+			m["pr_reco"].assert_called_once()
+		stack, m = self.mocks()
+		with stack, patch.object(pull, "_ims_stale", return_value=False), \
+				patch.object(pull, "_2b_periods", return_value=["112026"]), \
+				patch.object(pull, "_returns_check_due", return_value=False):  # fmt: skip
+			pull.pull(COMPANY_GSTIN)
+		m["gstr2b"].assert_called_once()
+		m["ims_reco"].assert_called_once()
+		m["pr_reco"].assert_called_once()
+
+	def test_regenerations_are_not_followed_while_pulls_are_off(self):
+		"""minors: the two-minute poll calls the portal only while "Pull from GST Portal" is on."""
+		self.session()
+		stack, m = self.mocks()
+		api2b = m["api2b"].return_value
+		api2b.regenerate.return_value = frappe._dict(reference_id="REF1")
+		with stack:
+			pull.regenerate_2b(COMPANY_GSTIN, this_period())
+			frappe.db.set_single_value(gst.SETTINGS, "gst_pull_enabled", 0)
+			pull.poll_regenerations()
+		api2b.generation_status.assert_not_called()
+		self.assertEqual(frappe.db.get_value(STATUS, COMPANY_GSTIN, "regen_reference"), "REF1")
+
+
 DOWNLOAD = "india_compliance.gst_india.utils.gstr_1.gstr_1_download.download_gstr1_json_data"
 
 

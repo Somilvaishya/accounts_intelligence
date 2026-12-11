@@ -168,3 +168,58 @@ class TestMissing(GSTTestCase):
 	def test_disabled_returns_nothing(self):
 		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)
 		self.assertEqual(missing.items(gstin=COMPANY_GSTIN), [])
+
+
+class TestMissingRoundTwo(GSTTestCase):
+	"""Round 2 review: missing data reads the period records in one query, filed figures only where a table is
+	parsed (item 1), and judges a quarterly filer's month by its quarter's return (item 4)."""
+
+	setUp, codes, import_log, return_log = TestMissing.setUp, TestMissing.codes, TestMissing.import_log, TestMissing.return_log
+
+	def test_period_records_in_one_query_filed_figures_only_when_parsed(self):
+		from unittest.mock import patch
+
+		from accounts_intelligence.gst import tieout
+		from accounts_intelligence.tests.test_gst_tieout import retsum
+
+		frappe.db.delete(tieout.DOCTYPE, {"gstin": COMPANY_GSTIN})
+		for period in ("042026", "052026", "062026"):
+			self.return_log(period)
+		for period in ("042026", "052026"):
+			frappe.get_doc({"doctype": tieout.DOCTYPE, "gstin": COMPANY_GSTIN, "period": period,
+							"status": "Awaiting filed data"}).insert(ignore_permissions=True)  # fmt: skip
+		frappe.get_doc({"doctype": tieout.DOCTYPE, "gstin": COMPANY_GSTIN, "period": "062026", "status": "Tied",
+						"filed_json": frappe.as_json(retsum(full=True))}).insert(ignore_permissions=True)  # fmt: skip
+		reads, real_get_value, real_get_all = [], frappe.db.get_value, frappe.get_all
+
+		def get_value(doctype, *args, **kwargs):
+			if doctype == tieout.DOCTYPE:
+				reads.append(("get_value", args))
+			return real_get_value(doctype, *args, **kwargs)
+
+		def get_all(doctype, *args, **kwargs):
+			if doctype == tieout.DOCTYPE:
+				reads.append(("get_all", str(kwargs.get("fields")), str(kwargs.get("filters"))))
+			return real_get_all(doctype, *args, **kwargs)
+
+		with patch.object(frappe.db, "get_value", side_effect=get_value), patch.object(frappe, "get_all", side_effect=get_all):
+			found = missing.items(gstin=COMPANY_GSTIN, today="2026-12-21")
+		self.assertEqual({i["period"] for i in found if i["code"] == "D3"}, {"042026", "052026"})
+		self.assertFalse([r for r in reads if r[0] == "get_value"], reads)
+		with_json = [r for r in reads if "filed_json" in r[1]]
+		self.assertEqual(len(with_json), 1, reads)  # one query, for the one period a table is read from
+		self.assertIn("062026", with_json[0][2])
+		self.assertNotIn("042026", with_json[0][2])
+
+	def quarterly(self):
+		frappe.get_doc({"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B",
+						"return_period": "122026", "filing_status": "Filed", "acknowledgement_number": "AAQ",
+						"filing_preference": "Quarterly"}).insert(ignore_permissions=True)  # fmt: skip
+
+	def test_d5_not_for_a_month_of_a_filed_quarter(self):
+		self.import_log("102026", last_updated_on=add_days(now_datetime(), -1))
+		frappe.get_doc({"doctype": STATUS, "gstin": COMPANY_GSTIN, "last_ims_upload": now_datetime()}).insert(
+			ignore_permissions=True
+		)
+		self.quarterly()
+		self.assertEqual(self.codes("D5", "102026", today="2027-01-25"), [])

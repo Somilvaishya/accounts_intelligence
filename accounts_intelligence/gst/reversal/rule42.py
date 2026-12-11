@@ -115,9 +115,11 @@ def exempt_months(gstin: str) -> set[str]:
 		"""
 		select distinct si.company_gstin as gstin, date_format(si.posting_date, '%%m%%Y') as month
 		from `tabSales Invoice` si
-		join `tabSales Invoice Item` item on item.parent = si.name and item.parenttype = 'Sales Invoice'
-		where si.company_gstin in %(gstins)s and si.docstatus = 1 and item.gst_treatment in %(treatments)s
-		""",
+		where si.company_gstin in %(gstins)s and si.docstatus = 1 and si.name in (
+			select item.parent from `tabSales Invoice Item` item
+			where item.parenttype = 'Sales Invoice' and item.gst_treatment in %(treatments)s
+		)
+		""",  # the items first (a semi-join): a join from every sales invoice took ten times as long on GGIL
 		{"gstins": gstins, "treatments": EXEMPT_TREATMENTS},
 		as_dict=True,
 	):
@@ -441,14 +443,12 @@ def _state(row, applicable, gstin) -> str:
 # ── issues ──────────────────────────────────────────────────────────────────
 
 
-def _reference(gstin: str, period: str) -> tuple[str | None, str | None]:
-	from accounts_intelligence.gst import tieout
+def _reference(gstin: str, period: str) -> tuple[str, str]:
+	"""The period's GSTR-3B record, whether it is there yet or not: a reference that stays the same, so an explanation
+	keeps covering the issue (api.explain makes the record when it is not there yet)."""
 	from accounts_intelligence.gst.liability import gstr3b
 
-	for doctype, name in ((gstr3b.DOCTYPE, gstr3b.name_of(gstin, period)), (tieout.DOCTYPE, tieout.name_of(gstin, period))):
-		if frappe.db.exists(doctype, name):
-			return doctype, name
-	return None, None
+	return gstr3b.DOCTYPE, gstr3b.name_of(gstin, period)
 
 
 STATUS = "Accounts Intelligence GSTIN Status"
@@ -500,7 +500,7 @@ def _items(gstin, row, today) -> list[dict]:
 			)
 		]  # fmt: skip
 	if _no_common(row) and flt(row["exempt_turnover"]):
-		has_status = frappe.db.exists(STATUS, gstin)
+		# the GSTIN's status row (made when explained): explaining that no credit is common covers every period
 		return [
 			issue(
 				"V4", gstin, period,
@@ -508,7 +508,7 @@ def _items(gstin, row, today) -> list[dict]:
 				"Mark the bills whose credit serves both taxable and exempt supplies \"Common credit (Rules 42/43)\", "
 				"or explain that none does.",
 				severity="amber", section=section(gstin, period),
-				reference_doctype=STATUS if has_status else None, reference_name=gstin if has_status else None,
+				reference_doctype=STATUS, reference_name=gstin,
 				document="no common credit marked",
 			)
 		]  # fmt: skip

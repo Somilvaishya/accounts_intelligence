@@ -143,7 +143,7 @@ class TestClose(GSTTestCase):
 		params = {"gstin": COMPANY_GSTIN, "period": "102026"}
 		# Claims tabs narrowed to the period by its range; no step filter (imports stuck at step 4 would hide)
 		only = {"from": "102026", "to": "102026"}
-		self.assertEqual(step["link"], {"page": "claims", "params": {**params, "tab": "stuck", **only}})
+		self.assertEqual(step["link"], {"page": "claims", "params": {**params, "tab": "stuck", **only, "nodoc": 1}})
 		self.assertEqual(
 			step["links"],
 			[
@@ -183,8 +183,10 @@ class TestClose(GSTTestCase):
 			"code": "D8", "area": "data", "severity": "red", "gstin": COMPANY_GSTIN, "period": None,
 			"message": "Test: a warning of the whole GSTIN.", "action": "Remove the GSTIN from the address.",
 		}  # fmt: skip
-		real = missing.items
-		with patch.object(missing, "items", side_effect=lambda *a, **kw: [wide, *real(*a, **kw)]):
+		from accounts_intelligence.gst import issues
+
+		# next actions read every area's issues (gst/cache.py): the item joins them as missing.items' would
+		with patch.object(issues, "SOURCES", [*issues.SOURCES, lambda gstin=None: [wide]]):
 			action = next(a for a in close.next_actions(COMPANY_GSTIN) if a["key"] == "portal")
 		self.assertIn(
 			f"{missing.LABELS['D8']} for 1 period: {close.month_label(this_period())}", action["detail"]
@@ -328,3 +330,59 @@ class TestCloseSales(GSTR1TestCase):
 		self.gstr1_log(data=self.books())
 		gstr1.compute(COMPANY_GSTIN, "112026")
 		self.assertEqual(self.step("112026", "gstr1")["state"], "done")
+
+
+class TestCloseCounts(GSTTestCase):
+	"""Round 2 review, counts: close steps count what the page their link opens lists."""
+
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})
+
+	def step(self, key, period=None):
+		return next(s for s in close.steps(COMPANY_GSTIN, period or this_period())["steps"] if s["key"] == key)
+
+	def test_reversals_to_book_are_the_reversals_pages_due_rows(self):
+		"""counts a: a V4 that cannot be worked out (no common credit marked) has no row on the Reversals page; it is
+		not a reversal to book."""
+		from accounts_intelligence.gst import reversal
+
+		def issue(code, severity, **extra):
+			return {"code": code, "area": "reversal", "severity": severity, "gstin": COMPANY_GSTIN,
+					"period": this_period(), "message": code, "action": code, **extra}  # fmt: skip
+
+		sources = [
+			lambda gstin=None, today=None: [issue("V1", "red", reversal_due=True, reference_doctype="Purchase Invoice",
+												  reference_name="PINV-V1")],
+			lambda gstin=None, today=None: [issue("V4", "amber", document="no common credit marked")],
+		]  # fmt: skip
+		with patch.object(reversal, "issue_sources", return_value=sources):
+			step = self.step("claims")
+		self.assertEqual(step["count"], 1)
+		self.assertIn("1 reversal to book (V1)", step["detail"])
+
+
+class TestNoDocument(GSTTestCase):
+	"""Round 2 review, counts c: "bills with no supplier document" is one predicate, a field on every Claims row
+	(no_document), that close step 4 counts and its link filters by (nodoc=1)."""
+
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})
+
+	def test_step_4_counts_the_claims_rows_with_no_document(self):
+		from accounts_intelligence.gst import views
+
+		october = {"posting_date": "2026-10-15", "set_posting_time": 1}
+		alone = self.make_pi(**october)
+		matched = self.make_pi(**october)
+		self.make_inward(matched, ims_action="Pending", previous_ims_action="Pending", is_downloaded_from_ims=1,
+						 sup_return_period="102026")  # fmt: skip
+		rows = {r["name"]: r for r in views.claims("Unclaimed", COMPANY_GSTIN, "102026", "102026")["rows"]}
+		self.assertTrue(rows[alone.name]["no_document"])
+		self.assertFalse(rows[matched.name]["no_document"])  # stuck too (Pending in IMS), but it has its document
+		step = next(s for s in close.steps(COMPANY_GSTIN, "102026")["steps"] if s["key"] == "matched")
+		link = next(l for l in [step["link"], *step["links"]] if l["page"] == "claims" and l["params"].get("tab") == "stuck")
+		self.assertEqual(link["params"]["nodoc"], 1)
+		shown = [r for r in rows.values() if not r["ready_for"] and r["no_document"]]  # Stuck, nodoc=1
+		self.assertIn(f"{len(shown)} bill{'' if len(shown) == 1 else 's'} with no supplier document", step["detail"])

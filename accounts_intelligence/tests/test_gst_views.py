@@ -381,3 +381,19 @@ class TestLateClaims(GSTTestCase):
 			self.assertEqual((row["late_period"], row["late_ok"]), ("122026", True), row["late_why"])
 			result = api.claim_late("Purchase Invoice", [bill.name])
 		self.assertEqual((result["claimed"], result["period"]), ([bill.name], "122026"))
+
+
+class TestPortalMatrix(GSTTestCase):
+	"""Round 2 review, minors: a quarterly filer's month shows its quarter's GSTR-3B (the month is filed with it)."""
+
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})
+
+	def test_a_month_of_a_quarter_shows_the_quarters_return(self):
+		frappe.get_doc({"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B",
+						"return_period": "092026", "filing_status": "Filed", "acknowledgement_number": "AAQ",
+						"filing_preference": "Quarterly"}).insert(ignore_permissions=True)  # fmt: skip
+		months = {m["period"]: m for m in views.portal(COMPANY_GSTIN)[0]["months"]}
+		for month in ("072026", "082026", "092026"):
+			self.assertEqual((months[month]["gstr3b"], months[month]["return_period"]), ("filed", "092026"), month)

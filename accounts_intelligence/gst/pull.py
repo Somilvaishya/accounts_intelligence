@@ -9,7 +9,8 @@ and, only with a portal session valid for at least ten more minutes:
 	GSTR-2A      with "Download GSTR-2A" on: every complete period never downloaded, open ones again once a day,
 	             and each once more after its suppliers' returns are due and after the Rule 37A deadline
 	             (gst/other/gstr2a.py)
-	reconcile    India Compliance's IMS and purchase reconcilers (its own nightly job does not reconcile)
+	reconcile    India Compliance's IMS and purchase reconcilers (its own nightly job does not reconcile), only after a
+	             download step ran (or a forced pull)
 	GSTR-3B      filed figures (RETSUM) of every filed period not yet tied out, at most once a day each
 	GSTR-1       with "Download GSTR-1 filed data" on and India Compliance's GSTR-1 API on for the GSTIN: the filed
 	             data of every filed GSTR-1 from the start period not downloaded yet, at most once a day each,
@@ -74,14 +75,16 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 	company = gst.site_company()
 	result = {"done": [], "errors": {}}
 
-	def step(name, fn, *args):
+	def step(name, fn, *args) -> bool:
 		try:
 			fn(*args)
 			result["done"].append(name)
+			return True
 		except Exception as e:
 			frappe.clear_last_message()
 			result["errors"][name] = str(e) or type(e).__name__
 			frappe.log_error(title=f"Accounts Intelligence: GST pull step {name} failed for {gstin}")
+			return False
 
 	if _returns_check_due(gstin):
 		step("filing status", _returns_status, company, gstin, today)
@@ -89,17 +92,20 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 		_record(gstin, "Portal steps skipped: no valid portal session.")
 		return {**result, "skipped": "no valid portal session"}
 
+	downloaded = False
 	if force or _ims_stale(gstin):
-		step("ims", _download_ims, gstin)
+		downloaded = step("ims", _download_ims, gstin) or downloaded
 	wanted = _2b_periods(gstin, today)
 	if wanted:
-		step("gstr2b", _download_2b, gstin, wanted)
+		downloaded = step("gstr2b", _download_2b, gstin, wanted) or downloaded
 	if gstr2a.switched_on():
 		wanted_2a = gstr2a.wanted(gstin, today)
 		if wanted_2a:
-			step("gstr2a", _download_2a, gstin, wanted_2a)
-	step("reconcile ims", _reconcile_ims, company, gstin)
-	step("reconcile 2b", _reconcile_2b, company, gstin, periods.to_date(gst.start_period()), today)
+			downloaded = step("gstr2a", _download_2a, gstin, wanted_2a) or downloaded
+	# nothing new to match: the hourly run does not reconcile again (a forced pull always does)
+	if downloaded or force:
+		step("reconcile ims", _reconcile_ims, company, gstin)
+		step("reconcile 2b", _reconcile_2b, company, gstin, periods.to_date(gst.start_period()), today)
 	for period in _filed_to_fetch(gstin):
 		step(f"gstr3b {period}", _fetch_filed, gstin, period)
 	if cint(frappe.db.get_single_value(gst.SETTINGS, "gst_download_gstr1")) and _gstr1_api_enabled(gstin):
@@ -117,6 +123,9 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 
 
 def _record(gstin, message):
+	from accounts_intelligence.gst import cache
+
+	cache.bump([gstin])
 	stamps.stamp(gstin, "last_pull")
 	frappe.db.set_value(STATUS, gstin, "last_pull_result", message[:1000], update_modified=False)
 
@@ -144,7 +153,6 @@ def _2b_periods(gstin, today) -> list[str]:
 			fields=["return_period", "last_updated_on", "modified"],
 		)
 	}
-	filed = periods.filed_periods(gstin)
 	wanted, period = [], gst.start_period()
 	while periods.key(period) < periods.key(periods.period_of(today)):
 		due = getdate(add_days(periods.to_date(periods.shift(period, 1)), 13)) < today
@@ -152,7 +160,7 @@ def _2b_periods(gstin, today) -> list[str]:
 		if due:
 			if not log:
 				wanted.append(period)
-			elif period not in filed:
+			elif not periods.is_filed(gstin, periods.return_period(gstin, period)):  # a quarter's month: its quarter
 				refreshed = log.last_updated_on or log.modified
 				if not refreshed or get_datetime(refreshed) < add_days(now_datetime(), -1):
 					wanted.append(period)
@@ -335,8 +343,9 @@ def regenerate_2b(gstin: str, period: str):
 
 
 def poll_regenerations():
-	"""Every two minutes: follow each asked-for regeneration; download when ready, give up after 35 minutes."""
-	if not gst.enabled():
+	"""Every two minutes: follow each asked-for regeneration; download when ready, give up after 35 minutes. Nothing
+	reaches the portal while "Pull from GST Portal" is off."""
+	if not pulls_enabled():
 		return
 	from india_compliance.gst_india.api_classes import taxpayer_returns
 
@@ -376,6 +385,9 @@ def poll_regenerations():
 
 
 def _finish(gstin, period, message):
+	from accounts_intelligence.gst import cache
+
+	cache.bump([gstin])
 	frappe.db.set_value(
 		STATUS,
 		gstin,

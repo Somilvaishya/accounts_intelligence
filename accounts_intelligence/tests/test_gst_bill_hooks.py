@@ -59,6 +59,10 @@ class TestBillHooks(GSTTestCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "Step 1"):
 			pi.save()
 		self.assertEqual(self.state(pi), (gst.STATUS_UNCLAIMED, None, gst.DEFERRED))
+		# round 2 review, minors: a refusal on the form is kept in the GST Log as every other block is
+		log = frappe.get_last_doc("Accounts Intelligence GST Log")
+		self.assertEqual((log.action, log.result, log.reference_doctype), ("Blocked", "Refused", "Purchase Invoice"))
+		self.assertIn(pi.name, log.message)
 
 	def test_edit_to_deferred_unclaims(self):
 		pi = self.ready_bill()

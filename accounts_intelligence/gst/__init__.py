@@ -84,9 +84,20 @@ def start_period() -> str:
 	return frappe.db.get_single_value(SETTINGS, "gst_start_period") or default_start_period()
 
 
+EXACT = 0.01
+
+
 def tolerance() -> float:
-	"""Largest difference per tax head treated as equal, in rupees. Default ₹1."""
-	return flt(frappe.db.get_single_value(SETTINGS, "gst_tolerance")) or 1.0
+	"""The difference per tax head, in rupees, from which two amounts differ (every check reads "differs" as
+	>= tolerance): the setting; 0 set on purpose means exact, to the paisa (0.01: amounts are kept to two decimals); ₹1
+	only when it was never set."""
+	value = flt(frappe.db.get_single_value(SETTINGS, "gst_tolerance"))
+	if value > 0:
+		return value
+	stored = frappe.db.sql(
+		"select value from `tabSingles` where doctype = %s and field = 'gst_tolerance'", SETTINGS
+	)
+	return 1.0 if not stored or stored[0][0] in (None, "") else EXACT
 
 
 def company_pan(company: str) -> str | None:

@@ -67,18 +67,18 @@ def before_update_after_submit(doc, method=None):
 	doc.flags.ai_gst_recheck = [(row.company_gstin, row.ai_itc_claimed_in), (row.company_gstin, new)]
 	if new == gst.DEFERRED:
 		if row.ai_itc_status == gst.STATUS_CLAIMED:
-			_refuse(chain.unclaim_refusal(row))
+			_refuse(doc, chain.unclaim_refusal(row))
 			register.log("Unclaim", doc.doctype, [doc.name], message=_("ITC Claim Period set to Deferred"))
 		_set(doc, gst.STATUS_UNCLAIMED, None, None)
 		return
 
 	if not periods.is_valid(new):
-		_refuse(_("ITC Claim Period {0} is not a valid period: use MMYYYY, or Deferred.").format(new))
+		_refuse(doc, _("ITC Claim Period {0} is not a valid period: use MMYYYY, or Deferred.").format(new))
 	if row.ai_itc_status == gst.STATUS_CLAIMED:
-		_refuse(chain.unclaim_refusal(row))
+		_refuse(doc, chain.unclaim_refusal(row))
 		row.ai_itc_status, row.ai_itc_claimed_in = gst.STATUS_UNCLAIMED, None
 	inward = chain.inward_for(doc.doctype, [doc.name]).get(doc.name)
-	_refuse(chain.claim_refusal(doc.doctype, row, inward, new))
+	_refuse(doc, chain.claim_refusal(doc.doctype, row, inward, new))
 	_set(doc, gst.STATUS_CLAIMED, new, gst.SOURCE_CLAIM)
 	register.log("Claim", doc.doctype, [doc.name], period=new, message=_("ITC Claim Period set on the bill"))
 
@@ -117,6 +117,10 @@ def _set(doc, status, claimed_in, source):
 	doc.ai_itc_claim_source = source
 
 
-def _refuse(reason):
+def _refuse(doc, reason):
+	"""A claim or unclaim made on the form refused: kept in the GST Log as every block is."""
 	if reason:
-		frappe.throw(reason, title=_("ITC claim refused"))
+		register.block(
+			doc.doctype, doc.name, reason, _("ITC Claim Period change on {0} refused").format(doc.name),
+			_("ITC claim refused"),
+		)

@@ -40,6 +40,9 @@ def explain(rule: str, reference_doctype: str, reference_name: str, reason: str,
 			period: str | None = None) -> str:  # fmt: skip
 	"""Explain an issue: it stays listed, marked Explained. Returns the review's name."""
 	require(EXPLAIN_ROLES)
+	_gstin_arg(gstin)
+	if period:
+		_period_arg(period)
 	if not RULE.match(rule or ""):
 		frappe.throw(_("{0} is not an issue that can be explained.").format(rule))
 	if reason not in REASONS:
@@ -47,7 +50,7 @@ def explain(rule: str, reference_doctype: str, reference_name: str, reason: str,
 	note = (note or "").strip()
 	if not note:
 		frappe.throw(_("Write a note: an explanation needs one."))
-	if not frappe.db.exists(reference_doctype, reference_name):
+	if not frappe.db.exists(reference_doctype, reference_name) and not _make_reference(reference_doctype, reference_name):
 		frappe.throw(_("{0} {1} not found.").format(reference_doctype, reference_name))
 	values = {
 		"status": "Explained",
@@ -72,6 +75,27 @@ def explain(rule: str, reference_doctype: str, reference_name: str, reason: str,
 	return review.name
 
 
+GSTR3B_RECORD = re.compile(r"^GSTR-3B-([0-9A-Z]{15})-(\d{6})$")
+
+
+def _make_reference(doctype: str, name: str) -> bool:
+	"""An issue of a period with no record yet (a V4 or T1 of an open period) points to the period's GSTR-3B record, and
+	a GSTIN-wide one (V4 with no common credit) to the GSTIN's status row: made here, for the explanation to keep."""
+	from accounts_intelligence import gst
+	from accounts_intelligence.gst import periods
+	from accounts_intelligence.gst.liability import gstr3b
+
+	own = gst.company_gstins(gst.site_company()) if gst.enabled() else []
+	match = GSTR3B_RECORD.match(name or "")
+	if doctype == gstr3b.DOCTYPE and match and match.group(1) in own and periods.is_valid(match.group(2)):
+		gstr3b._stub(match.group(1), match.group(2))
+		return True
+	if doctype == "Accounts Intelligence GSTIN Status" and name in own:
+		frappe.get_doc({"doctype": doctype, "gstin": name}).insert(ignore_permissions=True)
+		return True
+	return False
+
+
 @frappe.whitelist(methods=["POST"])
 def reopen(review: str):
 	"""Take an explanation back: the item is red again."""
@@ -86,6 +110,8 @@ def reopen(review: str):
 def set_filed_figures(gstin: str, period: str, figures: str | dict):
 	"""Table 4 typed from a filed GSTR-3B, when it cannot be pulled from the portal."""
 	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
 	from accounts_intelligence.gst import tieout
 
 	doc = tieout.set_filed_figures(gstin, period, frappe.parse_json(figures))
@@ -103,6 +129,8 @@ def set_filed_figures(gstin: str, period: str, figures: str | dict):
 def explain_period(gstin: str, period: str, note: str):
 	"""Accept a period's tie-out gap with a note: the period locks and the gap stays listed, explained."""
 	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
 	note = (note or "").strip()
 	if not note:
 		frappe.throw(_("Write a note: an explanation needs one."))
@@ -131,6 +159,8 @@ def explain_period(gstin: str, period: str, note: str):
 def reopen_period(gstin: str, period: str):
 	"""Unlock a tied or explained period and tie it out again."""
 	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
 	from accounts_intelligence.gst import tieout
 
 	name = tieout.name_of(gstin, period)
@@ -176,7 +206,11 @@ def pull_now(gstin: str):
 	require(ACT_ROLES)
 	_pulls_on()
 	_own_gstin(gstin)
-	frappe.enqueue("accounts_intelligence.gst.pull.pull", queue="long", timeout=1800, gstin=gstin, force=True)
+	# one job per GSTIN: pressing it again while one is queued or running queues nothing more
+	frappe.enqueue(
+		"accounts_intelligence.gst.pull.pull", queue="long", timeout=1800, gstin=gstin, force=True,
+		job_id=f"ai-gst-pull-{gstin}", deduplicate=True,
+	)  # fmt: skip
 
 
 @frappe.whitelist(methods=["POST"])
@@ -247,9 +281,19 @@ def claims(
 
 @frappe.whitelist(methods=["GET"])
 def bill_detail(doctype: str, name: str) -> dict:
+	"""The bill drawer: only a bill of the company, on one of its own GSTINs."""
 	require(VIEW_ROLES)
+	from accounts_intelligence import gst
 	from accounts_intelligence.gst import views
 
+	if doctype not in gst.DOCTYPES:
+		frappe.throw(_("{0} is not a bill doctype").format(doctype))
+	bill = frappe.db.get_value(doctype, name, ["company", "company_gstin"], as_dict=True)
+	if not bill:
+		frappe.throw(_("{0} {1} not found").format(doctype, name))
+	if bill.company != gst.site_company():
+		frappe.throw(_("{0} is a bill of another company.").format(name))
+	_own_gstin(bill.company_gstin)
 	return views.bill(doctype, name)
 
 
@@ -266,9 +310,9 @@ def table4(gstin: str, period: str) -> dict:
 def red_list(gstin: str | None = None) -> dict:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
-	from accounts_intelligence.gst import issues
+	from accounts_intelligence.gst import cache, issues
 
-	items = issues.items(gstin)
+	items = cache.issues(gstin or None)
 	return {"items": items, "summary": issues.summary(items)}
 
 
@@ -373,6 +417,8 @@ def apply_fix(gstin: str, period: str, unclaim: str | list, claim: str | list) -
 def lock_period(gstin: str, period: str):
 	"""Tie a reopened period out again with its stored filed figures; it locks if it ties."""
 	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
 	from accounts_intelligence.gst import tieout
 
 	doc = tieout.relock(gstin, period)

@@ -144,8 +144,10 @@ def setoff_entries(company: str, gstin: str, inputs: dict, outputs: dict) -> dic
 # ── the ledger ──────────────────────────────────────────────────────────────
 
 
-def _rows(gstin: str):
-	"""(opening, rows, set-off in books, per-period set-off facts) of the GSTIN's credit ledger."""
+def _rows(gstin: str, books: bool = True):
+	"""(opening, rows, set-off in books, per-period set-off facts) of the GSTIN's credit ledger. Without books, a row's
+	books_input is read only where it is compared (a closing is known and the return was not filed late): the issues
+	need nothing else."""
 	company = gst.site_company()
 	inputs, outputs = accounts(company, "Input"), accounts(company, "Output")
 	entries = setoff_entries(company, gstin, inputs, outputs)
@@ -166,9 +168,10 @@ def _rows(gstin: str):
 		)
 		late = bool(filed_on and filed_on > next_end)  # its window would take in the next period's set-off
 		later = [n for n, day in with_credit.items() if end < day <= until]
-		books_input = add(
-			_balance(company, gstin, inputs, end, 1), _balance(company, gstin, inputs, until, 1, later, end)
-		)
+
+		def books_input(end=end, until=until, later=later):
+			return add(_balance(company, gstin, inputs, end, 1), _balance(company, gstin, inputs, until, 1, later, end))
+
 		record = data["records"].get((gstin, period))
 		filed = gstr3b.filed_tables(
 			data["raws"].get((gstin, period)), gstr3b._json(record.hand_tables) if record else None
@@ -184,17 +187,19 @@ def _rows(gstin: str):
 		else:
 			closing = None
 		difference, why = None, None
+		compared = closing is not None and not late
+		book = books_input() if books or compared else None
 		if closing is None:
 			state = T_UNREADABLE
 			why = NO_OPENING if start is None else f"4(C) or 6.1 of GSTR-3B {broken} cannot be read"
 		elif late:
 			state, why = T_NA, FILED_LATE
 		else:
-			difference = {h: flt(closing[h] - books_input[h], 2) for h in HEADS}
+			difference = {h: flt(closing[h] - book[h], 2) for h in HEADS}
 			state = T_DIFFERS if any(abs(difference[h]) >= gst.tolerance() for h in HEADS) else T_TIES
 		rows.append({
 			"period": period, "itc_in": itc_in, "itc_used": itc_used, "closing": None if closing is None else dict(closing),
-			"books_input": books_input, "difference": difference, "state": state, "why": why,
+			"books_input": book, "difference": difference, "state": state, "why": why,
 		})  # fmt: skip
 		payments = [n for n, (day, _credit) in entries.items() if end < day <= until]
 		in_period = any(periods.to_date(period) <= day <= until for day in with_credit.values())
@@ -227,7 +232,7 @@ def _text(heads: dict) -> str:
 
 
 def _gstin_issues(gstin: str, names: set) -> list[dict]:
-	start, rows, setoff, facts, (company, outputs) = _rows(gstin)
+	start, rows, setoff, facts, (company, outputs) = _rows(gstin, books=False)
 	out = []
 	differing = [r for r in rows if r["state"] == T_DIFFERS]
 	if setoff:

@@ -16,15 +16,12 @@ from frappe.utils import getdate
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import periods, register, tieout
+from accounts_intelligence.gst.liability import touches_gst
 
 VERBS = {"submit": "submitted", "cancel": "cancelled"}
 
 
-def _touches_gst(doc) -> bool:
-	from india_compliance.gst_india.utils import get_all_gst_accounts
-
-	accounts = set(get_all_gst_accounts(doc.company))
-	return any(row.get("account") in accounts for row in doc.get("accounts") or [])
+_touches_gst = touches_gst
 
 
 def refusal(doc, action: str) -> str | None:

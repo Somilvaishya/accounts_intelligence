@@ -245,3 +245,30 @@ class TestTieout(GSTTestCase):
 		self.reload(bill).cancel()  # locked: the claim stays, the books lose it
 		tieout.check(COMPANY_GSTIN, this_period())
 		self.assertEqual(next(i for i in red.items() if i["code"] == "R14")["amounts"]["cgst"], -9)
+
+
+class TestCheckAllSchedule(GSTTestCase):
+	"""Round 2 review, item 11: the daily tie-out of every filed period runs in the long queue (it can take long on a
+	company with many GSTINs and periods) and reads each GSTIN's filing data once."""
+
+	def test_runs_in_daily_long(self):
+		from accounts_intelligence import hooks
+
+		job = "accounts_intelligence.gst.tieout.check_all"
+		self.assertIn(job, hooks.scheduler_events["daily_long"])
+		self.assertNotIn(job, hooks.scheduler_events.get("daily", []))
+
+	def test_reads_filing_data_once(self):
+		from unittest.mock import patch
+
+		from accounts_intelligence import gst
+		from accounts_intelligence.gst import periods, tieout
+
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		seen = []
+		with patch.object(periods, "filed_periods", return_value={"052026", "062026"}), patch.object(
+			tieout, "check", side_effect=lambda g, p: seen.append(periods._cache() is not None)
+		), patch("frappe.db.commit"):
+			tieout.check_all()
+		self.assertTrue(seen)
+		self.assertTrue(all(seen))

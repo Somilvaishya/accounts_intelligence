@@ -341,17 +341,19 @@ def recheck(pairs):
 
 
 def check_all():
-	"""Daily: every filed period of the company from the GST start period, each on its own."""
+	"""Daily (long queue): every filed period of the company from the GST start period, each on its own; each GSTIN's
+	filing preference and filed periods read once."""
 	if not gst.enabled():
 		return
 	start = periods.key(gst.start_period())
 	for gstin in gst.company_gstins(gst.site_company()):
-		for period in sorted(periods.filed_periods(gstin), key=periods.key):
-			if periods.key(period) < start:
-				continue
-			try:
-				check(gstin, period)
-				frappe.db.commit()  # one failure does not undo the others
-			except Exception:
-				frappe.db.rollback()
-				frappe.log_error(title=f"Accounts Intelligence: tie-out of {gstin} {period} failed")
+		with periods.cached():
+			for period in sorted(periods.filed_periods(gstin), key=periods.key):
+				if periods.key(period) < start:
+					continue
+				try:
+					check(gstin, period)
+					frappe.db.commit()  # one failure does not undo the others
+				except Exception:
+					frappe.db.rollback()
+					frappe.log_error(title=f"Accounts Intelligence: tie-out of {gstin} {period} failed")

@@ -32,6 +32,7 @@ from accounts_intelligence import gst
 from accounts_intelligence.gst import due, periods
 
 STATUS = "Accounts Intelligence GSTIN Status"
+PERIOD = "Accounts Intelligence GST Period"
 # What each code is about, in a line (next actions sum items of several periods up with it).
 LABELS = {
 	"D1": "GSTR-2B not downloaded",
@@ -109,12 +110,18 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 
 		gstr1.has_filed_data(gstr1_logs, gstins)
 
-	out = setup
+	# the filed-period records in one query; their filed figures only for the periods a table is read from
+	records = {
+		(r.gstin, r.period): r
+		for r in frappe.get_all(PERIOD, filters={"gstin": ["in", gstins]}, fields=["gstin", "period", "status", "source"])
+	}
+	out, read = setup, []
 	with periods.cached():
 		for g in gstins:
 			for p in months:
-				_due_items(out, g, p, today, downloaded, returns)
+				_due_items(out, g, p, today, downloaded, returns, records, read)
 			_gstin_items(out, g, now, today, status.get(g), credentials.get(g))
+		_read_tables(out, read)
 		for log in logs:
 			_log_items(out, log, now, start, status.get(log.gstin))
 		for log in sorted(gstr1_logs, key=lambda log: (log.gstin, periods.key(log.return_period))):
@@ -176,7 +183,7 @@ def _following(period, day) -> datetime.date:
 	return getdate(first.replace(day=day))
 
 
-def _due_items(out, gstin, period, today, downloaded, returns):
+def _due_items(out, gstin, period, today, downloaded, returns, records, read):
 	if today > _following(period, 14) and (gstin, period) not in downloaded:
 		out.append(
 			_item("D1", gstin, period, f"GSTR-2B {period} of {gstin} is not downloaded.", "Download GSTR-2B.")
@@ -188,9 +195,7 @@ def _due_items(out, gstin, period, today, downloaded, returns):
 		return
 	log = returns.get((gstin, period))
 	if log and log.filing_status == "Filed":
-		record = frappe.db.get_value(
-			"Accounts Intelligence GST Period", f"{gstin}-{period}", ["status", "source"], as_dict=True
-		)
+		record = records.get((gstin, period))
 		if not record or record.status == "Awaiting filed data":
 			out.append(
 				_item(
@@ -206,7 +211,7 @@ def _due_items(out, gstin, period, today, downloaded, returns):
 				)
 			)  # fmt: skip
 		else:
-			_filed_tables(out, gstin, period, log)
+			read.append((gstin, period, log))  # its tables are read once every record's filed figures are in
 	if not log or log.filing_status != "Filed":
 		out.append(
 			_item(
@@ -224,15 +229,39 @@ def _due_items(out, gstin, period, today, downloaded, returns):
 		)  # fmt: skip
 
 
-def _filed_tables(out, gstin, period, log):
+def _read_tables(out, read):
+	"""_filed_tables of the filed periods whose Table 4 was read, their filed figures and hand-typed tables in one
+	query each."""
+	if not read:
+		return
+	from accounts_intelligence.gst.liability import gstr3b
+
+	keys = {(g, p) for g, p, _log in read}
+	raws = {
+		(r.gstin, r.period): r.filed_json
+		for r in frappe.get_all(
+			PERIOD, filters={"name": ["in", [f"{g}-{p}" for g, p in keys]]}, fields=["gstin", "period", "filed_json"]
+		)
+	}
+	hands = {
+		(r.gstin, r.period): r.hand_tables
+		for r in frappe.get_all(
+			gstr3b.DOCTYPE,
+			filters={"name": ["in", [gstr3b.name_of(g, p) for g, p in keys]]},
+			fields=["gstin", "period", "hand_tables"],
+		)
+	}
+	for gstin, period, log in read:
+		_filed_tables(out, gstin, period, log, raws.get((gstin, period)), gstr3b._json(hands.get((gstin, period))))
+
+
+def _filed_tables(out, gstin, period, log, raw, hand):
 	"""D3 for the tables of a filed GSTR-3B (Table 4 read) that cannot be had: the portal's data has them in a form
 	that cannot be read (or a Table 4 typed by hand has nothing else), and they were not typed by hand. D11 when its
 	late fee cannot be worked out only for want of the turnover band."""
 	from accounts_intelligence.gst import due
 	from accounts_intelligence.gst.liability import gstr3b, interest
 
-	raw = frappe.db.get_value("Accounts Intelligence GST Period", f"{gstin}-{period}", "filed_json")
-	hand = gstr3b._json(frappe.db.get_value(gstr3b.DOCTYPE, gstr3b.name_of(gstin, period), "hand_tables"))
 	if log.filing_date:
 		days = (getdate(log.filing_date) - due.gstr3b(gstin, period)).days
 		if interest.needs_band(gstin, period, gstr3b.filed_tables(raw, hand), days):
@@ -319,7 +348,7 @@ def _log_items(out, log, now, start, status):
 		upload
 		and downloaded_on
 		and get_datetime(downloaded_on) < get_datetime(upload)
-		and not periods.is_filed(log.gstin, period)
+		and not periods.is_filed(log.gstin, periods.return_period(log.gstin, period))
 	):
 		out.append(
 			_item(

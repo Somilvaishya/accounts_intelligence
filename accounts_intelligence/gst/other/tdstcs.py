@@ -193,7 +193,12 @@ def _reference(row) -> dict:
 		return {"reference_doctype": "GST Inward Supply", "reference_name": row["first_document"],
 				"document": row["first_document"]}  # fmt: skip
 	doctype, _sep, name = (row["first_voucher"] or "::").partition("::")
-	return {"reference_doctype": doctype or None, "reference_name": name or None}
+	if doctype and name:
+		return {"reference_doctype": doctype, "reference_name": name}
+	# neither a portal document nor a voucher: the period's GSTR-3B record (api.explain makes it when not there yet)
+	from accounts_intelligence.gst.liability import gstr3b
+
+	return {"reference_doctype": gstr3b.DOCTYPE, "reference_name": gstr3b.name_of(row["gstin"], row["period"])}
 
 
 def _t1(row, tolerance):

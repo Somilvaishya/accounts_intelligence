@@ -25,6 +25,17 @@ def add(target: dict, values: dict | None, sign: int = 1) -> dict:
 	return target
 
 
+def touches_gst(doc) -> bool:
+	"""The journal entry has a row on any GST account of its company (India Compliance's get_all_gst_accounts): the one
+	test of the lock block (block.py) and of the stale books (gstr3b.mark_stale)."""
+	if not doc.get("company"):
+		return False
+	from india_compliance.gst_india.utils import get_all_gst_accounts
+
+	accounts = set(get_all_gst_accounts(doc.company))
+	return any(row.get("account") in accounts for row in doc.get("accounts") or [])
+
+
 def issue(code, gstin, period, message, action, **kwargs) -> dict:
 	"""One issue of the liability area in the common shape."""
 	from accounts_intelligence.gst.sales import issue as common

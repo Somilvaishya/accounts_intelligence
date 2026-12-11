@@ -24,8 +24,12 @@ def _rows(field: str, name: str) -> list[str]:
 
 
 def _set(names, values):
+	from accounts_intelligence.gst import cache
+
 	for name in names:
 		frappe.db.set_value(DOCTYPE, name, values)
+	if names:
+		cache.bump()
 
 
 def on_submit(doc, method=None):
@@ -44,12 +48,16 @@ def before_cancel(doc, method=None):
 		fields=["reference_name", "rule", "reclaim_journal_entry"],
 	):
 		if frappe.db.get_value("Journal Entry", row.reclaim_journal_entry, "docstatus") in (0, 1):
-			frappe.throw(
+			from accounts_intelligence.gst import register
+
+			register.block(
+				"Journal Entry", doc.name,
 				_(
 					"{0} reverses the {1} credit of {2}, whose reclaim journal entry {3} stands: cancel (or delete) {3} "
 					"first."
-				).format(doc.name, row.rule, row.reference_name or _("the period"), row.reclaim_journal_entry)
-			)
+				).format(doc.name, row.rule, row.reference_name or _("the period"), row.reclaim_journal_entry),
+				_("Journal Entry cancel refused: its reclaim stands"), _("Refused: the reclaim stands"),
+			)  # fmt: skip
 
 
 def on_cancel(doc, method=None):
