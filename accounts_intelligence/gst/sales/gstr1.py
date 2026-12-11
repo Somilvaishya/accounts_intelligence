@@ -110,6 +110,21 @@ def date_range(gstin: str, period: str, preference: str | None = None):
 # ── India Compliance's computations, read only ──────────────────────────────
 
 
+def attached_json(log: str, field: str = "filed") -> dict | None:
+	"""A GST Return Log's attached JSON (India Compliance's gzipped file), or None when there is none or its file is
+	gone. GSTReturnLog.get_json_for would clear the log's link to a missing file: a write this never makes."""
+	from india_compliance.gst_india.doctype.gst_return_log.gst_return_log import (
+		get_decompressed_data,
+		get_file_doc,
+	)
+
+	try:
+		file = get_file_doc(IC_LOG, log, field)
+		return get_decompressed_data(file.get_content(encodings=[])) if file else None
+	except (FileNotFoundError, OSError):
+		return None
+
+
 _BOOKS_CLASS = None
 
 
@@ -126,9 +141,7 @@ def _books_class():
 			found = set()
 			for month in (self.current_month - 1, self.current_month - 2):
 				name = f"{GSTR1}-{month:02d}{self.filters.year}-{self.filters.company_gstin}"
-				if not frappe.db.get_value(IC_LOG, name, "filed"):
-					continue
-				data = frappe.get_doc(IC_LOG, name).get_json_for("filed") or {}
+				data = attached_json(name) or {}
 				for category, invoices in data.items():
 					if category in m1_m2_subcategories and isinstance(invoices, dict):
 						found.update(invoices.keys())
@@ -269,7 +282,7 @@ def compute(gstin: str, period: str, save: bool = True, today=None) -> dict:
 	filing_from = periods.to_date(period)
 	books_summary = summarize(books, filing_from, False)
 	is_filed = bool(log and log.filing_status == "Filed")
-	filed = frappe.get_doc(IC_LOG, log.name).get_json_for("filed") if is_filed and log.filed else None
+	filed = attached_json(log.name) if is_filed and log.filed else None
 
 	due = due_date(gstin, period, preference)
 	result = {

@@ -162,6 +162,17 @@ class TestGSTR1Compute(GSTR1TestCase):
 		self.gstr1_log("102026", data={})  # filed data downloaded (empty return): no D9
 		self.assertNotIn("102026", [i["period"] for i in missing.items(COMPANY_GSTIN) if i["code"] == "D9"])
 
+	def test_filed_file_missing_on_disk_changes_nothing_of_india_compliance(self):
+		import os
+
+		self.sale()
+		log = self.gstr1_log(data=self.books())
+		path = frappe.get_doc("File", {"attached_to_name": log.name, "attached_to_field": "filed"}).get_full_path()
+		os.remove(path)
+		result = gstr1.compute(COMPANY_GSTIN, PERIOD)
+		self.assertEqual(result["status"], "Filed – no data")
+		self.assertTrue(frappe.db.get_value("GST Return Log", log.name, "filed"))  # India Compliance's link kept
+
 	def test_rows_capped_with_truncated_flag(self):
 		self.sale()
 		self.sale()
