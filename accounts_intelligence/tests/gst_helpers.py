@@ -25,6 +25,12 @@ class GSTTestCase(FrappeTestCase):
 		frappe.db.set_default("company", COMPANY)
 		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
 
+	def tearDown(self):
+		# A refusal registers a callback that writes its log row after a rollback and commits it (ims_guard).
+		# The class's final rollback must not commit test rows into the test database.
+		frappe.db.after_rollback.reset()
+		super().tearDown()
+
 	def make_pi(self, **kwargs):
 		"""A submitted Purchase Invoice from India Compliance's test helper; in-state 9% + 9% by default."""
 		from india_compliance.gst_india.utils.tests import create_purchase_invoice

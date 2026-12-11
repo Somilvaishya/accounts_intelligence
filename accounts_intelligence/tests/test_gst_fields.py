@@ -20,7 +20,18 @@ ALL = [
 ]
 
 
+DEFAULTS = {"gst_enabled": 0, "gst_start_period": None, "gst_tolerance": 1, "gst_pull_enabled": 0}
+
+
 class TestGSTFields(FrappeTestCase):
+	# fields.setup() alters tables, and MariaDB commits on that: the settings these tests change must be back
+	# to their defaults around every test, or a commit in the middle of the class keeps them.
+	def setUp(self):
+		frappe.db.set_single_value("Accounts Intelligence Settings", DEFAULTS)
+
+	def tearDown(self):
+		frappe.db.set_single_value("Accounts Intelligence Settings", DEFAULTS)
+
 	def test_fields_exist_on_all_three_doctypes(self):
 		fields.setup()
 		for doctype in gst.DOCTYPES:

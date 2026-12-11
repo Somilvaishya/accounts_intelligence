@@ -142,6 +142,8 @@ class TestPull(GSTTestCase):
 
 	def test_scheduled_pull_isolates_gstins(self):
 		with (
+			patch("frappe.db.commit"),  # the scheduler commits per GSTIN; the test database must not
+			patch("frappe.db.rollback"),
 			patch.object(gst, "company_gstins", return_value=["A", "B"]),
 			patch.object(pull, "pull", side_effect=[RuntimeError("boom"), {"errors": {}}]) as one,
 		):

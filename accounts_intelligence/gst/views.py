@@ -1,0 +1,413 @@
+"""What the GST pages show (spec section 12), worked out live. The endpoints in api.py check roles and call
+these. Nothing here writes.
+
+Tabs: Claimed (claimed in a period of the range), Unclaimed (bills that can carry ITC, posted in the range;
+each with the period it is ready for, or the step it is stuck at and why), Not claimable (no ITC: URD,
+composition, PoS-restricted), Portal only (supplier documents in GSTR-2B or IMS with no bill).
+"""
+
+import re
+
+import frappe
+from frappe.utils import cint, flt
+
+from accounts_intelligence import gst
+from accounts_intelligence.gst import bills, chain, missing, periods, red
+
+HEADS = bills.HEADS
+STEP = re.compile(r"^Step (\d)")
+TABS = ("Claimed", "Unclaimed", "Not claimable", "Portal only")
+
+
+def _state(gstin: str) -> str:
+	from india_compliance.gst_india.utils import get_state
+
+	return get_state(gstin[:2]) or gstin[:2]
+
+
+def _range(from_period, to_period):
+	start = from_period if periods.is_valid(from_period) else gst.start_period()
+	end = to_period if periods.is_valid(to_period) else periods.latest_open_period()
+	return periods.key(start), periods.key(end)
+
+
+def _gstins(gstin=None) -> list[str]:
+	own = gst.company_gstins(gst.site_company())
+	return [gstin] if gstin in own else own
+
+
+def boot() -> dict:
+	"""What the pages need before anything else: mode, company, GSTINs, periods and what the user may do."""
+	from accounts_intelligence import roles
+	from accounts_intelligence.gst.api import ACT_ROLES, EXPLAIN_ROLES
+
+	settings = frappe.get_cached_doc(gst.SETTINGS)
+	user_roles = set(frappe.get_roles())
+	company = gst.site_company()
+	return {
+		"enabled": gst.enabled(),
+		"mode": settings.mode or "",
+		"company": company,
+		"gstins": [{"gstin": g, "state": _state(g)} for g in gst.company_gstins(company)],
+		"start_period": gst.start_period(),
+		"latest_period": periods.latest_open_period(),
+		"can_explain": bool(user_roles & set(EXPLAIN_ROLES)) or frappe.session.user == "Administrator",
+		"can_act": bool(user_roles & set(ACT_ROLES)) or frappe.session.user == "Administrator",
+		"server_url": roles.dashboard_url() if settings.mode == "Client" else None,
+		"pull_enabled": bool(cint(settings.gst_pull_enabled)),
+	}
+
+
+def _bill_row(doctype, row, doc) -> dict:
+	result = {
+		"doctype": doctype,
+		"name": row.name,
+		"bill_no": row.get("bill_no") or row.get("bill_of_entry_no") or row.name,
+		"bill_date": str(row.get("bill_date") or row.get("bill_of_entry_date") or row.posting_date),
+		"posting_date": str(row.posting_date),
+		"supplier": row.get("supplier"),
+		"supplier_gstin": row.get("supplier_gstin") or row.get("party_gstin"),
+		"gstin": row.company_gstin,
+		"cls": row.cls,
+		"row_3b": row.row_3b,
+		"status": row.ai_itc_status or "",
+		"claimed_in": row.ai_itc_claimed_in,
+		"source": row.ai_itc_claim_source,
+		"ic_period": row.itc_claim_period,
+		"defer_reason": row.ai_itc_defer_reason,
+		"defer_note": row.ai_itc_defer_note,
+		"is_return": cint(row.get("is_return")),
+		"document": doc.name if doc else None,
+		"ims_action": doc.ims_action if doc else None,
+		"portal_action": doc.previous_ims_action if doc else None,
+		"period_2b": doc.return_period_2b if doc and doc.is_downloaded_from_2b else None,
+		"itc_availability": doc.itc_availability if doc else None,
+		"step": None,
+		"why": None,
+		"ready_for": None,
+	}
+	result.update({h: flt(row.itc.get(h), 2) for h in HEADS})
+	return result
+
+
+def target_period(row, doc) -> str:
+	"""The first period the bill can be claimed in without a defer reason (or this month)."""
+	gstin = row.company_gstin
+	target = periods.return_period(gstin, periods.period_of(row.posting_date))
+	if doc and doc.is_downloaded_from_2b and doc.return_period_2b:
+		target = max(target, periods.return_period(gstin, doc.return_period_2b), key=periods.key)
+	return target
+
+
+def _readiness(doctype, row, doc, result):
+	"""Fill ready_for, or the step the bill is stuck at and why."""
+	latest = periods.return_period(row.company_gstin, periods.latest_open_period())
+	target = target_period(row, doc)
+	first_reason = None
+	for period in dict.fromkeys(p for p in (target, latest) if periods.key(p) <= periods.key(latest)):
+		reason = chain.claim_refusal(doctype, row, doc, period)
+		if reason is None:
+			result["ready_for"] = period
+			return
+		first_reason = first_reason or reason
+	if first_reason:
+		match = STEP.match(first_reason)
+		result["step"] = int(match.group(1)) if match else None
+		result["why"] = first_reason
+
+
+def _rows_for(doctype, status, gstins, start, end, docstatus=(1,)):
+	names = frappe.get_all(
+		doctype,
+		filters={
+			"company": gst.site_company(),
+			"company_gstin": ["in", gstins],
+			"ai_itc_status": status,
+			"docstatus": ["in", list(docstatus)],
+		},
+		pluck="name",
+	)
+	return bills.load(doctype, names), chain.inward_for(doctype, names)
+
+
+def claims(tab: str, gstin=None, from_period=None, to_period=None) -> dict:
+	"""Rows of one tab and their totals."""
+	if tab not in TABS:
+		frappe.throw(f"{tab} is not a tab")
+	gstins = _gstins(gstin)
+	start, end = _range(from_period, to_period)
+	inside = lambda p: periods.is_valid(p) and start <= periods.key(p) <= end  # noqa: E731
+	rows = []
+	with periods.cached():
+		if tab == "Portal only":
+			rows = _portal_only(gstins, inside)
+		else:
+			status = {"Claimed": gst.STATUS_CLAIMED, "Unclaimed": gst.STATUS_UNCLAIMED}.get(
+				tab, gst.STATUS_NOT_CLAIMABLE
+			)
+			for doctype in gst.DOCTYPES:
+				found, inward = _rows_for(doctype, status, gstins, start, end)
+				for name, row in found.items():
+					period = (
+						row.ai_itc_claimed_in if tab == "Claimed" else periods.period_of(row.posting_date)
+					)
+					if not inside(period):
+						continue
+					if tab == "Unclaimed" and not bills.is_controlled(doctype, row):
+						continue
+					result = _bill_row(doctype, row, inward.get(name))
+					if tab == "Unclaimed":
+						_readiness(doctype, row, inward.get(name), result)
+					rows.append(result)
+	rows.sort(
+		key=lambda r: (
+			r["gstin"],
+			r["posting_date"] if r["doctype"] != "GST Inward Supply" else r["bill_date"],
+			r["name"],
+		)
+	)
+	totals = {"count": len(rows), **{h: flt(sum(r[h] for r in rows), 2) for h in HEADS}}
+	return {"rows": rows, "totals": totals}
+
+
+def _portal_only(gstins, inside) -> list[dict]:
+	result = []
+	for doc in frappe.get_all(
+		"GST Inward Supply",
+		filters={"company_gstin": ["in", gstins], "link_name": ["in", ["", None]]},
+		fields=[
+			"name", "bill_no", "bill_date", "supplier_name", "supplier_gstin", "company_gstin", "classification",
+			"return_period_2b", "sup_return_period", "is_downloaded_from_2b", "is_downloaded_from_ims",
+			"ims_action", "previous_ims_action", "itc_availability", "igst", "cgst", "sgst", "cess",
+		],
+	):  # fmt: skip
+		period = doc.return_period_2b if doc.is_downloaded_from_2b else doc.sup_return_period
+		if not (doc.is_downloaded_from_2b or doc.is_downloaded_from_ims) or not inside(period):
+			continue
+		result.append(
+			{
+				"doctype": "GST Inward Supply", "name": doc.name, "bill_no": doc.bill_no, "bill_date": str(doc.bill_date),
+				"posting_date": None, "supplier": doc.supplier_name, "supplier_gstin": doc.supplier_gstin,
+				"gstin": doc.company_gstin, "cls": doc.classification, "row_3b": None, "status": "Portal only",
+				"claimed_in": None, "source": None, "ic_period": None, "defer_reason": None, "defer_note": None,
+				"is_return": 0, "document": doc.name, "ims_action": doc.ims_action,
+				"portal_action": doc.previous_ims_action,
+				"period_2b": doc.return_period_2b if doc.is_downloaded_from_2b else None,
+				"itc_availability": doc.itc_availability, "step": None, "why": None, "ready_for": None,
+				**{h: flt(doc.get(h), 2) for h in HEADS},
+			}
+		)  # fmt: skip
+	return result
+
+
+def _tile(rows) -> dict:
+	return {"count": len(rows), **{h: flt(sum(r[h] for r in rows), 2) for h in HEADS}}
+
+
+def overview(gstin=None, from_period=None, to_period=None) -> dict:
+	"""Tiles per GSTIN and overall: Claimed, Ready, Unclaimed, Not claimable, Portal only; red and missing counts."""
+	from accounts_intelligence.gst import pull
+
+	gstins = _gstins(gstin)
+	tabs = {tab: claims(tab, gstin, from_period, to_period)["rows"] for tab in TABS}
+	reds = red.items(gstin)
+	gaps = missing.items(gstin)
+	status = {s.name: s for s in frappe.get_all("Accounts Intelligence GSTIN Status", fields=["*"])}
+
+	def tiles(select):
+		unclaimed = [r for r in tabs["Unclaimed"] if select(r)]
+		return {
+			"claimed": _tile([r for r in tabs["Claimed"] if select(r)]),
+			"ready": _tile([r for r in unclaimed if r["ready_for"]]),
+			"unclaimed": _tile([r for r in unclaimed if not r["ready_for"]]),
+			"not_claimable": _tile([r for r in tabs["Not claimable"] if select(r)]),
+			"portal_only": _tile([r for r in tabs["Portal only"] if select(r)]),
+		}
+
+	def red_counts(items):
+		return {
+			"current": sum(
+				1
+				for i in items
+				if i["section"] == "current" and not i["explained"] and i["severity"] == "red"
+			),
+			"earlier": sum(
+				1
+				for i in items
+				if i["section"] == "earlier" and not i["explained"] and i["severity"] == "red"
+			),
+			"amber": sum(1 for i in items if i["severity"] == "amber" and not i["explained"]),
+			"explained": sum(1 for i in items if i["explained"]),
+		}
+
+	result = []
+	for g in gstins:
+		s = status.get(g) or {}
+		result.append(
+			{
+				"gstin": g,
+				"state": _state(g),
+				"tiles": tiles(lambda r, g=g: r["gstin"] == g),
+				"red": red_counts([i for i in reds if i["gstin"] == g]),
+				"missing": sum(1 for i in gaps if i["gstin"] == g),
+				"session_valid": pull.session_valid(g),
+				"last_pull": str(s.get("last_pull") or "") or None,
+				"last_pull_result": s.get("last_pull_result"),
+				"last_ims_received": str(s.get("last_ims_received") or "") or None,
+			}
+		)
+	return {
+		"gstins": result,
+		"overall": {"tiles": tiles(lambda r: True), "red": red_counts(reds), "missing": len(gaps)},
+		"missing": gaps,
+	}
+
+
+def bill(doctype: str, name: str) -> dict:
+	"""The bill drawer: its register state, steps against its target period, document and history."""
+	if doctype not in gst.DOCTYPES:
+		frappe.throw(f"{doctype} is not a bill doctype")
+	row = bills.load(doctype, [name]).get(name)
+	if not row:
+		frappe.throw(f"{doctype} {name} not found")
+	doc = chain.inward_for(doctype, [name]).get(name)
+	result = _bill_row(doctype, row, doc)
+	target = target_period(row, doc)
+	result["target_period"] = target
+	result["controlled"] = bills.is_controlled(doctype, row)
+	result["steps"] = chain.steps(doctype, row, doc, target) if row.cls == bills.RD_B2B else []
+	result["refusal"] = (
+		chain.claim_refusal(doctype, row, doc, target) if row.ai_itc_status == gst.STATUS_UNCLAIMED else None
+	)
+	result["document"] = dict(doc) if doc else None
+	result["log"] = frappe.get_all(
+		"Accounts Intelligence GST Log",
+		filters={"reference_doctype": doctype, "documents": ["like", f'%"{name}"%']},
+		fields=["action", "result", "period", "user", "creation", "message"],
+		order_by="creation desc",
+		limit=20,
+	)
+	return result
+
+
+def ready_names(gstin: str, period: str) -> dict[str, list[str]]:
+	"""{doctype: [names]} of the GSTIN's unclaimed bills ready to claim in period."""
+	result = {}
+	for row in claims("Unclaimed", gstin=gstin, to_period=period, from_period="011900")["rows"]:
+		if row["ready_for"] == period:
+			result.setdefault(row["doctype"], []).append(row["name"])
+	return result
+
+
+def table4(gstin: str, period: str) -> dict:
+	"""GSTR-3B Table 4 from the register for the period, what claiming every ready bill would add, and the
+	filed-period record if there is one."""
+	from accounts_intelligence.gst import tieout
+
+	books = tieout.books(gstin, period)
+	ready = {ty: dict.fromkeys(HEADS, 0.0) for ty in tieout.ROWS_4A}
+	for doctype, names in ready_names(gstin, period).items():
+		for row in bills.load(doctype, names).values():
+			for h in HEADS:
+				ready[row.row_3b][h] = flt(ready[row.row_3b][h] + flt(row.itc.get(h)), 2)
+	record = frappe.db.get_value(
+		"Accounts Intelligence GST Period",
+		tieout.name_of(gstin, period),
+		["status", "locked", "source", "filed", "difference", "drift", "explanation", "arn"],
+		as_dict=True,
+	)
+	return {"gstin": gstin, "period": period, "books": books, "ready": ready, "record": record}
+
+
+def periods_list(gstin=None) -> list[dict]:
+	return frappe.get_all(
+		"Accounts Intelligence GST Period",
+		filters={"gstin": ["in", _gstins(gstin)]},
+		fields=[
+			"name",
+			"gstin",
+			"period",
+			"status",
+			"locked",
+			"source",
+			"difference",
+			"drift",
+			"explanation",
+			"last_checked",
+		],
+		order_by="gstin, period",
+	)
+
+
+def portal(gstin=None) -> list[dict]:
+	"""Per GSTIN: session, stamps and a month-by-month matrix of what has arrived."""
+	from accounts_intelligence.gst import pull
+
+	gaps = missing.items(gstin)
+	result = []
+	for g in _gstins(gstin):
+		logs = {
+			log.return_period: log
+			for log in frappe.get_all(
+				"GSTR Import Log",
+				filters={"gstin": g, "return_type": "GSTR2b"},
+				fields=["return_period", "data_not_found", "last_updated_on"],
+			)
+		}
+		returns = {
+			r.return_period: r
+			for r in frappe.get_all(
+				"GST Return Log",
+				filters={"gstin": g, "return_type": "GSTR3B"},
+				fields=["return_period", "filing_status", "acknowledgement_number"],
+			)
+		}
+		records = {
+			r.period: r.status
+			for r in frappe.get_all(
+				"Accounts Intelligence GST Period", filters={"gstin": g}, fields=["period", "status"]
+			)
+		}
+		months, period = [], gst.start_period()
+		latest = periods.latest_open_period()
+		while periods.key(period) <= periods.key(latest):
+			log, ret = logs.get(period), returns.get(period)
+			codes = sorted({i["code"] for i in gaps if i["gstin"] == g and i["period"] == period})
+			months.append(
+				{
+					"period": period,
+					"gstr2b": ("no data" if log.data_not_found else "downloaded") if log else ("missing" if "D1" in codes else "not due"),
+					"gstr3b": (
+						("filed" if ret.acknowledgement_number else "not verified")
+						if ret and ret.filing_status == "Filed"
+						else ("unknown" if "D2" in codes else "not due")
+					),
+					"figures": records.get(period),
+					"missing": codes,
+				}
+			)  # fmt: skip
+			period = periods.shift(period, 1)
+		credential = frappe.db.get_value(
+			"GST Credential",
+			{"gstin": g, "service": "Returns", "parenttype": "GST Settings"},
+			"session_expiry",
+		)
+		status = (
+			frappe.db.get_value(
+				"Accounts Intelligence GSTIN Status",
+				g,
+				["last_pull", "last_pull_result", "last_ims_received", "last_ims_upload"],
+				as_dict=True,
+			)
+			or {}
+		)
+		result.append(
+			{
+				"gstin": g, "state": _state(g), "session_valid": pull.session_valid(g),
+				"session_expiry": str(credential) if credential else None,
+				**{k: (str(v) if v else None) for k, v in status.items()},
+				"months": months,
+				"items": [i for i in gaps if i["gstin"] == g],
+			}
+		)  # fmt: skip
+	return result

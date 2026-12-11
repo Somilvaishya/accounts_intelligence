@@ -40,7 +40,15 @@ def is_server() -> bool:
 def check_app_permission() -> bool:
 	"""Whether the apps screen shows the tile: to anyone with one of the roles. It opens the dashboard, which
 	on a company site is the group server's (dashboard_url)."""
-	return _has(ROLES)
+	return _has(ROLES) or gst_viewer()
+
+
+def gst_viewer() -> bool:
+	"""GST control is on here and the user may see its pages (Accounts User or Manager, the app's roles)."""
+	from accounts_intelligence import gst
+	from accounts_intelligence.gst.api import VIEW_ROLES
+
+	return gst.enabled() and _has(VIEW_ROLES)
 
 
 def dashboard_url() -> str | None:
@@ -54,7 +62,10 @@ def dashboard_url() -> str | None:
 
 def page_access():
 	"""The /intelligence page's check. It is served on the group server only: a company site sends the user
-	to its server's dashboard, where they sign in, or a manager to the settings while it is not connected."""
+	to its server's dashboard, where they sign in, or a manager to the settings while it is not connected.
+	With GST control on, a company site serves the page itself for the GST section."""
+	if not is_server() and gst_viewer():
+		return
 	if not _has(ROLES):
 		frappe.throw(
 			_("You need the {0} or {1} role to open Accounts Intelligence.").format(USER_ROLE, MANAGER_ROLE),

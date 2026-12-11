@@ -183,3 +183,118 @@ def authenticate_otp(gstin: str, otp: str):
 	from india_compliance.gst_india.utils.gstr_utils import authenticate_otp as ic_authenticate_otp
 
 	return ic_authenticate_otp(gstin, otp)
+
+
+# ── dashboard ───────────────────────────────────────────────────────────────
+
+
+@frappe.whitelist(methods=["GET"])
+def dashboard_boot() -> dict:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import views
+
+	return views.boot()
+
+
+@frappe.whitelist(methods=["GET"])
+def overview(gstin: str | None = None, from_period: str | None = None, to_period: str | None = None) -> dict:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import views
+
+	return views.overview(gstin, from_period, to_period)
+
+
+@frappe.whitelist(methods=["GET"])
+def claims(
+	tab: str, gstin: str | None = None, from_period: str | None = None, to_period: str | None = None
+) -> dict:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import views
+
+	return views.claims(tab, gstin, from_period, to_period)
+
+
+@frappe.whitelist(methods=["GET"])
+def bill_detail(doctype: str, name: str) -> dict:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import views
+
+	return views.bill(doctype, name)
+
+
+@frappe.whitelist(methods=["GET"])
+def table4(gstin: str, period: str) -> dict:
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import views
+
+	return views.table4(gstin, period)
+
+
+@frappe.whitelist(methods=["GET"])
+def red_list(gstin: str | None = None) -> dict:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import red
+
+	items = red.items(gstin)
+	return {"items": items, "summary": red.summary(items)}
+
+
+@frappe.whitelist(methods=["GET"])
+def missing_data(gstin: str | None = None) -> list:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import missing
+
+	return missing.items(gstin)
+
+
+@frappe.whitelist(methods=["GET"])
+def filed_periods(gstin: str | None = None) -> list:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import views
+
+	return views.periods_list(gstin)
+
+
+@frappe.whitelist(methods=["GET"])
+def portal_status(gstin: str | None = None) -> list:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import views
+
+	return views.portal(gstin)
+
+
+# ── actions ─────────────────────────────────────────────────────────────────
+
+
+@frappe.whitelist(methods=["POST"])
+def claim(doctype: str, names: str | list, period: str) -> dict:
+	require(ACT_ROLES)
+	return register.claim(doctype, frappe.parse_json(names) if isinstance(names, str) else names, period)
+
+
+@frappe.whitelist(methods=["POST"])
+def unclaim(doctype: str, names: str | list) -> dict:
+	require(ACT_ROLES)
+	return register.unclaim(doctype, frappe.parse_json(names) if isinstance(names, str) else names)
+
+
+@frappe.whitelist(methods=["POST"])
+def defer(doctype: str, name: str, reason: str | None = None, note: str | None = None):
+	require(ACT_ROLES)
+	register.set_defer(doctype, name, reason or None, note)
+
+
+@frappe.whitelist(methods=["POST"])
+def claim_ready(gstin: str, period: str) -> dict:
+	"""Claim every bill of the GSTIN that is ready for period."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import views
+
+	result = {"claimed": [], "refused": {}}
+	for doctype, names in views.ready_names(gstin, period).items():
+		done = register.claim(doctype, names, period)
+		result["claimed"] += done["claimed"]
+		result["refused"].update(done["refused"])
+	return result
