@@ -32,6 +32,8 @@ def _range(from_period, to_period):
 
 
 def _gstins(gstin=None) -> list[str]:
+	if not gst.enabled():
+		return []
 	own = gst.company_gstins(gst.site_company())
 	return [gstin] if gstin in own else own
 
@@ -43,13 +45,16 @@ def boot() -> dict:
 
 	settings = frappe.get_cached_doc(gst.SETTINGS)
 	user_roles = set(frappe.get_roles())
-	company = gst.site_company()
+	# A site without GST control (the group server may not even have India Compliance) answers without
+	# touching anything of India Compliance's.
+	enabled = gst.enabled()
+	company = gst.site_company() if enabled else None
 	return {
-		"enabled": gst.enabled(),
+		"enabled": enabled,
 		"mode": settings.mode or "",
 		"company": company,
-		"gstins": [{"gstin": g, "state": _state(g)} for g in gst.company_gstins(company)],
-		"start_period": gst.start_period(),
+		"gstins": [{"gstin": g, "state": _state(g)} for g in gst.company_gstins(company)] if enabled else [],
+		"start_period": gst.start_period() if enabled else None,
 		"latest_period": periods.latest_open_period(),
 		"can_explain": bool(user_roles & set(EXPLAIN_ROLES)) or frappe.session.user == "Administrator",
 		"can_act": bool(user_roles & set(ACT_ROLES)) or frappe.session.user == "Administrator",
@@ -177,7 +182,7 @@ def _portal_only(gstins, inside) -> list[dict]:
 		filters={"company_gstin": ["in", gstins], "link_name": ["in", ["", None]]},
 		fields=[
 			"name", "bill_no", "bill_date", "supplier_name", "supplier_gstin", "company_gstin", "classification",
-			"return_period_2b", "sup_return_period", "is_downloaded_from_2b", "is_downloaded_from_ims",
+			"return_period_2b", "sup_return_period", "is_downloaded_from_2b", "is_downloaded_from_ims", "doc_type",
 			"ims_action", "previous_ims_action", "itc_availability", "igst", "cgst", "sgst", "cess",
 		],
 	):  # fmt: skip
@@ -194,7 +199,7 @@ def _portal_only(gstins, inside) -> list[dict]:
 				"portal_action": doc.previous_ims_action,
 				"period_2b": doc.return_period_2b if doc.is_downloaded_from_2b else None,
 				"itc_availability": doc.itc_availability, "step": None, "why": None, "ready_for": None,
-				**{h: flt(doc.get(h), 2) for h in HEADS},
+				**red.signed(doc),
 			}
 		)  # fmt: skip
 	return result

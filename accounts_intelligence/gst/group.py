@@ -8,6 +8,7 @@ import frappe
 from accounts_intelligence import roles
 from accounts_intelligence.gst import periods
 from accounts_intelligence.gst.gst_sync import CHAIN, HEADS, SUMMARY
+from accounts_intelligence.reconcile import _by_bill_no
 from accounts_intelligence.sync import ENTITY
 
 MONTHS = 12
@@ -89,24 +90,21 @@ def chain(a: str | None = None, b: str | None = None) -> dict:
 	filters = {}
 	if a and b:
 		filters = {"entity": ["in", [a, b]], "seller_pan": ["in", [a, b]]}
+	limit = 5000
 	rows = frappe.get_all(
-		CHAIN, filters=filters, fields=["*"], order_by="state desc, bill_date desc", limit=5000
+		CHAIN, filters=filters, fields=["*"], order_by="state desc, bill_date desc", limit=limit + 1
 	)
+	truncated = len(rows) > limit
+	rows = rows[:limit]
 	names = {e.name: e.company_name for e in frappe.get_all(ENTITY, fields=["name", "company_name"])}
-	sales = {
-		(t.entity, t.source_name)
-		for t in frappe.get_all(
-			"Accounts Intelligence Transaction",
-			filters={
-				"source_doctype": "Sales Invoice",
-				"is_cancelled": 0,
-				"source_name": ["in", [r.bill_no for r in rows if r.bill_no] or [""]],
-			},
-			fields=["entity", "source_name"],
-		)
-	}
 	result = []
+	sales = _sellers_invoices({r.seller_pan for r in rows})
 	for r in rows:
+		# The inter-company reconciliation's own bill-number pairing: spaces and case ignored, and "0262"
+		# names SI090126-0262 (a number after a separator).
+		sale = _by_bill_no(
+			frappe._dict(bill_no=r.bill_no, is_return=r.is_return), sales.get(r.seller_pan, {})
+		)
 		result.append(
 			{
 				"buyer": {"pan": r.entity, "name": names.get(r.entity)},
@@ -114,9 +112,24 @@ def chain(a: str | None = None, b: str | None = None) -> dict:
 				"bill": r.bill, "bill_no": r.bill_no, "bill_date": str(r.bill_date) if r.bill_date else None,
 				"supplier_gstin": r.supplier_gstin, "buyer_gstin": r.buyer_gstin,
 				**{h: r.get(h) for h in HEADS},
-				"matched_sale": r.bill_no if (r.seller_pan, r.bill_no) in sales else None,
+				"matched_sale": sale.name if sale else None,
 				"ims_action": r.ims_action, "period_2b": r.period_2b, "status": r.status, "claimed_in": r.claimed_in,
 				"step": r.step, "state": r.state,
 			}
 		)  # fmt: skip
-	return {"rows": result, "truncated": False}
+	return {"rows": result, "truncated": truncated}
+
+
+def _sellers_invoices(sellers) -> dict:
+	"""{seller PAN: {bill number without spaces, upper case: invoice}} of the synced sales invoices."""
+	result = {}
+	if not sellers:
+		return result
+	for t in frappe.get_all(
+		"Accounts Intelligence Transaction",
+		filters={"entity": ["in", list(sellers)], "source_doctype": "Sales Invoice", "is_cancelled": 0},
+		fields=["entity", "source_name", "is_return"],
+	):
+		key = "".join((t.source_name or "").split()).upper()
+		result.setdefault(t.entity, {})[key] = frappe._dict(name=t.source_name, is_return=t.is_return)
+	return result

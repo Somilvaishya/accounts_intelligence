@@ -53,7 +53,7 @@ class TestPull(GSTTestCase):
 
 	def test_no_session_no_call(self):
 		stack, m = self.mocks()
-		with stack:
+		with stack, patch.object(pull, "_returns_status"):
 			result = pull.pull(COMPANY_GSTIN)
 		self.assertEqual(result["skipped"], "no valid portal session")
 		for mock in m.values():
@@ -150,20 +150,6 @@ class TestPull(GSTTestCase):
 			pull.scheduled_pull()
 		self.assertEqual(one.call_count, 2)
 
-	def test_regenerate_needs_session_then_polls_and_downloads(self):
-		with self.assertRaisesRegex(frappe.ValidationError, "session"):
-			pull.regenerate_2b(COMPANY_GSTIN, this_period())
-		self.session()
-		stack, m = self.mocks()
-		api2b = m["api2b"].return_value
-		api2b.regenerate.return_value = frappe._dict(reference_id="REF1")
-		api2b.generation_status.side_effect = [frappe._dict(status_cd="IP"), frappe._dict(status_cd="P")]
-		with stack, patch.object(pull.time, "sleep"):
-			pull.regenerate_2b(COMPANY_GSTIN, this_period())
-		api2b.regenerate.assert_called_once_with(this_period())
-		self.assertEqual(api2b.generation_status.call_count, 2)
-		m["gstr2b"].assert_called_once_with(COMPANY_GSTIN, [this_period()])
-
 	def test_endpoints_need_act_roles(self):
 		frappe.set_user("Guest")
 		try:
@@ -182,3 +168,58 @@ class TestPull(GSTTestCase):
 			api.pull_now(COMPANY_GSTIN)
 		self.assertEqual(enqueue.call_args.kwargs["gstin"], COMPANY_GSTIN)
 		self.assertTrue(enqueue.call_args.kwargs["force"])
+
+	def test_filing_status_fetched_without_a_session(self):
+		"""Review M2-M5 #5: the returns check is public; it must not wait for a portal session."""
+		with patch("india_compliance.gst_india.utils.gstin_info.update_gstr_returns_info") as returns:
+			pull.pull(COMPANY_GSTIN, today="2026-12-20")
+		fys = {c.args[2] for c in returns.call_args_list}
+		self.assertEqual(
+			fys, {"2026-27"}
+		)  # every return from the start period (April 2026) is filed in FY 2026-27
+		self.assertTrue(frappe.db.get_value(STATUS, COMPANY_GSTIN, "last_returns_check"))
+
+	def test_unreadable_return_fetched_at_most_daily(self):
+		"""Review M2-M5 #6: a format the parser cannot read must not be fetched (and billed) every hour."""
+		self.session()
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "return_period": "102026",
+			 "filing_status": "Filed", "acknowledgement_number": "AA"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		stack, m = self.mocks(retsum_data={"unexpected": "shape"})
+		with stack:
+			pull.pull(COMPANY_GSTIN, today="2026-12-20")
+			pull.pull(COMPANY_GSTIN, today="2026-12-20")
+		self.assertEqual(m["api3b"].call_count, 1)
+
+	def test_regenerate_is_polled_by_the_scheduler(self):
+		"""Review M2-M5 #8: regeneration can take long; it is followed by a job, not a sleeping request."""
+		self.session()
+		stack, m = self.mocks()
+		api2b = m["api2b"].return_value
+		api2b.regenerate.return_value = frappe._dict(reference_id="REF1")
+		with stack:
+			pull.regenerate_2b(COMPANY_GSTIN, this_period())
+			self.assertEqual(frappe.db.get_value(STATUS, COMPANY_GSTIN, "regen_reference"), "REF1")
+			api2b.generation_status.return_value = frappe._dict(status_cd="IP")
+			pull.poll_regenerations()
+			m["gstr2b"].assert_not_called()
+			api2b.generation_status.return_value = frappe._dict(status_cd="P")
+			pull.poll_regenerations()
+		m["gstr2b"].assert_called_once_with(COMPANY_GSTIN, [this_period()])
+		self.assertFalse(frappe.db.get_value(STATUS, COMPANY_GSTIN, "regen_reference"))
+
+	def test_regenerate_gives_up_after_35_minutes(self):
+		self.session()
+		stack, m = self.mocks()
+		api2b = m["api2b"].return_value
+		api2b.regenerate.return_value = frappe._dict(reference_id="REF1")
+		api2b.generation_status.return_value = frappe._dict(status_cd="IP")
+		with stack:
+			pull.regenerate_2b(COMPANY_GSTIN, this_period())
+			frappe.db.set_value(
+				STATUS, COMPANY_GSTIN, "regen_requested_on", add_to_date(now_datetime(), minutes=-40)
+			)
+			pull.poll_regenerations()
+		self.assertFalse(frappe.db.get_value(STATUS, COMPANY_GSTIN, "regen_reference"))
+		self.assertIn("still in progress", frappe.db.get_value(STATUS, COMPANY_GSTIN, "last_pull_result"))

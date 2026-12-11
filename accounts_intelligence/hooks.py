@@ -281,6 +281,8 @@ scheduler_events = {
 		# GST claim register: set India Compliance's ITC Claim Period back to the register's value wherever it
 		# drifted (gst/coupling.py).
 		"*/10 * * * *": ["accounts_intelligence.gst.coupling.scheduled_sweep"],
+		# Follow asked-for GSTR-2B regenerations and download when ready (gst/pull.py).
+		"*/2 * * * *": ["accounts_intelligence.gst.pull.poll_regenerations"],
 	},
 	# GST portal pulls through India Compliance, when "Pull from GST Portal" is on (gst/pull.py).
 	"hourly_long": ["accounts_intelligence.gst.pull.scheduled_pull"],

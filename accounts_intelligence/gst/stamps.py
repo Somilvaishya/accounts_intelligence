@@ -36,6 +36,17 @@ def stamp(gstin: str, field: str):
 
 
 def on_inward_update(doc, method=None):
-	"""GST Inward Supply on_update: a row from an IMS download stamps its GSTIN."""
-	if doc.get("is_downloaded_from_ims") and gst.enabled():
-		stamp(doc.company_gstin, "last_ims_received")
+	"""GST Inward Supply on_update: a row an IMS download created or changed stamps its GSTIN. A row saved by a
+	GSTR-2B download (its IMS values unchanged) does not. Never stops India Compliance's own save."""
+	try:
+		if not doc.get("is_downloaded_from_ims") or not gst.enabled():
+			return
+		before = doc.get_doc_before_save()
+		if (
+			before is None
+			or not before.get("is_downloaded_from_ims")
+			or before.get("previous_ims_action") != doc.get("previous_ims_action")
+		):
+			stamp(doc.company_gstin, "last_ims_received")
+	except Exception:
+		frappe.log_error(title="Accounts Intelligence: GSTIN stamp failed", defer_insert=True)

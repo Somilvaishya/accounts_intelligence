@@ -158,6 +158,15 @@ def _bills(ctx, doctype, status, docstatus):
 	return bills.load(doctype, names), chain.inward_for(doctype, names)
 
 
+CREDIT_NOTES = ("Credit Note", "ISD Credit Note")
+
+
+def signed(doc) -> dict:
+	"""A supplier document's tax per head with our sign: India Compliance keeps credit notes positive."""
+	sign = -1 if doc.get("doc_type") in CREDIT_NOTES else 1
+	return {h: flt(sign * flt(doc.get(h)), 2) for h in HEADS}
+
+
 def _doc(inward):
 	return inward.get("bill_no") or inward.get("name")
 
@@ -219,10 +228,12 @@ def _claimed(ctx, doctype) -> list[dict]:
 					f"Leave {_doc(doc)} out of GSTR-3B {reached} (or reverse it in 4B).",
 					document=doc.name,
 				)
-			diffs = [h for h in HEADS if abs(flt(row.itc.get(h)) - flt(doc.get(h))) >= ctx.tolerance]
+			# GSTR-2B shows the supplier's whole tax: compare it with the bill's whole tax, ineligible items too
+			portal = signed(doc)
+			diffs = [h for h in HEADS if abs(flt(row.tax.get(h)) - portal[h]) >= ctx.tolerance]
 			if diffs:
 				text = ", ".join(
-					f"{HEAD_LABEL[h]} books {flt(row.itc.get(h)):.2f} vs GSTR-2B {flt(doc.get(h)):.2f}"
+					f"{HEAD_LABEL[h]} books {flt(row.tax.get(h)):.2f} vs GSTR-2B {portal[h]:.2f}"
 					for h in diffs
 				)
 				add(
@@ -260,7 +271,8 @@ def _unclaimed(ctx, doctype) -> list[dict]:
 		doc = inward.get(name)
 		if doc and doc.is_downloaded_from_2b and doc.return_period_2b and doc.itc_availability != "No":
 			reached = periods.return_period(gstin, doc.return_period_2b)
-			if ctx.in_scope(reached) and periods.is_filed(gstin, reached) and not row.ai_itc_defer_reason:
+			reason = row.ai_itc_defer_reason if row.ai_itc_defer_reason != gst.AWAITING_PORTAL else None
+			if ctx.in_scope(reached) and periods.is_filed(gstin, reached) and not reason:
 				out.append(
 					_item(
 						ctx, "R5", gstin, reached, doctype, name,
@@ -309,7 +321,7 @@ def _documents(ctx) -> list[dict]:
 		gstin = doc.company_gstin
 		in_2b = doc.is_downloaded_from_2b and doc.return_period_2b
 		period_2b = periods.return_period(gstin, doc.return_period_2b) if in_2b else None
-		amounts = {h: doc.get(h) for h in HEADS}
+		amounts = signed(doc)
 
 		def add(code, period, message, action, **kw):
 			out.append(_item(ctx, code, gstin, period, INWARD, doc.name, message, action, document=doc.name,
@@ -354,7 +366,6 @@ def _documents(ctx) -> list[dict]:
 			doc.classification in CREDIT_NOTE_CLASSES
 			and doc.doc_type == "Credit Note"
 			and doc.ims_action == "Accepted"
-			and doc.itc_reduction_required
 		):
 			period = period_2b or (
 				periods.return_period(gstin, doc.sup_return_period)
@@ -434,7 +445,8 @@ def _credit_note(ctx, doc, period, originals, add) -> list:
 		return []
 	claimed = originals[doc.link_name] == gst.STATUS_CLAIMED
 	expected = {h: abs(flt(doc.get(h))) if claimed else 0 for h in HEADS}
-	declared = {h: flt(doc.get(f"declared_{h}")) for h in HEADS}
+	# without the supplier's reduction flag nothing was declared
+	declared = {h: flt(doc.get(f"declared_{h}")) if doc.itc_reduction_required else 0.0 for h in HEADS}
 	diffs = [h for h in HEADS if abs(declared[h] - expected[h]) >= ctx.tolerance]
 	if diffs:
 		text = ", ".join(

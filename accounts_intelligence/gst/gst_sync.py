@@ -100,6 +100,7 @@ def snapshot(company, parties) -> dict:
 				"bill_date": row["bill_date"],
 				"supplier_gstin": row["supplier_gstin"],
 				"buyer_gstin": row["gstin"],
+				"is_return": row["is_return"],
 				**{h: row[h] for h in HEADS},
 				"ims_action": row["ims_action"],
 				"period_2b": row["period_2b"],
@@ -132,6 +133,9 @@ def send(settings, state, companies, parties, post) -> list:
 	digest = hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
 	if state.get("gst") == digest and state.get("gst_on") == today():
 		return []
+	# Only this company's own GSTINs (the server refuses any other PAN's).
+	payload["summary"] = [r for r in payload["summary"] if (r["gstin"] or "")[2:12] == pan]
+	payload["chain"] = [r for r in payload["chain"] if (r["buyer_gstin"] or "")[2:12] == pan]
 	notes = post(settings, gst=payload)
 	state.update(gst=digest, gst_on=today())
 	return notes
@@ -169,6 +173,8 @@ def _period(value, allow_none=False):
 
 def _summary_row(entity, row, received) -> dict:
 	gstin = plain(row["gstin"], 15)
+	if gstin[2:12] != entity:
+		raise ValueError(f"GSTIN {gstin} is not of this company's PAN")
 	period = _period(row["period"])
 	codes = [c for c in row.get("missing") or [] if isinstance(c, str) and len(c) == 2 and c[0] == "D"]
 	if row.get("tie") not in TIE:
@@ -208,11 +214,14 @@ def _chain_row(entity, row) -> dict:
 		"period_2b": _period(row.get("period_2b"), allow_none=True),
 		"status": plain(row.get("status"), 20),
 		"claimed_in": _period(row.get("claimed_in"), allow_none=True),
-		"step": int(row["step"]) if row.get("step") is not None else None,
+		"step": int(row["step"]) if row.get("step") is not None and 0 <= int(row["step"]) <= 9 else None,
+		"is_return": 1 if row.get("is_return") else 0,
 		"state": row["state"] if row.get("state") in ("ok", "red") else "ok",
 	}
 	if not values["bill"] or not values["seller_pan"]:
 		raise ValueError("bill or seller is missing")
+	if (values["buyer_gstin"] or "")[2:12] != entity:
+		raise ValueError("the buyer GSTIN is not of this company's PAN")
 	values["name"] = hashlib.sha256(f"{entity}|{values['bill']}".encode()).hexdigest()[:20]
 	return values
 

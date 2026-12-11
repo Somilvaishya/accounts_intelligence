@@ -101,6 +101,27 @@ def filed_periods(gstin: str) -> set[str]:
 	return value
 
 
+def filing_date(gstin: str, period: str):
+	"""When India Compliance shows the GSTIN's GSTR-3B for period filed, or None."""
+	cache = _cache()
+	key = ("filing_date", gstin)
+	if cache is not None and key in cache:
+		dates = cache[key]
+	else:
+		dates = dict(
+			frappe.get_all(
+				"GST Return Log",
+				filters={"gstin": gstin, "return_type": "GSTR3B", "filing_status": "Filed"},
+				fields=["return_period", "filing_date"],
+				as_list=True,
+			)
+		)
+		if cache is not None:
+			cache[key] = dates
+	value = dates.get(period)
+	return getdate(value) if value else None
+
+
 def is_filed(gstin: str, period: str) -> bool:
 	return period in filed_periods(gstin)
 

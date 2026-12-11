@@ -204,3 +204,27 @@ class TestTieout(GSTTestCase):
 	def test_unfiled_period_has_no_record(self):
 		self.assertIsNone(tieout.check(COMPANY_GSTIN, this_period()))
 		self.assertFalse(frappe.db.exists(PERIOD_DOC, f"{COMPANY_GSTIN}-{this_period()}"))
+
+	def test_reopened_period_can_be_locked_again(self):
+		"""Review M2-M5 #7."""
+		self.claim()
+		self.file()
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 9, 0)))
+		tieout.reopen(COMPANY_GSTIN, this_period())
+		api.lock_period(COMPANY_GSTIN, this_period())
+		self.assertEqual((self.record().status, self.record().locked), ("Tied", 1))
+
+	def test_manual_figures_do_not_replace_portal_figures(self):
+		self.claim()
+		self.file()
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 7, 0)))  # from the portal: a gap
+		with self.assertRaisesRegex(frappe.ValidationError, "portal"):
+			api.set_filed_figures(COMPANY_GSTIN, this_period(), {"4A": {"OTH": {"cgst": 9, "sgst": 9}}})
+
+	def test_cancelled_claimed_bill_shows_as_drift(self):
+		bill = self.claim()
+		self.file()
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 9, 0)))
+		self.reload(bill).cancel()  # locked: the claim stays, the books lose it
+		tieout.check(COMPANY_GSTIN, this_period())
+		self.assertEqual(next(i for i in red.items() if i["code"] == "R14")["amounts"]["cgst"], -9)

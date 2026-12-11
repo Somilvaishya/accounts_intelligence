@@ -56,6 +56,7 @@ def _refusal(bill=None, inward="default", period=P):
 class TestChain(GSTTestCase):
 	def setUp(self):
 		frappe.db.set_single_value(gst.SETTINGS, "gst_start_period", "042026")
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN, "return_type": "GSTR3B"})
 
 	def test_full_chain_allowed(self):
 		self.assertIsNone(_refusal())
@@ -249,3 +250,16 @@ class TestChain(GSTTestCase):
 		with patch.object(periods, "today", return_value=getdate("2026-11-15")):
 			self.assertIsNone(_refusal(bill=bill, inward=None, period=EARLIER))
 			self.assertIn("16(4)", _refusal(bill=bill, inward=None, period=P))
+
+	def test_16_4_claim_into_a_period_filed_in_time_is_allowed_after_the_deadline(self):
+		"""Review M2-M5 #1: correcting the register of a return filed by 30 November stays possible later."""
+		bill = _bill(posting_date="2025-05-10", cls=bills.RCM_UNREGISTERED)
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN, "return_type": "GSTR3B"})
+		for period, filed_on in (("092026", "2026-10-20"), ("102026", "2026-12-05")):
+			frappe.get_doc(
+				{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "return_period": period,
+				 "filing_status": "Filed", "acknowledgement_number": "AA", "filing_date": filed_on}
+			).insert(ignore_permissions=True)  # fmt: skip
+		with patch.object(periods, "today", return_value=getdate("2026-12-11")):
+			self.assertIsNone(_refusal(bill=bill, inward=None, period="092026"))
+			self.assertIn("16(4)", _refusal(bill=bill, inward=None, period="102026"))  # filed after 30 Nov

@@ -1,17 +1,18 @@
 """Portal pulls through India Compliance's own functions (spec section 10). No GSTN client of our own.
 
-Every hour, when "Pull from GST Portal" is on, for each GSTIN of the company with a valid portal session:
+Every hour, when "Pull from GST Portal" is on, for each GSTIN of the company:
+	status       GSTR-3B filing status from the public returns check (no login needed), once a day, for every
+	             financial year from the GST start period
+and, only with a portal session valid for at least ten more minutes:
 	IMS          downloaded when the last IMS row is older than the refresh interval (or when forced)
 	GSTR-2B      every due period never downloaded, and each open period's again once a day
 	reconcile    India Compliance's IMS and purchase reconcilers (its own nightly job does not reconcile)
-	GSTR-3B      filed figures (RETSUM) of every filed period not yet tied out, then tied out
-	status       GSTR-3B filing status from the public returns check, once a day
-A call made with an expired session makes India Compliance wipe the saved login, so nothing is called unless
-the session is valid for at least ten more minutes. Each step's failure is recorded and the next step runs;
-one GSTIN's failure never stops another's.
+	GSTR-3B      filed figures (RETSUM) of every filed period not yet tied out, at most once a day each
+A call made with an expired session makes India Compliance wipe the saved login, so nothing that needs the
+session is called without it. Each step's failure is recorded and the next step runs; one GSTIN's failure
+never stops another's. A GSTR-2B regeneration is asked for at once and followed by a job every two minutes
+for up to 35 minutes (India Compliance's own screen waits about as long).
 """
-
-import time
 
 import frappe
 from frappe import _
@@ -21,8 +22,9 @@ from accounts_intelligence import gst
 from accounts_intelligence.gst import periods, register, stamps
 
 STATUS = "Accounts Intelligence GSTIN Status"
+PERIOD = "Accounts Intelligence GST Period"
 SESSION_MARGIN_MINUTES = 10
-POLL_SECONDS = (5, 10, 15, 30, 60, 60)
+REGENERATION_MINUTES = 35
 
 
 def session_valid(gstin: str) -> bool:
@@ -40,9 +42,13 @@ def session_valid(gstin: str) -> bool:
 	)
 
 
+def pulls_enabled() -> bool:
+	return gst.enabled() and bool(cint(frappe.db.get_single_value(gst.SETTINGS, "gst_pull_enabled")))
+
+
 def scheduled_pull():
 	"""Hourly: every GSTIN of the company, each on its own."""
-	if not gst.enabled() or not cint(frappe.db.get_single_value(gst.SETTINGS, "gst_pull_enabled")):
+	if not pulls_enabled():
 		return
 	for gstin in gst.company_gstins(gst.site_company()):
 		try:
@@ -57,9 +63,6 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 	"""Fetch what the GSTIN's portal data is missing. Returns {"done": [steps], "errors": {step: message}}."""
 	if not gst.enabled():
 		return {"skipped": "GST control is off"}
-	if not session_valid(gstin):
-		_record(gstin, "Skipped: no valid portal session.")
-		return {"skipped": "no valid portal session"}
 	today = getdate(today) if today else getdate()
 	company = gst.site_company()
 	result = {"done": [], "errors": {}}
@@ -73,6 +76,12 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 			result["errors"][name] = str(e) or type(e).__name__
 			frappe.log_error(title=f"Accounts Intelligence: GST pull step {name} failed for {gstin}")
 
+	if _returns_check_due(gstin):
+		step("filing status", _returns_status, company, gstin, today)
+	if not session_valid(gstin):
+		_record(gstin, "Portal steps skipped: no valid portal session.")
+		return {**result, "skipped": "no valid portal session"}
+
 	if force or _ims_stale(gstin):
 		step("ims", _download_ims, gstin)
 	wanted = _2b_periods(gstin, today)
@@ -80,10 +89,8 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 		step("gstr2b", _download_2b, gstin, wanted)
 	step("reconcile ims", _reconcile_ims, company, gstin)
 	step("reconcile 2b", _reconcile_2b, company, gstin, periods.to_date(gst.start_period()), today)
-	for period in _filed_without_figures(gstin):
+	for period in _filed_to_fetch(gstin):
 		step(f"gstr3b {period}", _fetch_filed, gstin, period)
-	if _returns_check_due(gstin):
-		step("filing status", _returns_status, company, gstin)
 
 	message = "Done: " + ", ".join(result["done"]) if result["done"] else "Nothing to fetch."
 	if result["errors"]:
@@ -167,20 +174,25 @@ def _reconcile_2b(company, gstin, from_date, to_date):
 		reconciler.reconcile(row["original"], row["amended"])
 
 
-def _filed_without_figures(gstin) -> list[str]:
+def _filed_to_fetch(gstin) -> list[str]:
+	"""Filed periods from the start period without readable filed figures (or reopened), not tried in a day."""
 	start = periods.key(gst.start_period())
-	have = {
-		r.period
-		for r in frappe.get_all(
-			"Accounts Intelligence GST Period",
-			filters={"gstin": gstin, "status": ["not in", ["Awaiting filed data", "Unreadable"]]},
-			fields=["period"],
-		)
+	records = {
+		r.period: r
+		for r in frappe.get_all(PERIOD, filters={"gstin": gstin}, fields=["period", "status", "last_fetch"])
 	}
-	return sorted(
-		(p for p in periods.filed_periods(gstin) if periods.key(p) >= start and p not in have),
-		key=periods.key,
-	)
+	day_ago = add_days(now_datetime(), -1)
+	wanted = []
+	for period in sorted(periods.filed_periods(gstin), key=periods.key):
+		if periods.key(period) < start:
+			continue
+		record = records.get(period)
+		if record and record.status not in ("Awaiting filed data", "Unreadable", "Reopened"):
+			continue
+		if record and record.last_fetch and get_datetime(record.last_fetch) > day_ago:
+			continue
+		wanted.append(period)
+	return wanted
 
 
 def _fetch_filed(gstin, period):
@@ -188,6 +200,13 @@ def _fetch_filed(gstin, period):
 
 	from accounts_intelligence.gst import tieout
 
+	name = tieout.name_of(gstin, period)
+	if not frappe.db.exists(PERIOD, name):
+		frappe.get_doc(
+			{"doctype": PERIOD, "gstin": gstin, "period": period, "status": "Awaiting filed data"}
+		).insert(ignore_permissions=True)
+	# Recorded before the call: a failing or unreadable return is tried again the next day, not every hour.
+	frappe.db.set_value(PERIOD, name, "last_fetch", now_datetime(), update_modified=False)
 	response = taxpayer_returns.GSTR3bAPI(company_gstin=gstin, return_period=period).get_data()
 	if isinstance(response, dict) and response.get("error_type"):
 		raise frappe.ValidationError(f"GSTR-3B {period}: {response.get('error_type')}")
@@ -199,40 +218,96 @@ def _returns_check_due(gstin) -> bool:
 	return not last or get_datetime(last) < add_days(now_datetime(), -1)
 
 
-def _returns_status(company, gstin):
-	from india_compliance.gst_india.utils.gstin_info import update_gstr_returns_info
+def _returns_status(company, gstin, today):
+	"""India Compliance's public returns check for every financial year a return from the start period is filed in."""
+	from india_compliance.gst_india.utils.gstin_info import get_fy, update_gstr_returns_info
 
-	update_gstr_returns_info(company, gstin)
+	years, period = [], gst.start_period()
+	latest = periods.period_of(today)
+	while periods.key(period) <= periods.key(latest):
+		fy = get_fy(period)
+		if fy not in years:
+			years.append(fy)
+		period = periods.shift(period, 1)
+	for fy in years:
+		update_gstr_returns_info(company, gstin, fy)
 	stamps.stamp(gstin, "last_returns_check")
 
 
+# ── GSTR-2B regeneration ────────────────────────────────────────────────────
+
+
 def regenerate_2b(gstin: str, period: str):
-	"""Regenerate GSTR-2B (after an IMS upload), wait for the portal, then download it again. Background job."""
+	"""Ask the portal to regenerate GSTR-2B (after an IMS upload). poll_regenerations downloads it when ready."""
 	if not session_valid(gstin):
 		frappe.throw(_("No valid GST portal session for {0}: log in with the OTP first.").format(gstin))
 	from india_compliance.gst_india.api_classes import taxpayer_returns
 
-	api = taxpayer_returns.GSTR2bAPI(gstin)
-	response = api.regenerate(period) or {}
+	response = taxpayer_returns.GSTR2bAPI(gstin).regenerate(period) or {}
 	reference = response.get("reference_id")
 	if not reference:
 		frappe.throw(_("GSTR-2B {0} regeneration was not accepted by the portal.").format(period))
-	for seconds in POLL_SECONDS:
-		time.sleep(seconds)
-		status = api.generation_status(reference) or {}
-		if status.get("status_cd") == "IP":
-			continue
-		if status.get("status_cd") == "P":
-			_download_2b(gstin, [period])
-			register.log(
-				"Pull",
-				None,
-				[],
-				period=period,
-				message=f"{gstin}: GSTR-2B {period} regenerated and downloaded",
-			)
-			return
-		frappe.throw(
-			_("GSTR-2B {0} regeneration failed: {1}").format(period, status.get("err_msg") or status)
+	stamps.stamp(gstin, "last_pull")
+	frappe.db.set_value(
+		STATUS,
+		gstin,
+		{"regen_reference": reference, "regen_period": period, "regen_requested_on": now_datetime()},
+		update_modified=False,
+	)
+	register.log("Pull", None, [], period=period, message=f"{gstin}: GSTR-2B {period} regeneration asked for")
+
+
+def poll_regenerations():
+	"""Every two minutes: follow each asked-for regeneration; download when ready, give up after 35 minutes."""
+	if not gst.enabled():
+		return
+	from india_compliance.gst_india.api_classes import taxpayer_returns
+
+	for row in frappe.get_all(
+		STATUS,
+		filters={"regen_reference": ["is", "set"]},
+		fields=["name", "regen_reference", "regen_period", "regen_requested_on"],
+	):
+		gstin, period = row.name, row.regen_period
+		expired = get_datetime(row.regen_requested_on) < add_to_date(
+			now_datetime(), minutes=-REGENERATION_MINUTES
 		)
-	frappe.throw(_("GSTR-2B {0} regeneration is still in progress; download it later.").format(period))
+		try:
+			status = {}
+			if session_valid(gstin):
+				status = taxpayer_returns.GSTR2bAPI(gstin).generation_status(row.regen_reference) or {}
+			code = status.get("status_cd")
+			if code == "P":
+				_download_2b(gstin, [period])
+				_finish(gstin, period, f"GSTR-2B {period} regenerated and downloaded.")
+			elif code not in (None, "IP"):
+				_finish(
+					gstin, period, f"GSTR-2B {period} regeneration failed: {status.get('err_msg') or code}."
+				)
+			elif expired:
+				_finish(
+					gstin,
+					period,
+					f"GSTR-2B {period} regeneration is still in progress after 35 minutes; download it later.",
+				)
+		except Exception:
+			frappe.log_error(title=f"Accounts Intelligence: GSTR-2B regeneration check failed for {gstin}")
+			if expired:
+				_finish(
+					gstin, period, f"GSTR-2B {period} regeneration could not be followed. See the Error Log."
+				)
+
+
+def _finish(gstin, period, message):
+	frappe.db.set_value(
+		STATUS,
+		gstin,
+		{
+			"regen_reference": None,
+			"regen_period": None,
+			"regen_requested_on": None,
+			"last_pull_result": message,
+		},
+		update_modified=False,
+	)
+	register.log("Pull", None, [], period=period, message=f"{gstin}: {message}")

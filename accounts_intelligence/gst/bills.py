@@ -87,7 +87,9 @@ def load(doctype: str, names) -> dict[str, frappe._dict]:
 	itc = _itc(doctype, [r.name for r in rows], {r.name: r for r in rows})
 	for row in rows:
 		row.doctype = doctype
-		row.itc = itc.get(row.name) or dict.fromkeys(HEADS, 0)
+		found = itc.get(row.name) or {}
+		row.itc = {h: found.get(h, 0) for h in HEADS}
+		row.tax = found.get("tax") or dict.fromkeys(HEADS, 0)
 		row.cls = classify(doctype, row)
 		row.row_3b = row_3b(doctype, row)
 		result[row.name] = row
@@ -106,24 +108,41 @@ def _itc(doctype: str, names: list[str], rows: dict) -> dict[str, dict]:
 		by_parent = {}
 		for tax in taxes:
 			by_parent.setdefault(tax.parent, []).append(tax)
-		return {name: isd_itc(rows[name], by_parent.get(name, [])) for name in names}
+		return {
+			name: {
+				**isd_itc(rows[name], by_parent.get(name, [])),
+				"tax": isd_itc({}, by_parent.get(name, [])),
+			}
+			for name in names
+		}
 
 	table = ITEM_TABLE[doctype]
+	eligible = "ifnull(is_ineligible_for_itc, 0) = 0"
 	sums = frappe.db.sql(
 		f"""
 		select parent,
-			sum(igst_amount) as igst,
-			sum(cgst_amount) as cgst,
-			sum(sgst_amount) as sgst,
-			sum(ifnull(cess_amount, 0) + ifnull(cess_non_advol_amount, 0)) as cess
+			sum(case when {eligible} then igst_amount else 0 end) as igst,
+			sum(case when {eligible} then cgst_amount else 0 end) as cgst,
+			sum(case when {eligible} then sgst_amount else 0 end) as sgst,
+			sum(case when {eligible} then ifnull(cess_amount, 0) + ifnull(cess_non_advol_amount, 0) else 0 end) as cess,
+			sum(igst_amount) as tax_igst,
+			sum(cgst_amount) as tax_cgst,
+			sum(sgst_amount) as tax_sgst,
+			sum(ifnull(cess_amount, 0) + ifnull(cess_non_advol_amount, 0)) as tax_cess
 		from `tab{table}`
-		where parenttype = %(doctype)s and parent in %(names)s and ifnull(is_ineligible_for_itc, 0) = 0
+		where parenttype = %(doctype)s and parent in %(names)s
 		group by parent
 		""",
 		{"doctype": doctype, "names": names},
 		as_dict=True,
 	)
-	return {s.parent: {h: flt(s[h], 2) for h in HEADS} for s in sums}
+	return {
+		s.parent: {
+			**{h: flt(s[h], 2) for h in HEADS},
+			"tax": {h: flt(s[f"tax_{h}"], 2) for h in HEADS},
+		}
+		for s in sums
+	}
 
 
 def isd_itc(row, taxes) -> dict:

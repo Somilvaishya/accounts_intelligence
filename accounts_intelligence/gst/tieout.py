@@ -150,7 +150,7 @@ def books(gstin: str, period: str) -> dict:
 				"company_gstin": gstin,
 				"ai_itc_status": gst.STATUS_CLAIMED,
 				"ai_itc_claimed_in": period,
-				"docstatus": ["in", [1, 2]],
+				"docstatus": 1,  # a claimed bill cancelled after the lock shows as drift
 			},
 			pluck="name",
 		)
@@ -273,8 +273,26 @@ def store_filed(gstin: str, period: str, data, source: str = "Portal"):
 
 
 def set_filed_figures(gstin: str, period: str, figures: dict):
-	"""Table 4 typed from the filed return (when it cannot be fetched from the portal)."""
+	"""Table 4 typed from the filed return (when it cannot be fetched from the portal). Figures that came from
+	the portal are not replaced by typed ones unless the period was reopened or could not be read."""
+	doc = _record(gstin, period)
+	if doc.source == "Portal" and doc.status not in ("Reopened", "Unreadable", "Awaiting filed data"):
+		frappe.throw(
+			_(
+				"The filed figures of GSTR-3B {0} came from the portal; reopen the period to replace them."
+			).format(period)
+		)
 	return store_filed(gstin, period, to_gstn(figures), source="Manual")
+
+
+def relock(gstin: str, period: str):
+	"""Tie a reopened period out again with the filed figures it already has."""
+	doc = frappe.get_doc(DOCTYPE, name_of(gstin, period))
+	if doc.status != "Reopened":
+		frappe.throw(_("Only a reopened period can be locked again; this one is {0}.").format(doc.status))
+	doc.status = "Awaiting filed data"
+	doc.save(ignore_permissions=True)
+	return check(gstin, period)
 
 
 def explain(gstin: str, period: str, note: str):
@@ -319,11 +337,17 @@ def recheck(pairs):
 
 
 def check_all():
-	"""Daily: every filed period of the company from the GST start period."""
+	"""Daily: every filed period of the company from the GST start period, each on its own."""
 	if not gst.enabled():
 		return
 	start = periods.key(gst.start_period())
 	for gstin in gst.company_gstins(gst.site_company()):
 		for period in sorted(periods.filed_periods(gstin), key=periods.key):
-			if periods.key(period) >= start:
+			if periods.key(period) < start:
+				continue
+			try:
 				check(gstin, period)
+				frappe.db.commit()  # one failure does not undo the others
+			except Exception:
+				frappe.db.rollback()
+				frappe.log_error(title=f"Accounts Intelligence: tie-out of {gstin} {period} failed")

@@ -85,3 +85,33 @@ class TestAPI(GSTTestCase):
 		doc = self.unbilled()
 		frappe.set_user(_user("ai-gst-manager@example.com", ["Accounts Manager"]))
 		self.assertTrue(api.explain("R6", INWARD, doc.name, "Accepted risk", "x"))
+
+	def test_generic_explain_refuses_r13_and_d_codes(self):
+		doc = self.unbilled()
+		for rule in ("R13", "D1"):
+			with self.assertRaises(frappe.ValidationError):
+				api.explain(rule, INWARD, doc.name, "Other", "x")
+
+	def test_boot_when_control_is_off_does_not_touch_india_compliance(self):
+		"""Review M2-M5 #10: the group server may have no India Compliance."""
+		from unittest.mock import patch
+
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)
+		with patch.object(gst, "company_gstins", side_effect=RuntimeError("no gstin column")):
+			boot = api.dashboard_boot()
+		self.assertFalse(boot["enabled"])
+		self.assertEqual(boot["gstins"], [])
+
+	def test_portal_endpoints_refused_when_pulls_are_off(self):
+		"""Review M2-M5 #4: nothing reaches the GST portal unless Pull from GST Portal is on."""
+		from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN
+
+		frappe.db.set_single_value(gst.SETTINGS, "gst_pull_enabled", 0)
+		for call in (
+			lambda: api.pull_now(COMPANY_GSTIN),
+			lambda: api.regenerate_2b(COMPANY_GSTIN, this_period()),
+			lambda: api.request_otp(COMPANY_GSTIN),
+			lambda: api.authenticate_otp(COMPANY_GSTIN, "123456"),
+		):
+			with self.assertRaisesRegex(frappe.ValidationError, "Pull from GST Portal"):
+				call()

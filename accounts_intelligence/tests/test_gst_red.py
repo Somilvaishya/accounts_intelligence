@@ -289,3 +289,54 @@ class TestRed(GSTTestCase):
 		self.assertEqual(summary["R6"]["current"]["count"], 1)
 		self.assertEqual(summary["R6"]["current"]["cgst"], 9)
 		self.assertEqual(summary["R6"]["current"]["explained"], 0)
+
+	def debit_note(self, original):
+		from erpnext.controllers.sales_and_purchase_return import make_return_doc
+
+		ret = make_return_doc("Purchase Invoice", original.name)
+		ret.insert()
+		ret.submit()
+		return ret
+
+	def test_r9_claimed_debit_note_against_positive_credit_note_is_not_red(self):
+		"""Review M2-M5 #2: India Compliance keeps supplier credit notes positive in GSTR-2B."""
+		original, _ = self.claimed()
+		ret = self.debit_note(original)
+		self.make_inward(
+			ret, classification="CDNR", doc_type="Credit Note", return_period_2b=this_period(),
+			is_downloaded_from_2b=1, is_downloaded_from_ims=1, ims_action="Accepted", previous_ims_action="Accepted",
+			itc_reduction_required=1, declared_cgst=9, declared_sgst=9,
+		)  # fmt: skip
+		self.assertEqual(register.claim("Purchase Invoice", [ret.name], this_period())["claimed"], [ret.name])
+		self.assertEqual(self.find("R9", ret.name), [])
+
+	def test_r9_ignores_blocked_credit_items(self):
+		"""Review M2-M5 #2: GSTR-2B shows the supplier's full tax; a 17(5) item is not a difference."""
+		bill, _ = self.claimed()
+		item = frappe.get_all("Purchase Invoice Item", filters={"parent": bill.name}, pluck="name")[0]
+		frappe.db.set_value("Purchase Invoice Item", item, "is_ineligible_for_itc", 1)
+		self.assertEqual(self.find("R9", bill.name), [])
+
+	def test_r11_accepted_credit_note_without_declaration(self):
+		"""Review M2-M5 #3: accepted with no reduction declared while the original is claimed."""
+		original, _ = self.claimed()
+		ret = self.debit_note(original)
+		cn = self.make_inward(
+			ret, classification="CDNR", doc_type="Credit Note", return_period_2b=this_period(),
+			is_downloaded_from_2b=1, is_downloaded_from_ims=1, ims_action="Accepted", previous_ims_action="Accepted",
+			itc_reduction_required=0,
+		)  # fmt: skip
+		self.assertIn("should be 9.00", self.one("R11", cn.name)["message"])
+
+	def test_r5_awaiting_portal_is_no_reason(self):
+		bill, _ = self.ready()
+		self.file(this_period())
+		frappe.db.set_value("Purchase Invoice", bill.name, "ai_itc_defer_reason", gst.AWAITING_PORTAL)
+		self.one("R5", bill.name)
+
+	def test_r6_and_portal_amounts_of_a_credit_note_are_negative(self):
+		doc = self.make_inward(
+			self.make_pi(), classification="CDNR", doc_type="Credit Note", return_period_2b=this_period(),
+			is_downloaded_from_2b=1, link_doctype=None, link_name=None,
+		)  # fmt: skip
+		self.assertEqual(self.one("R6", doc.name)["amounts"]["cgst"], -9)

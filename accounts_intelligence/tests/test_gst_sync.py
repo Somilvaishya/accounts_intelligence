@@ -146,3 +146,36 @@ class TestStore(GSTTestCase):
 		self.assertEqual((row["matched_sale"], row["state"]), ("SINV-9", "red"))
 		self.assertEqual(row["buyer"]["pan"], OWN_PAN)
 		self.assertEqual(row["seller"]["pan"], OTHER_PAN)
+
+	def test_rows_of_another_pan_refused(self):
+		"""Review M2-M5 #9: a GSTIN's PAN must be the company's."""
+		for data in (
+			{"entity": OWN_PAN, "summary": [{**SUMMARY_ROW, "gstin": "24AAACB2222B1Z1"}], "chain": []},
+			{
+				"entity": OWN_PAN,
+				"summary": [SUMMARY_ROW],
+				"chain": [{**CHAIN_ROW, "buyer_gstin": "24AAACB2222B1Z1"}],
+			},
+		):
+			with self.subTest(data=str(data)[:60]), self.assertRaises(Rejected):
+				self._sync(data)
+
+	def test_chain_uses_the_bill_number_pairing(self):
+		"""Review M2-M5 #11: "SINV 9" names the seller's SI-2026-SINV9? no: "0262" names SI090126-0262."""
+		self._sync(
+			{
+				"entity": OWN_PAN,
+				"summary": [SUMMARY_ROW],
+				"chain": [{**CHAIN_ROW, "bill_no": "0262"}],
+				"truncated": False,
+			}
+		)
+		frappe.get_doc(
+			{
+				"doctype": "Accounts Intelligence Transaction", "entity": OTHER_PAN, "counterparty": OWN_PAN,
+				"source_doctype": "Sales Invoice", "source_name": "SI090126-0262", "posting_date": "2026-11-05",
+				"grand_total": 118,
+			}
+		).insert(ignore_permissions=True)  # fmt: skip
+		[row] = group.chain()["rows"]
+		self.assertEqual(row["matched_sale"], "SI090126-0262")

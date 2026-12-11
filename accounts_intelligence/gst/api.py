@@ -23,7 +23,9 @@ VIEW_ROLES = (
 )
 EXPLAIN_ROLES = ("Accounts Manager", "Accounts Intelligence Manager", "System Manager")
 ACT_ROLES = ("Accounts Manager", "System Manager")
-RULE = re.compile(r"^(R([1-9]|1[0-6])|D[1-7])$")
+# Red items a review can explain; a tie-out gap (R13) is explained on its period (explain_period), and missing
+# data (D) cannot be explained away.
+RULE = re.compile(r"^R([1-9]|1[0-24-6])$")
 REASONS = ("Timing difference", "Supplier to correct", "Accepted risk", "Wrong match", "Other")
 
 
@@ -143,32 +145,51 @@ def reopen_period(gstin: str, period: str):
 def _own_gstin(gstin: str):
 	from accounts_intelligence import gst
 
+	if not gst.enabled():
+		frappe.throw(_("GST control is off on this site."))
 	if gstin not in gst.company_gstins(gst.site_company()):
 		frappe.throw(_("{0} is not a GSTIN of this company.").format(gstin))
+
+
+def _pulls_on():
+	"""Nothing reaches the GST portal unless "Pull from GST Portal" is on (spec section 10)."""
+	from accounts_intelligence import gst
+
+	if not frappe.utils.cint(frappe.db.get_single_value(gst.SETTINGS, "gst_pull_enabled")):
+		frappe.throw(
+			_(
+				"Pull from GST Portal is off in Accounts Intelligence Settings: nothing is sent to the GST portal."
+			)
+		)
 
 
 @frappe.whitelist(methods=["POST"])
 def pull_now(gstin: str):
 	"""Fetch the GSTIN's portal data now, in the background."""
 	require(ACT_ROLES)
+	_pulls_on()
 	_own_gstin(gstin)
 	frappe.enqueue("accounts_intelligence.gst.pull.pull", queue="long", timeout=1800, gstin=gstin, force=True)
 
 
 @frappe.whitelist(methods=["POST"])
 def regenerate_2b(gstin: str, period: str):
-	"""Regenerate the GSTIN's GSTR-2B for the period and download it again, in the background."""
+	"""Ask the portal to regenerate the GSTIN's GSTR-2B; a scheduled job downloads it when it is ready."""
 	require(ACT_ROLES)
+	_pulls_on()
 	_own_gstin(gstin)
-	frappe.enqueue(
-		"accounts_intelligence.gst.pull.regenerate_2b", queue="long", timeout=900, gstin=gstin, period=period
-	)
+	from accounts_intelligence.gst import periods, pull
+
+	if not periods.is_valid(period):
+		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
+	pull.regenerate_2b(gstin, period)
 
 
 @frappe.whitelist(methods=["POST"])
 def request_otp(gstin: str):
 	"""Ask the portal for an OTP to log the GSTIN in (India Compliance's own call)."""
 	require(ACT_ROLES)
+	_pulls_on()
 	_own_gstin(gstin)
 	from india_compliance.gst_india.utils.gstr_utils import request_otp as ic_request_otp
 
@@ -179,6 +200,7 @@ def request_otp(gstin: str):
 def authenticate_otp(gstin: str, otp: str):
 	"""Log the GSTIN in with the OTP (India Compliance's own call)."""
 	require(ACT_ROLES)
+	_pulls_on()
 	_own_gstin(gstin)
 	from india_compliance.gst_india.utils.gstr_utils import authenticate_otp as ic_authenticate_otp
 
@@ -298,3 +320,20 @@ def claim_ready(gstin: str, period: str) -> dict:
 		result["claimed"] += done["claimed"]
 		result["refused"].update(done["refused"])
 	return result
+
+
+@frappe.whitelist(methods=["POST"])
+def lock_period(gstin: str, period: str):
+	"""Tie a reopened period out again with its stored filed figures; it locks if it ties."""
+	require(EXPLAIN_ROLES)
+	from accounts_intelligence.gst import tieout
+
+	doc = tieout.relock(gstin, period)
+	register.log(
+		"Tie-out",
+		"Accounts Intelligence GST Period",
+		[doc.name],
+		period=period,
+		message=f"Locked again: {doc.status}",
+	)
+	return doc.status

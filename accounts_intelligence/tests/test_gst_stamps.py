@@ -49,3 +49,16 @@ class TestStamps(GSTTestCase):
 		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)
 		self.make_inward(self.make_pi(), is_downloaded_from_ims=1)
 		self.assertFalse(frappe.db.exists(STATUS, COMPANY_GSTIN))
+
+	def test_saving_an_ims_row_again_without_an_ims_change_does_not_stamp(self):
+		"""A GSTR-2B download saves rows that came from IMS too; only an IMS change counts as IMS received."""
+		doc = self.make_inward(self.make_pi(), is_downloaded_from_ims=1, previous_ims_action="Accepted")
+		frappe.db.delete(STATUS)
+		stamps.reset_request_cache()
+		doc = frappe.get_doc("GST Inward Supply", doc.name)
+		doc.return_period_2b = "112026"
+		doc.save(ignore_permissions=True)
+		self.assertFalse(frappe.db.exists(STATUS, COMPANY_GSTIN))
+		doc.previous_ims_action = "Rejected"
+		doc.save(ignore_permissions=True)
+		self.assertTrue(frappe.db.exists(STATUS, COMPANY_GSTIN))

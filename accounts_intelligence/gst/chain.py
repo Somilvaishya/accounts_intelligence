@@ -30,6 +30,7 @@ INWARD_FIELDS = (
 	"bill_date",
 	"supplier_gstin",
 	"classification",
+	"doc_type",
 	"ims_action",
 	"previous_ims_action",
 	"is_downloaded_from_2b",
@@ -213,7 +214,9 @@ def claim_refusal(doctype: str, bill, inward, period: str) -> str | None:
 		invoice_date = periods.invoice_date(bill)
 		deadline = periods.deadline_16_4(invoice_date)
 		last = periods.last_claim_period_16_4(invoice_date)
-		if periods.today() > deadline or periods.key(period) > periods.key(last):
+		filed_on = periods.filing_date(gstin, period)
+		too_late = filed_on > deadline if filed_on else periods.today() > deadline
+		if too_late or periods.key(period) > periods.key(last):
 			return (
 				f"{name} is past its Section 16(4) limit: ITC on it can only be taken in a GSTR-3B filed by "
 				f"{deadline.strftime('%d %b %Y')} (period {last} at the latest)."
