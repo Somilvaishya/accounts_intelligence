@@ -4,8 +4,9 @@ self-certified since Notification 30/2021-Central Tax), Tables 5, 7, 9 and 12. L
 	5A   turnover per books: the GSTIN's submitted Sales Invoices of the year (net total, returns negative)
 	5B–5O adjustments typed by hand ((+) lines add, (−) lines are typed as amounts and taken off, (+/−) typed with sign)
 	5P   A ± B to O; 5Q = GSTR-9 5N; 5R = Q − P, the unreconciled turnover
-	7    A = 5P; B exempt, nil-rated and non-GST; C zero-rated without payment of tax; D reverse charge (each from the
-	     books' Sales Invoice items); E = A − B − C − D; F = GSTR-9 4N − 4G; G = F − E
+	7    A = 5P; B exempt, nil-rated and non-GST; C zero-rated without payment of tax; D reverse charge (from the books'
+	     Sales Invoice items, each item in one of them only, in that order); E = A − B − C − D; F = GSTR-9 4N − 4G;
+	     G = F − E
 	9    tax per rate from the books (Sales Invoice items with tax; Purchase Invoice items under reverse charge, the
 	     "(RCM)" rows); P their total; Q the tax GSTR-9 Table 9 shows paid (cash + ITC); R = P − Q. Interest, late fee,
 	     penalty and others are not in the books' lines here: P and Q are tax only
@@ -86,15 +87,16 @@ def turnover(gstin: str, year: int) -> dict:
 	where = """doc.company_gstin = %(gstin)s and doc.docstatus = 1 and ifnull(doc.is_opening, 'No') = 'No'
 		and doc.posting_date between %(start)s and %(end)s"""
 	whole = frappe.db.sql(f"select sum(doc.base_net_total) from `tabSales Invoice` doc where {where}", args)[0][0]
+	# one bucket per item: exempt first, then zero-rated, then reverse charge (7E takes each off once)
+	exempt = "ifnull(item.gst_treatment, '') in ('Nil-Rated', 'Exempted', 'Non-GST')"
+	zero = "doc.gst_category in ('SEZ', 'Overseas') and ifnull(doc.is_export_with_gst, 0) = 0"
 	parts = frappe.db.sql(
 		f"""
 		select
-			sum(case when item.gst_treatment in ('Nil-Rated', 'Exempted', 'Non-GST') then item.taxable_value else 0 end)
-				as exempt,
-			sum(case when item.gst_treatment not in ('Nil-Rated', 'Exempted', 'Non-GST')
-				and doc.gst_category in ('SEZ', 'Overseas') and ifnull(doc.is_export_with_gst, 0) = 0
-				then item.taxable_value else 0 end) as zero_rated,
-			sum(case when ifnull(doc.is_reverse_charge, 0) = 1 then item.taxable_value else 0 end) as reverse_charge
+			sum(case when {exempt} then item.taxable_value else 0 end) as exempt,
+			sum(case when not ({exempt}) and {zero} then item.taxable_value else 0 end) as zero_rated,
+			sum(case when not ({exempt}) and not ({zero}) and ifnull(doc.is_reverse_charge, 0) = 1
+				then item.taxable_value else 0 end) as reverse_charge
 		from `tabSales Invoice` doc
 		join `tabSales Invoice Item` item on item.parent = doc.name and item.parenttype = 'Sales Invoice'
 		where {where}

@@ -251,10 +251,46 @@ def gstr1_side(gstin: str, year: int, day) -> dict:
 	return {"lines": outward_lines(found["data"]), "data": found["data"], "complete": complete, "missing": missing}
 
 
+def notes_on_the_year(gstin: str, year: int) -> tuple[dict | None, dict | None]:
+	"""(debit notes, credit notes) of the next year up to October on the year's invoices (GSTR-1 Table 9B entries that
+	relate to the year): the books' Sales Invoice debit notes and returns whose original invoice is dated in the year,
+	per note by its sign (credit notes negative). The filed notes do not say which invoice they are on, so the books
+	are read. None for a side with no note."""
+	window = next_window(year)
+	start, end = periods.to_date(window[0]), getdate(get_last_day(periods.to_date(window[-1])))
+	rows = frappe.db.sql(
+		"""
+		select note.name, sum(item.taxable_value) as taxable, sum(item.igst_amount) as igst,
+			sum(item.cgst_amount) as cgst, sum(item.sgst_amount) as sgst,
+			sum(ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0)) as cess
+		from `tabSales Invoice` note
+		join `tabSales Invoice` original on original.name = note.return_against
+		join `tabSales Invoice Item` item on item.parent = note.name and item.parenttype = 'Sales Invoice'
+		where note.company_gstin = %(gstin)s and note.docstatus = 1 and ifnull(note.is_opening, 'No') = 'No'
+			and (ifnull(note.is_return, 0) = 1 or ifnull(note.is_debit_note, 0) = 1)
+			and note.posting_date between %(start)s and %(end)s
+			and original.posting_date between %(year_start)s and %(year_end)s
+		group by note.name
+		""",
+		{"gstin": gstin, "start": start, "end": end, "year_start": periods.to_date(f"04{year}"),
+		 "year_end": year_end(year)},
+		as_dict=True,
+	)  # fmt: skip
+	up = down = None
+	for row in rows:
+		values = figures(row.taxable, row)
+		if flt(row.taxable) + sum(flt(row[h]) for h in HEADS) >= 0:
+			up = add(up or zero(), values)
+		else:
+			down = add(down or zero(), values)
+	return up, down
+
+
 def next_year_side(gstin: str, year: int, day) -> dict:
-	"""Tables 10 and 11: amendments in the next year's GSTR-1 returns up to October (sections 34(2) and 37(3) end them on
-	30 November), net per section as the summaries give them: increases to 10, reductions to 11 ({"10", "11": figures
-	| None}, "complete", "missing")."""
+	"""Tables 10 and 11: what the next year's returns up to October (sections 34(2) and 37(3) end them on 30 November)
+	change of the year's supplies: GSTR-1 amendments, net per section as the summaries give them, and debit / credit
+	notes on the year's invoices (the books, notes_on_the_year): increases to 10, reductions to 11 ({"10", "11":
+	figures | None, "sources": {"10", "11": source}, "complete", "missing"})."""
 	window = next_window(year)
 	found = filed_gstr1(gstin, window, upto=window[-1])
 	complete, gaps = gstr1_gaps(found, day)
@@ -267,9 +303,18 @@ def next_year_side(gstin: str, year: int, day) -> dict:
 	complete = complete and not unfiled_3b
 	lines = outward_lines(found["data"])
 	up = down = None
+	sources = {"10": [], "11": []}
 	if found["data"]:
 		up = add(add(zero(), lines["4K"]), {"taxable": lines["5J"]["taxable"]})
 		down = add(add(zero(), lines["4L"]), {"taxable": lines["5K"]["taxable"]})
+		sources = {"10": [GSTR1_FILED], "11": [GSTR1_FILED]}
+	debit_notes, credit_notes = notes_on_the_year(gstin, year)
+	if debit_notes:
+		up = add(up or zero(), debit_notes)
+		sources["10"].append(BOOKS)
+	if credit_notes:
+		down = add(down or zero(), credit_notes)
+		sources["11"].append(BOOKS)
 	missing = []
 	if getdate(day) <= getdate(f"{year + 1}-11-30"):
 		missing.append(
@@ -279,7 +324,8 @@ def next_year_side(gstin: str, year: int, day) -> dict:
 	elif not complete:
 		names = [g.split(":")[0] for g in gaps] + [f"GSTR-3B {month_label(p)}" for p in unfiled_3b if is_over(p, day)]
 		missing.append(f"Tables 8C and 10–14: the next year's returns are not all here ({', '.join(names)}).")
-	return {"10": up, "11": down, "complete": complete, "missing": missing}
+	return {"10": up, "11": down, "sources": {k: " + ".join(v) or GSTR1_FILED for k, v in sources.items()},
+			"complete": complete, "missing": missing}  # fmt: skip
 
 
 # ── HSN (Tables 17, 18) ─────────────────────────────────────────────────────
@@ -582,16 +628,18 @@ def register_lines(gstin: str, year: int) -> dict:
 					continue  # 8C: other than imports and reverse charge (services from SEZs included)
 				for parts in split.values():
 					add(lines[later], figures(None, parts["itc"]))
-	# blocked credit on bills the register does not control (nothing eligible on them): India Compliance's 4(A) and
-	# 4(B)(1) of their posting month
+	# blocked credit on bills the register does not control (nothing eligible on them): in India Compliance's 4(A) and
+	# 4(B)(1) of their ITC claim period, as its GSTR-3B report places every bill (filter "ITC Claim Period", its
+	# default; India Compliance's own claim period of such a bill is its posting month, or a later GSTR-2B month).
+	# An Unclaimed bill is "Deferred" there: in no period, as it is in none of the register's.
 	uncontrolled = frappe.db.sql_list(
 		"""
 		select pi.name from `tabPurchase Invoice` pi
 		where pi.company_gstin = %(gstin)s and pi.docstatus = 1 and ifnull(pi.is_opening, 'No') = 'No'
-			and pi.ineligibility_reason = %(reason)s and pi.posting_date between %(start)s and %(end)s
+			and pi.ineligibility_reason = %(reason)s and pi.itc_claim_period in %(months)s
 			and ifnull(pi.ai_itc_status, '') not in ('Claimed', 'Unclaimed')
 		""",
-		{"gstin": gstin, "reason": SECTION_17_5, "start": start, "end": year_end(year)},
+		{"gstin": gstin, "reason": SECTION_17_5, "months": months(year)},
 	)  # fmt: skip
 	for split in _kinds_sql("Purchase Invoice", uncontrolled).values():
 		for kind, parts in split.items():
@@ -672,7 +720,8 @@ CREDIT_NOTES = ("Credit Note", "ISD Credit Note")
 def gstr2b_side(gstin: str, year: int, day) -> dict:
 	"""8A: ITC in the year's GSTR-2B (Notification 13/2025-Central Tax: 8A is read from GSTR-2B, no longer 2A): supplier
 	documents of B2B / B2BA / CDNR / CDNRA (and e-commerce) not under reverse charge, ITC available, credit notes
-	taken off; ISD and imports are other lines (6G, 8G). {"line": figures | None, "complete", "missing"}."""
+	taken off, an amendment by its difference from the original; ISD and imports are other lines (6G, 8G).
+	{"line": figures | None, "complete", "missing"}."""
 	wanted = months(year)
 	downloaded = {
 		log.return_period
@@ -697,11 +746,35 @@ def gstr2b_side(gstin: str, year: int, day) -> dict:
 		{"gstin": gstin, "months": wanted, "classes": CLASSES_8A},
 		as_dict=True,
 	)
+	# India Compliance keeps an amendment (B2BA, CDNRA, ECOMA) as a row of its own beside the original (GST Inward Supply
+	# is keyed by bill, date, classification and supplier): the amendment counts as amended - original, the original's
+	# figures being in the GSTR-2B it came in. An original not downloaded leaves the amendment counted as it stands.
+	originals = frappe.db.sql(
+		"""
+		select original.doc_type, sum(original.igst) as igst, sum(original.cgst) as cgst, sum(original.sgst) as sgst,
+			sum(original.cess) as cess
+		from `tabGST Inward Supply` amended
+		join `tabGST Inward Supply` original
+			on original.company_gstin = amended.company_gstin and original.supplier_gstin = amended.supplier_gstin
+			and original.bill_no = amended.original_bill_no and original.is_downloaded_from_2b = 1
+			and original.classification = (case amended.classification when 'B2BA' then 'B2B' when 'CDNRA' then 'CDNR'
+				else 'ECOM' end)
+		where amended.company_gstin = %(gstin)s and amended.is_downloaded_from_2b = 1
+			and amended.return_period_2b in %(months)s and amended.classification in ('B2BA', 'CDNRA', 'ECOMA')
+			and ifnull(amended.is_reverse_charge, 0) = 0 and amended.itc_availability = 'Yes'
+			and ifnull(amended.original_bill_no, '') != ''
+		group by original.doc_type
+		""",
+		{"gstin": gstin, "months": wanted},
+		as_dict=True,
+	)  # fmt: skip
 	line = None
 	if downloaded:
 		line = figures()
 		for row in rows:
 			add(line, figures(None, row), -1 if row.doc_type in CREDIT_NOTES else 1)
+		for row in originals:
+			add(line, figures(None, row), 1 if row.doc_type in CREDIT_NOTES else -1)
 	return {"line": line, "complete": len(downloaded) == len(wanted), "missing": missing}
 
 
@@ -756,8 +829,8 @@ def build(gstin: str, year: int, day) -> tuple[dict, list[str]]:
 	lines["7E"]["source"] = BOOKS  # India Compliance's blocked items of the bills
 	lines["8A"] = _with_source(portal_side["line"], GSTR2B)
 	lines["8G"] = _with_source(imports_paid(gstin, year), BOOKS)
-	lines["10"] = _with_source(later_side["10"], GSTR1_FILED)
-	lines["11"] = _with_source(later_side["11"], GSTR1_FILED)
+	lines["10"] = _with_source(later_side["10"], later_side["sources"]["10"])
+	lines["11"] = _with_source(later_side["11"], later_side["sources"]["11"])
 	lines["12"] = _with_source(reversals["12"], REGISTER)
 	ended = not any(m.startswith("GSTR-1 ") for m in outward_side["missing"])
 	hsn = {
@@ -765,6 +838,8 @@ def build(gstin: str, year: int, day) -> tuple[dict, list[str]]:
 		"18": hsn_inward(gstin, year),
 	}
 	facts = {
+		# the claim and reversal registers have the whole year: 6J and 12F are judged only then
+		"register": not before,
 		"over": day > year_end(year),
 		"gstr1": outward_side["complete"],
 		"2b": portal_side["complete"],
@@ -861,17 +936,33 @@ LAYOUT = {
 		("7E", "As per section 17(5): items blocked on the year's bills", BASE),
 		("7F", "Reversal of TRAN-I credit (typed by hand)", MANUAL),
 		("7G", "Reversal of TRAN-II credit (typed by hand)", MANUAL),
-		("7H", "Other reversals (rule 37A included): ITC reversal journal entries of the year not in A, C or D", BASE),
+		(
+			"7H",
+			"Other reversals (rule 37A included): ITC reversal journal entries of the year not in A, C or D",
+			BASE,
+		),
 		("7I", "Total ITC reversed (A to H)", total("7A", "7B", "7C", "7D", "7E", "7F", "7G", "7H")),
 		("7J", "Net ITC available for utilisation (6O − 7I)", total("6O", "-7I")),
 	],
 	"8": [
-		("8A", "ITC as per GSTR-2B: B2B and credit / debit notes, not reverse charge, ITC available", BASE),
+		(
+			"8A",
+			"ITC as per GSTR-2B: B2B and credit / debit notes (amendments by their difference), not reverse charge, "
+			"ITC available",
+			BASE,
+		),
 		("8B", "ITC as per 6(B) and 6(H)", total("6B-inputs", "6B-capital", "6B-services", "6H")),
-		("8C", "ITC on the year's inward supplies (other than imports and reverse charge) availed in April–October of the "
-			   "next year", BASE),
-		("8C-lapsed", "The year's bills claimed after October of the next year: lapsed under section 16(4), not in 8C",
-		 BASE),
+		(
+			"8C",
+			"ITC on the year's inward supplies (other than imports and reverse charge) availed in April–October of the "
+			"next year",
+			BASE,
+		),
+		(
+			"8C-lapsed",
+			"The year's bills claimed after October of the next year: lapsed under section 16(4), not in 8C",
+			BASE,
+		),
 		("8D", "Difference A − (B + C)", total("8A", "-8B", "-8C")),
 		("8E", "ITC available but not availed (typed by hand)", MANUAL),
 		("8F", "ITC available but ineligible (typed by hand)", MANUAL),
@@ -891,11 +982,29 @@ LAYOUT = {
 		("9-late-fee-payable", "Late fee payable (GSTR-3B 5.1)", BASE),
 		("9-late-fee-paid", "Late fee paid in cash (GSTR-3B 6.1)", BASE),
 	],
-	"10": [("10", "Supplies / tax declared through amendments (+), net of debit notes: the next year's GSTR-1 up to "
-				  "October, net per section", BASE)],
-	"11": [("11", "Supplies / tax reduced through amendments (−), net of credit notes: the next year's GSTR-1 up to "
-				  "October, net per section", BASE)],
-	"12": [("12", "Reversal of the year's ITC in the next year's returns up to October: the reversal register", BASE)],
+	"10": [
+		(
+			"10",
+			"Supplies / tax increased in the next year up to October (+): GSTR-1 amendments (net per section) and "
+			"debit notes on the year's invoices (the books)",
+			BASE,
+		)
+	],
+	"11": [
+		(
+			"11",
+			"Supplies / tax reduced in the next year up to October (−): GSTR-1 amendments (net per section) and "
+			"credit notes on the year's invoices (the books)",
+			BASE,
+		)
+	],
+	"12": [
+		(
+			"12",
+			"Reversal of the year's ITC in the next year's returns up to October: the reversal register",
+			BASE,
+		)
+	],
 	"13": [("13", "The year's ITC availed in the next year up to October (as 8C)", total("8C"))],
 	"14": [
 		("14-payable", "Differential tax payable on 10 and 11 (10 + 11)", total("10", "11")),

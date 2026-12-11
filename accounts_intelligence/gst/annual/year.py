@@ -8,6 +8,7 @@ out from them on every read: plain arithmetic on what is stored.
 """
 
 import json
+import math
 
 import frappe
 from frappe import _
@@ -90,6 +91,7 @@ def _view(gstin: str, year: int, doc) -> dict:
 		"checks": [],
 		"complete": False,
 		"missing": [NEVER],
+		"tolerance": gst.tolerance(),  # what the checks and the page take as a difference
 	}
 	if not doc or not doc.get("computed_on"):
 		return result
@@ -144,8 +146,9 @@ def _known(values: dict | None, columns=HEADS) -> bool:
 def checks(gstin: str, year: int, name: str, values: dict, gstr9c_tables: dict, facts: dict) -> list[dict]:
 	"""Y1: GSTR-9 tables that disagree with the year's returns (6J; 4N against Table 9's tax payable; 8D below nil;
 	Table 9 payable not paid) and Y2: GSTR-9C unreconciled turnover (5R) or ITC (12F), each judged only when every
-	return its figures come from is here (else the year's missing list says what is not). Explaining one covers the
-	year's issues of its code (reference: the year's record)."""
+	return its figures come from is here (else the year's missing list says what is not); 6J and 12F also only when
+	the claim and reversal registers have the whole year (the start period not after April). Explaining one covers
+	the year's issues of its code (reference: the year's record)."""
 	tolerance = gst.tolerance()
 	fy = fy_label(year)
 	label = f"GSTR-9 {fy} of {gstin}"
@@ -158,7 +161,7 @@ def checks(gstin: str, year: int, name: str, values: dict, gstr9c_tables: dict, 
 		found.append(issue(code, gstin, period, message, action, document=key, amounts=amounts, **common))
 
 	gap = values.get("6J")
-	if facts.get("3b:4") and _known(gap) and _off(gap, tolerance):
+	if facts.get("register") and facts.get("3b:4") and _known(gap) and _off(gap, tolerance):
 		add("Y1", "6J", f"{label}: 6J — the year's ITC by the register and 4(D)(1) (6I) differs from ITC availed in its "
 			f"GSTR-3B returns (6A2): {_heads_text(gap)}.",
 			"Find the periods whose claims differ (the GSTR-3B tie-out), and items blocked under 17(5) filed net in 4(A); "
@@ -190,7 +193,13 @@ def checks(gstin: str, year: int, name: str, values: dict, gstr9c_tables: dict, 
 			f"{flt(five['taxable']):,.2f} (5R).",
 			"Type the adjustments that explain it (5B–5O), or explain the rest.", {})  # fmt: skip
 	twelve = {line["key"]: line for line in gstr9c_tables.get("12") or []}.get("12F")
-	if facts.get("over") and facts.get("3b:4") and _known(twelve) and _off(twelve, tolerance):
+	if (
+		facts.get("register")
+		and facts.get("over")
+		and facts.get("3b:4")
+		and _known(twelve)
+		and _off(twelve, tolerance)
+	):
 		add("Y2", "12F", f"GSTR-9C {fy} of {gstin}: ITC per books (12D) differs from ITC claimed in GSTR-9 (12E): "
 			f"{_heads_text(twelve)} (12F).",
 			"Type ITC booked in other years (12B, 12C), or explain the rest.", {h: twelve[h] for h in HEADS})  # fmt: skip
@@ -250,7 +259,7 @@ def csv_content(gstin: str, fy: str) -> str:
 
 	result = view(gstin, fy)
 	out = io.StringIO()
-	writer = csv.writer(out)
+	writer = _SafeWriter(csv.writer(out))
 	writer.writerow([f"GSTR-9 / 9C {result['fy']} of {gstin}", f"worked out {result['computed_on'] or 'never'}",
 					 "complete" if result["complete"] else "not complete"])  # fmt: skip
 	writer.writerow(["Form", "Table", "Line", "Label", "Taxable", "IGST", "CGST", "SGST", "Cess", "Source",
@@ -267,6 +276,23 @@ def csv_content(gstin: str, fy: str) -> str:
 		writer.writerow(["Check", item["code"], item["document"] or "", item["message"],
 						 "", *(item["amounts"].get(h) for h in HEADS), "explained" if item["explained"] else "", ""])  # fmt: skip
 	return out.getvalue()
+
+
+class _SafeWriter:
+	"""csv.writer whose text cells cannot start a spreadsheet formula: one starting with = + - @ (or a tab / carriage
+	return) gets a leading '. Numbers are written as they are."""
+
+	def __init__(self, writer):
+		self.writer = writer
+
+	def writerow(self, row):
+		self.writer.writerow([_safe(cell) for cell in row])
+
+
+def _safe(cell):
+	if isinstance(cell, str) and cell[:1] in ("=", "+", "-", "@", "\t", "\r"):
+		return "'" + cell
+	return cell
 
 
 # ── daily ───────────────────────────────────────────────────────────────────
@@ -309,7 +335,10 @@ def _number(value) -> float:
 		return 0.0
 	if isinstance(value, bool) or not isinstance(value, int | float | str):
 		raise ValueError
-	return flt(float(value), 2)
+	number = float(value)
+	if not math.isfinite(number):  # "nan", "inf": not an amount
+		raise ValueError
+	return flt(number, 2)
 
 
 def set_manual(gstin: str, fy: str, key: str, values) -> dict:

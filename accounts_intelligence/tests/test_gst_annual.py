@@ -18,7 +18,7 @@ FY = "2026-2027"
 TODAY = "2026-12-12"
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 LINE_KEYS = {"key", "label", "taxable", "igst", "cgst", "sgst", "cess", "source", "manual"}
-RESULT_KEYS = {"gstin", "fy", "computed_on", "tables", "gstr9c", "checks", "complete", "missing"}
+RESULT_KEYS = {"gstin", "fy", "computed_on", "tables", "gstr9c", "checks", "complete", "missing", "tolerance"}
 
 
 def fixture(*path):
@@ -318,7 +318,9 @@ class TestCredit(CreditCase):
 
 	def test_blocked_credit_is_availed_in_6_and_reversed_in_7e(self):
 		self.gstr3b("112026")
-		self.bill(kind="blocked", status="Not claimable")
+		bill = self.bill(kind="blocked", status="Not claimable")
+		# a bill the register does not control keeps India Compliance's own claim period (its posting month)
+		frappe.db.set_value("Purchase Invoice", bill.name, "itc_claim_period", "112026")
 		result = self.compute()
 		self.assertEqual(self.values(result, "6", "6B-inputs"), self.heads(None, 0, 9, 9))
 		self.assertEqual(self.values(result, "7", "7E"), self.heads(None, 0, 9, 9))
@@ -366,6 +368,34 @@ class TestCredit(CreditCase):
 		self.assertIn("GSTR-2B not downloaded: Apr 2026", text)
 		self.assertNotIn("Nov 2026", text.split("GSTR-2B not downloaded:")[1].split("\n")[0])
 
+	def test_8a_takes_an_amendment_as_its_difference(self):
+		"""Final review M11 (check-and-rule): India Compliance keeps a B2BA as a row of its own (classification B2BA)
+		next to the original B2B (create_inward_supply keys by bill, date, classification and supplier): 8A counts the
+		amendment as amended - original when the original is here, not both in full."""
+		self.gstr2b("112026")
+		self.gstr2b("122026")
+		self.portal_doc(bill_no="INV-7")
+		self.portal_doc(period="122026", classification="B2BA", bill_no="INV-7", original_bill_no="INV-7",
+						items=[{"taxable_value": 120, "rate": 18, "cgst": 10.8, "sgst": 10.8}])  # fmt: skip
+		self.portal_doc(
+			period="122026", classification="B2BA", bill_no="OLD-1", original_bill_no="OLD-1"
+		)  # its
+		# original is not here (an earlier year's GSTR-2B): counted as it stands
+		result = self.compute()
+		self.assertEqual(self.values(result, "8", "8A"), self.heads(None, 0, 19.8, 19.8))
+
+	def test_blocked_credit_of_a_bill_the_register_does_not_control_by_its_claim_period(self):
+		"""Final review M11 11: India Compliance's GSTR-3B report puts a bill's credit (and its 17(5) block) in its ITC
+		claim period (filter "ITC Claim Period", its default), not its posting month: a Not claimable bill posted in
+		March with claim period April is this year's."""
+		self.gstr3b("112026")
+		bill = self.bill(kind="blocked", status="Not claimable", invoice_date="2027-03-20")
+		frappe.db.set_value("Purchase Invoice", bill.name, "itc_claim_period", "042027")  # next year's
+		other = self.bill(kind="blocked", status="Not claimable", invoice_date="2026-03-20", qty=2)
+		frappe.db.set_value("Purchase Invoice", other.name, "itc_claim_period", "042026")  # this year's
+		result = self.compute()
+		self.assertEqual(self.values(result, "7", "7E"), self.heads(None, 0, 18, 18))  # the second only
+
 	def test_8a_none_without_any_gstr2b(self):
 		self.portal_doc()
 		result = self.compute()
@@ -404,6 +434,26 @@ class TestNextYearAndHSN(SalesCreditCase):
 		self.assertTrue(any(m.startswith("Tables 8C and 10–14 are not final until 30 Nov 2027") for m in result["missing"]))
 		# amendments in this year's own returns are 4K / 4L, not 10 / 11
 		self.assertEqual(self.line(result, "4", "4K")["taxable"], None)
+
+	def test_10_and_11_take_the_next_years_notes_on_this_years_invoices(self):
+		"""Final review M11 2: GSTR-9 Tables 10 and 11 take the next year's credit and debit notes (to October) on the
+		year's invoices (GSTR-1 9B): from the books, as the filed notes do not say which invoice they are on; debit
+		notes increase (10), credit notes reduce (11)."""
+		invoice = self.sale(posting_date="2026-11-10")
+		self.sale(posting_date="2027-05-10", is_return=1, return_against=invoice.name, qty=-1)
+		self.sale(posting_date="2027-06-10", is_debit_note=1, return_against=invoice.name, qty=1, rate=50)
+		self.sale(
+			posting_date="2027-11-10", is_return=1, return_against=invoice.name, qty=-1
+		)  # after October
+		next_year = self.sale(posting_date="2027-04-15")
+		self.sale(
+			posting_date="2027-05-15", is_return=1, return_against=next_year.name, qty=-1
+		)  # next year's invoice
+		result = self.compute()
+		self.assertEqual(self.values(result, "10", "10"), self.heads(50, 0, 4.5, 4.5))
+		self.assertEqual(self.values(result, "11", "11"), self.heads(-100, 0, -9, -9))
+		self.assertEqual(self.line(result, "11", "11")["source"], "Books")
+		self.assertIn("credit notes", self.line(result, "11", "11")["label"])
 
 	def test_10_and_11_none_without_the_next_years_gstr1(self):
 		result = self.compute()
@@ -509,6 +559,21 @@ class TestGSTR9C(SalesCreditCase):
 			taxable, {"7A": 100, "7B": 0, "7C": 0, "7D": 0, "7E": 100, "7F": 303310, "7G": 303210}
 		)
 
+	def test_table_7_buckets_do_not_overlap(self):
+		"""Final review M11 10: a supply is in one of 7B (exempt), 7C (zero-rated), 7D (reverse charge) only."""
+		from unittest.mock import patch
+
+		from india_compliance.gst_india.utils.tests import create_sales_invoice
+
+		with patch("frappe.enqueue"):
+			nil = create_sales_invoice(
+				posting_date="2026-10-10", set_posting_time=1, item_code="_Test Nil Rated Item"
+			)
+		frappe.db.set_value("Sales Invoice", nil.name, "is_reverse_charge", 1)
+		result = self.compute()
+		taxable = {line["key"]: line["taxable"] for line in result["gstr9c"]["7"]}
+		self.assertEqual((taxable["7B"], taxable["7D"], taxable["7E"]), (100, 0, 0))
+
 	def test_table_9_tax_per_rate_against_paid(self):
 		self.sale(posting_date="2026-10-10")
 		self.bill(is_in_state_rcm=1, is_reverse_charge=1, status="Unclaimed")
@@ -555,6 +620,12 @@ class TestGSTR9C(SalesCreditCase):
 		self.assertEqual((line["cgst"], line["sgst"], line["manual"], line["source"]), (4, 4, True, "Manual"))
 		self.assertEqual(self.values(result, "8", "8K")["cgst"], 4)
 
+	def test_a_figure_must_be_a_finite_number(self):
+		"""Final review M11 6."""
+		for value in ("nan", "inf", float("-inf")):
+			with self.assertRaisesRegex(frappe.ValidationError, "must be a number"):
+				year.set_manual(COMPANY_GSTIN, FY, "8E", {"cgst": value})
+
 	def test_only_lines_typed_by_hand_can_be_typed(self):
 		self.compute()
 		for key in ("4A", "5A", "12A", "6J"):
@@ -599,14 +670,28 @@ class TestChecksAndAPI(SalesCreditCase):
 
 	def test_y1_6j_when_every_gstr3b_table_4_is_here(self):
 		self.file_year(gstr1=False)
+		self.bill()  # the register has the year's claims (from the start period): it differs from 4(A)
 		found = self.checks(self.compute())
 		self.assertEqual(set(found), {"6J"})
 		item = found["6J"]
 		self.assertEqual((item["code"], item["area"], item["severity"], item["section"], item["period"]),
 						 ("Y1", "annual", "red", "current", "032027"))  # fmt: skip
 		self.assertEqual((item["reference_doctype"], item["reference_name"]), (DOCTYPE, f"{COMPANY_GSTIN}-{FY}"))
-		self.assertEqual(item["amounts"], {"igst": -1200, "cgst": -7080, "sgst": -7080, "cess": 0})
+		self.assertEqual(item["amounts"], {"igst": -1200, "cgst": -7071, "sgst": -7071, "cess": 0})
 		self.assertFalse(item["explained"])
+
+	def test_no_6j_or_12f_on_a_year_the_register_covers_in_part(self):
+		"""Final review M11 1: with the start period in the middle of the year the register has nothing for the months
+		before it: 6J (register against 4(A)) and 12F (books against GSTR-9 7J) are not judged."""
+		frappe.db.set_single_value(gst.SETTINGS, "gst_start_period", "102026")
+		self.file_year()
+		self.bill(status="Unclaimed")
+		result = self.compute(today="2027-12-31")
+		self.assertNotIn("6J", self.checks(result))
+		self.assertNotIn("12F", self.checks(result))
+		self.assertIn("5R", self.checks(result))  # turnover does not come from the register
+		self.assertTrue(any("before the start period" in m for m in result["missing"]))
+		self.assertEqual(result["tolerance"], 1)
 
 	def test_no_y1_while_a_return_is_missing(self):
 		self.gstr3b("112026")
@@ -691,6 +776,34 @@ class TestChecksAndAPI(SalesCreditCase):
 		self.assertIn("GSTR-9,4,4B,", content)
 		self.assertIn("GSTR-9C,12,12F,", content)
 		self.assertIn("Missing,,,The year is not over", content)
+
+	def test_csv_cells_cannot_start_a_formula(self):
+		"""Final review M11 7: a text cell starting with = + - @ is prefixed with ' (spreadsheet formula injection);
+		numbers stay numbers."""
+		from accounts_intelligence.gst import api
+
+		self.gstr1("112026")
+		self.compute()
+		frappe.db.set_value(
+			DOCTYPE, f"{COMPANY_GSTIN}-{FY}", "missing", json.dumps(['=HYPERLINK("x")', "+1", "@a"])
+		)
+		api.annual_csv(COMPANY_GSTIN, FY)
+		content = frappe.response["filecontent"]
+		self.assertIn("'=HYPERLINK", content)
+		self.assertIn("Missing,,,'+1", content)
+		self.assertIn("Missing,,,'@a", content)
+		self.assertNotIn(",'-", content)  # a negative figure is not text
+
+	def test_an_old_year_never_worked_out_is_na(self):
+		"""Final review M11 5: once a year is outside the daily job's years, its March step stops asking for it."""
+		from unittest.mock import patch
+
+		from accounts_intelligence.gst import close
+
+		with patch.object(year, "_today", return_value=frappe.utils.getdate("2028-01-15")):
+			step = next(s for s in close.steps(COMPANY_GSTIN, "032027")["steps"] if s["key"] == "annual")
+		self.assertEqual(step["state"], "na")
+		self.assertIn("never worked out", step["detail"])
 
 	def test_march_close_step(self):
 		from accounts_intelligence.gst import close

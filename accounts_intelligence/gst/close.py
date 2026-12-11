@@ -404,6 +404,10 @@ def annual_step(ctx):
 		detail = f"{head} {_plural(len(state['open']), 'check')} open: {codes}."
 		return _step(ctx, "annual", 9, title, TODO, len(state["open"]), detail, "annual", fy=fy)
 	if not state["computed"]:
+		if int(ctx.period[2:]) - 1 not in annual.years_due():
+			# past the daily job's years (the current one, and the one before until its due date): not asked any more
+			return _step(ctx, "annual", 9, title, NA, 0, f"{head} It was never worked out, and the daily job no longer "
+						 "works it out: Recompute it on the Annual page if it is still to be filed.", "annual", fy=fy)  # fmt: skip
 		return _step(ctx, "annual", 9, title, TODO, 1, f"{head} Not worked out yet: Recompute it on the Annual page.",
 					 "annual", fy=fy)  # fmt: skip
 	if not state["complete"]:
