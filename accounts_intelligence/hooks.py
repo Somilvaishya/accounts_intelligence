@@ -269,7 +269,17 @@ website_route_rules = [{"from_route": "/intelligence/<path:app_path>", "to_route
 
 # Is Related Party and Related Party PAN on Account (account.py). Added on install and kept current on every
 # migrate; removed on uninstall.
-after_install = ["accounts_intelligence.account.setup", "accounts_intelligence.roles.setup"]
-after_migrate = ["accounts_intelligence.account.setup", "accounts_intelligence.roles.setup"]
-before_uninstall = "accounts_intelligence.account.remove"
+# The GST claim register's fields on Purchase Invoice, Bill of Entry and ISD Recipient Invoice (gst/fields.py),
+# present only while India Compliance is installed.
+after_install = [
+	"accounts_intelligence.account.setup",
+	"accounts_intelligence.roles.setup",
+	"accounts_intelligence.gst.fields.setup",
+]
+after_migrate = [
+	"accounts_intelligence.account.setup",
+	"accounts_intelligence.roles.setup",
+	"accounts_intelligence.gst.fields.setup",
+]
+before_uninstall = ["accounts_intelligence.account.remove", "accounts_intelligence.gst.fields.remove"]
 doc_events = {"Account": {"validate": "accounts_intelligence.account.validate"}}
