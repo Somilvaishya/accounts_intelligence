@@ -261,7 +261,11 @@ export const TABLE_LABEL: Record<string, string> = {
   "6.1": "6.1 Payment of tax",
 };
 
-/** "ok" / "short" / "cannot compute": a due-against-paid state as a colour. */
+/** Interest and late fee: due against paid. */
+export const DUE_TONE: Record<string, Tone> = { ok: "good", short: "bad", "cannot compute": "warn", na: "muted" };
+export const DUE_LABEL: Record<string, string> = { ok: "paid in full", short: "short", "cannot compute": "cannot compute", na: "not late" };
+
+/** A ledger row's state word as a colour. */
 export function stateTone(state: string | null | undefined): Tone {
   const s = (state ?? "").toLowerCase();
   if (!s || s === "na" || s === "n.a.") return "muted";

@@ -9,17 +9,17 @@ import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message } from "../../Layout";
 import {
-  GSTR3B_STATUSES, GSTR3B_TABLES, HEADS, getFiledPeriods, getGstr3bPeriods, getGstr3bPrepare, setDueDate, setFiledTables,
-  type DueVsPaid, type FiledPeriod, type Gstr3bPeriod, type Gstr3bPrepare, type Gstr3bTable, type HandTables, type Heads,
-  type Table4, type TaxableHeads,
+  GSTR3B_STATUSES, GSTR3B_TABLES, HEADS, ROWS_4A, ROWS_4B, getFiledPeriods, getGstr3bPeriods, getGstr3bPrepare, setDueDate,
+  setFiledTables, type DueVsPaid, type FiledPeriod, type Gstr3bPeriod, type Gstr3bPrepare, type Gstr3bTable, type HandTables,
+  type Heads, type PosRow, type TaxableHeads,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  BADGE, GSTR3B_TONE, HEAD_LABEL, TABLE_LABEL, TABLE_STATE_LABEL, TABLE_TONE, amount, byPeriod, count, humanize, periodLabel,
-  rupees, stateTone, taxOf, zeroHeads,
+  BADGE, DUE_LABEL, DUE_TONE, GSTR3B_TONE, HEAD_LABEL, TABLE_LABEL, TABLE_STATE_LABEL, TABLE_TONE, amount, byPeriod, count,
+  humanize, periodLabel, rupees, taxOf, zeroHeads,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { HeadsTable, table4Lines } from "../../gst/Table4";
+import { LABEL_4A, LABEL_4B } from "../../gst/Table4";
 import TieOut from "../../gst/TieOut";
 import { Badge, Dialog, ErrorText, GstinPicker, PageHead, Tabs } from "../../gst/ui";
 
@@ -150,19 +150,20 @@ function TableChip({ label, state, title }: { label: string; state: string; titl
   );
 }
 
-/** Interest or late fee as one amount: a number, or the sum of its heads. */
-const total = (x: DueVsPaid["due"] | undefined) => (x == null ? null : typeof x === "number" ? x : taxOf(x));
+/** Interest or late fee as one amount: the sum of its heads. */
+const total = (x: Heads | null | undefined) => (x == null ? null : taxOf(x));
 
 function DueCell({ value, filed }: { value: DueVsPaid | null; filed: boolean }) {
   if (!filed || !value) return <span className="text-ink-3">—</span>;
+  if (value.state === "na") return <span className="text-ink-3">not late</span>;
   const due = total(value.due);
   const paid = total(value.paid);
-  const tone = stateTone(value.state);
+  const tone = DUE_TONE[value.state] ?? "muted";
   const text = { good: "", warn: "text-amber-700 dark:text-amber-400", bad: "font-semibold text-rose-700 dark:text-rose-400", explained: "", muted: "text-ink-3" }[tone];
   return (
-    <div className={`whitespace-nowrap tabular-nums ${text}`} title={humanize(value.state)}>
+    <div className={`whitespace-nowrap tabular-nums ${text}`} title={humanize(value.why) || DUE_LABEL[value.state]}>
       {due == null ? "—" : amount(due)} · {paid == null ? "—" : amount(paid)}
-      {value.state && <div className="text-[11px] font-normal text-ink-3">{humanize(value.state)}</div>}
+      <div className="text-[11px] font-normal text-ink-3">{DUE_LABEL[value.state] ?? value.state}</div>
     </div>
   );
 }
@@ -340,7 +341,7 @@ function InterestCard({ period: p }: { period: Gstr3bPeriod }) {
   const row = (label: string, v: DueVsPaid | null) => {
     const due = v?.due;
     const paid = v?.paid;
-    const heads = (x: DueVsPaid["due"] | undefined) => (x != null && typeof x === "object" ? HEADS.filter((h) => x[h]).map((h) => `${HEAD_LABEL[h]} ${amount(x[h])}`).join(" · ") : "");
+    const heads = (x: Heads | null | undefined) => (x ? HEADS.filter((h) => x[h]).map((h) => `${HEAD_LABEL[h]} ${amount(x[h])}`).join(" · ") : "");
     return (
       <div className="min-w-0">
         <div className="caps">{label}</div>
@@ -351,8 +352,9 @@ function InterestCard({ period: p }: { period: Gstr3bPeriod }) {
               <span className="text-xs text-ink-3">due</span>
               <span className="font-semibold tabular-nums">{total(paid) == null ? "—" : rupees(total(paid))}</span>
               <span className="text-xs text-ink-3">paid</span>
-              <Badge tone={stateTone(v.state)}>{humanize(v.state) || "—"}</Badge>
+              <Badge tone={DUE_TONE[v.state] ?? "muted"}>{DUE_LABEL[v.state] ?? v.state}</Badge>
             </div>
+            {v.why && <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">{humanize(v.why)}</p>}
             {(heads(due) || heads(paid)) && <div className="mt-0.5 text-[11px] tabular-nums text-ink-3">{heads(due) && `due ${heads(due)}`}{heads(paid) && ` · paid ${heads(paid)}`}</div>}
           </>
         ) : <div className="mt-1 text-sm text-ink-3">Not worked out.</div>}
@@ -387,7 +389,8 @@ function OpenPeriod({ period: p, shell, onDialog }: { period: Gstr3bPeriod; shel
   const [copied, setCopied] = useState(false);
   const sections = useMemo(() => (loaded.data ? prepareSections(loaded.data) : []), [loaded.data]);
   const copy = async () => {
-    const text = sections.flatMap((s) => [s.title, ...s.rows.map((r) => [r.label, ...COLS.map((c) => (r.v[c] ?? "") === "" ? "" : String(r.v[c]))].join("\t")), ""]).join("\n");
+    const text = sections.flatMap((s) => [s.title, ["", ...s.columns].join("\t"),
+      ...s.rows.map((r) => [r.label, ...r.values.map((v) => (v == null ? "" : String(v)))].join("\t")), ""]).join("\n");
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -418,132 +421,110 @@ function OpenPeriod({ period: p, shell, onDialog }: { period: Gstr3bPeriod; shel
           {sections.map((s) => (
             <section key={s.title} className="card overflow-hidden">
               <h4 className="border-b border-line px-3 py-2 text-sm font-semibold">{s.title}</h4>
-              {s.table4 ? <HeadsTable lines={table4Lines(s.table4, "books")} /> : <SectionTable rows={s.rows} />}
+              <SectionTable section={s} />
             </section>
           ))}
-          {!sections.length && <p className="text-sm text-ink-3">Nothing to file for this period.</p>}
         </div>
+      )}
+      {!!loaded.data?.notes?.length && (
+        <ul className="list-disc space-y-0.5 pl-5 text-xs text-ink-2">
+          {loaded.data.notes.map((n, i) => <li key={i}>{humanize(n)}</li>)}
+        </ul>
       )}
     </div>
   );
 }
 
-function SectionTable({ rows }: { rows: FlatRow[] }) {
-  const withTaxable = rows.some((r) => r.v.taxable != null);
-  const valuesOnly = rows.length > 0 && rows.every((r) => HEADS.every((h) => r.v[h] == null));
-  const cols = valuesOnly ? (["taxable"] as const) : withTaxable ? COLS : HEADS;
+interface Section {
+  title: string;
+  columns: string[];
+  rows: { label: string; values: (number | null | undefined)[]; strong?: boolean }[];
+}
+
+function SectionTable({ section: s }: { section: Section }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full min-w-[480px] text-xs">
         <thead className="bg-sunken/60">
           <tr className="caps">
             <th className="px-3 py-1.5 text-left font-semibold" />
-            {cols.map((c) => <th key={c} className="px-2 py-1.5 text-right font-semibold">{valuesOnly ? "Value" : COL_LABEL[c]}</th>)}
+            {s.columns.map((c) => <th key={c} className="px-2 py-1.5 text-right font-semibold">{c}</th>)}
           </tr>
         </thead>
         <tbody className="divide-y divide-line">
-          {rows.map((r, i) => (
+          {s.rows.map((r, i) => (
             <tr key={`${r.label}|${i}`} className={r.strong ? "font-semibold" : ""}>
               <td className="px-3 py-1.5 text-ink-2">{r.label}</td>
-              {cols.map((c) => <td key={c} className={`whitespace-nowrap px-2 py-1.5 text-right tabular-nums ${r.v[c] ? "" : "text-ink-3"}`}>{amount(r.v[c] ?? 0)}</td>)}
+              {r.values.map((v, j) => <td key={j} className={`whitespace-nowrap px-2 py-1.5 text-right tabular-nums ${v ? "" : "text-ink-3"}`}>{amount(v)}</td>)}
             </tr>
           ))}
-          {!rows.length && <tr><td colSpan={cols.length + 1} className="px-3 py-4 text-center text-ink-3">Nothing to report.</td></tr>}
+          {!s.rows.length && <tr><td colSpan={s.columns.length + 1} className="px-3 py-4 text-center text-ink-3">Nothing to report.</td></tr>}
         </tbody>
       </table>
     </div>
   );
 }
 
-// The figures to file come in several shapes (rows of heads, lists by place of supply, nested parts). They are
-// flattened into labelled rows; GSTN's own keys (txval, iamt, camt, samt, csamt) are read as well.
-interface FlatRow {
-  label: string;
-  v: Partial<TaxableHeads>;
-  strong?: boolean;
-}
+const HEAD_COLS = HEADS.map((h) => HEAD_LABEL[h]);
+const hv = (h: Partial<Heads> | null | undefined) => HEADS.map((k) => h?.[k]);
+const tv = (h: Partial<TaxableHeads> | null | undefined) => [h?.taxable, ...hv(h)];
+const LABEL_4D: Record<string, string> = { RUL: "4(D)(1) Ineligible ITC: section 17(5)", OTH: "4(D)(2) Ineligible ITC: others" };
 
-const ALIAS: Record<string, keyof TaxableHeads> = {
-  taxable: "taxable", txval: "taxable", taxable_value: "taxable", igst: "igst", iamt: "igst", cgst: "cgst", camt: "cgst",
-  sgst: "sgst", samt: "sgst", cess: "cess", csamt: "cess",
-};
-
-const NICE: Record<string, string> = {
-  a: "(a) Outward taxable supplies", b: "(b) Zero-rated supplies", c: "(c) Nil-rated and exempt supplies",
-  d: "(d) Inward supplies under reverse charge", e: "(e) Non-GST supplies", "3.1a": "(a) Outward taxable supplies",
-  "3.1b": "(b) Zero-rated supplies", "3.1c": "(c) Nil-rated and exempt supplies", "3.1d": "(d) Inward supplies under reverse charge",
-  "3.1e": "(e) Non-GST supplies", unreg: "Unregistered persons", comp: "Composition taxpayers", uin: "UIN holders",
-  gst: "Exempt and nil-rated", nongst: "Non-GST", inter: "inter-state", intra: "intra-state",
-  liability: "Tax payable", itc_available: "Credit available", suggested_itc_use: "Credit to use (suggested)", cash: "To pay in cash",
-  other: "other than reverse charge", rcm: "reverse charge",
-};
-
-const SECTION_TITLE: Record<string, string> = {
-  "3.1": "3.1 Outward and reverse-charge supplies", "3.1.1": "3.1.1 Supplies through e-commerce operators",
-  "3.2": "3.2 Inter-state supplies to unregistered, composition and UIN holders", "4": "4 ITC (from the claim register)",
-  "5": "5 Exempt, nil-rated and non-GST inward supplies", "6.1": "6.1 Payment of tax",
-};
-
-const nice = (key: string) => NICE[key] ?? key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
-
-function headsOf(x: unknown): Partial<TaxableHeads> | null {
-  if (!x || typeof x !== "object" || Array.isArray(x)) return null;
-  const v: Partial<TaxableHeads> = {};
-  let found = false;
-  for (const [k, value] of Object.entries(x as Record<string, unknown>)) {
-    const to = ALIAS[k];
-    if (to && typeof value === "number") {
-      v[to] = (v[to] ?? 0) + value;
-      found = true;
-    }
+/** The figures to file, table by table, in the return's own order and words. */
+function prepareSections(d: Gstr3bPrepare): Section[] {
+  const s31 = d["3.1"];
+  const s311 = d["3.1.1"];
+  const s32 = d["3.2"];
+  const t4 = d["4"];
+  const s5 = d["5"];
+  const s61 = d["6.1"];
+  const pos = (label: string, list: PosRow[] | undefined) => (list ?? []).map((r) => ({ label: `${label} · ${r.pos}`, values: [r.taxable, r.igst] }));
+  const sections: Section[] = [];
+  if (s31) {
+    sections.push({ title: "3.1 Outward and reverse-charge supplies", columns: ["Taxable", ...HEAD_COLS], rows: [
+      { label: "(a) Outward taxable supplies (not zero-rated, nil-rated or exempt)", values: tv(s31.a) },
+      { label: "(b) Zero-rated supplies", values: tv(s31.b) },
+      { label: "(c) Nil-rated and exempt supplies", values: [s31.c?.taxable, null, null, null, null] },
+      { label: "(d) Inward supplies liable to reverse charge", values: tv(s31.d) },
+      { label: "(e) Non-GST outward supplies", values: [s31.e?.taxable, null, null, null, null] },
+    ] });
   }
-  return found ? v : null;
-}
-
-function flatten(x: unknown, label: string, out: FlatRow[], depth = 0) {
-  if (depth > 5 || x == null) return;
-  // A bare amount, such as Table 5's inter-state and intra-state values: a value with no tax.
-  if (typeof x === "number") {
-    out.push({ label: label || "Value", v: { taxable: x } });
-    return;
+  if (s311) {
+    sections.push({ title: "3.1.1 Supplies through e-commerce operators (section 9(5))", columns: ["Taxable", ...HEAD_COLS], rows: [
+      { label: "(i) Supplies on which the operator pays the tax", values: tv(s311.i) },
+      { label: "(ii) Supplies made through an operator who pays the tax", values: tv(s311.ii) },
+    ] });
   }
-  const heads = headsOf(x);
-  if (heads) {
-    out.push({ label: label || "Total", v: heads });
-    return;
+  if (s32) {
+    sections.push({ title: "3.2 Inter-state supplies to unregistered, composition and UIN holders", columns: ["Taxable", "IGST"], rows: [
+      ...pos("Unregistered persons", s32.unreg), ...pos("Composition taxpayers", s32.comp), ...pos("UIN holders", s32.uin),
+    ] });
   }
-  if (Array.isArray(x)) {
-    x.forEach((item, i) => {
-      const pos = item && typeof item === "object" && "pos" in item ? String((item as { pos: unknown }).pos) : String(i + 1);
-      flatten(item, label ? `${label} · ${pos}` : pos, out, depth + 1);
-    });
-    return;
+  if (t4) {
+    sections.push({ title: "4 ITC (from the claim register)", columns: HEAD_COLS, rows: [
+      ...ROWS_4A.map((r) => ({ label: LABEL_4A[r], values: hv(t4.A?.[r]) })),
+      ...ROWS_4B.map((r) => ({ label: LABEL_4B[r], values: hv(t4.B?.[r]) })),
+      { label: "4(C) Net ITC available (A − B)", values: hv(t4.C), strong: true },
+      ...ROWS_4B.map((r) => ({ label: LABEL_4D[r], values: hv(t4.D?.[r]) })),
+    ] });
   }
-  if (typeof x === "object") {
-    for (const [k, v] of Object.entries(x as Record<string, unknown>)) flatten(v, label ? `${label} · ${nice(k)}` : nice(k), out, depth + 1);
+  if (s5) {
+    sections.push({ title: "5 Exempt, nil-rated and non-GST inward supplies", columns: ["Inter-state", "Intra-state"], rows: [
+      { label: "From composition suppliers, exempt and nil-rated", values: [s5.gst?.inter, s5.gst?.intra] },
+      { label: "Non-GST supplies", values: [s5.nongst?.inter, s5.nongst?.intra] },
+    ] });
   }
-}
-
-function isTable4(x: unknown): x is Table4 {
-  return !!x && typeof x === "object" && "books" in x && !!(x as Table4).books?.["4A"];
-}
-
-function prepareSections(data: Gstr3bPrepare): { title: string; rows: FlatRow[]; table4?: Table4 }[] {
-  const order = ["3.1", "3.1.1", "3.2", "4", "5", "6.1", ...Object.keys(data).filter((k) => !["3.1", "3.1.1", "3.2", "4", "5", "6.1"].includes(k))];
-  const result: { title: string; rows: FlatRow[]; table4?: Table4 }[] = [];
-  for (const key of order) {
-    const part = (data as Record<string, unknown>)[key];
-    if (part == null) continue;
-    if (key === "4" && isTable4(part)) {
-      result.push({ title: SECTION_TITLE[key], rows: [], table4: part });
-      continue;
-    }
-    const rows: FlatRow[] = [];
-    flatten(part, "", rows);
-    if (key === "6.1") for (const r of rows) r.strong = /cash/i.test(r.label);
-    result.push({ title: SECTION_TITLE[key] ?? key, rows });
+  if (s61) {
+    sections.push({ title: "6.1 Payment of tax", columns: HEAD_COLS, rows: [
+      { label: "Tax payable, other than reverse charge", values: hv(s61.liability?.other) },
+      { label: "Tax payable under reverse charge", values: hv(s61.liability?.rcm) },
+      { label: "Credit available", values: hv(s61.itc_available) },
+      ...HEADS.map((h) => ({ label: `${HEAD_LABEL[h]} credit to use against`, values: hv(s61.itc_use?.[h]) })),
+      { label: "To pay in cash, other than reverse charge", values: hv(s61.cash?.other), strong: true },
+      { label: "To pay in cash, reverse charge (cash only)", values: hv(s61.cash?.rcm), strong: true },
+    ] });
   }
-  return result;
+  return sections;
 }
 
 /** A notified extension of the due date: days late, interest and late fee are worked out from it. */

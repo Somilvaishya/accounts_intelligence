@@ -474,12 +474,13 @@ export interface Gstr3bTableRow {
   state: TableState;
 }
 
-/** Interest or late fee: what is due for the period against what was paid, per head or as one amount. */
+/** Interest or late fee: what is due for the period against what was paid, per head. "na": not late; "cannot
+ * compute": `why` names the missing input. */
 export interface DueVsPaid {
-  due: Partial<Heads> | number | null;
-  paid: Partial<Heads> | number | null;
-  /** Such as "ok", "short", "cannot compute", "na". */
-  state: string;
+  due: Heads | null;
+  paid: Heads | null;
+  state: "ok" | "short" | "cannot compute" | "na";
+  why: string | null;
 }
 
 export const GSTR3B_STATUSES = ["Ties", "Differs", "Awaiting filed data", "Partly unreadable", "Not filed"] as const;
@@ -498,15 +499,36 @@ export interface Gstr3bPeriod {
   late_fee: DueVsPaid | null;
 }
 
-/** Figures to file for an open period, computed from the books and the claim register. Each part is read
- * defensively: rows of heads (with or without taxable value), lists by place of supply, or Table 4 as Claims has it. */
+/** A 3.2 line: supplies to one place of supply. */
+export interface PosRow {
+  pos: string;
+  taxable: number;
+  igst: number;
+}
+
+/** Inter-state and intra-state values of Table 5. */
+export interface InterIntra {
+  inter: number;
+  intra: number;
+}
+
+/** Figures to file for an open period, from the books (3.1, 3.1.1, 3.2, 5) and the claim register (4). */
 export interface Gstr3bPrepare {
-  "3.1"?: Record<string, unknown>;
-  "3.1.1"?: unknown;
-  "3.2"?: unknown;
-  "4"?: Table4 | null;
-  "5"?: unknown;
-  "6.1"?: { liability?: Heads; itc_available?: Heads; suggested_itc_use?: Heads; cash?: Heads } & Record<string, unknown>;
+  gstin: string;
+  period: string;
+  "3.1": { a: TaxableHeads; b: TaxableHeads; c: { taxable: number }; d: TaxableHeads; e: { taxable: number } };
+  "3.1.1": { i: TaxableHeads; ii: TaxableHeads };
+  "3.2": { unreg: PosRow[]; comp: PosRow[]; uin: PosRow[] };
+  "4": { A: Record<Row4A, Heads>; B: Record<Row4B, Heads>; C: Heads; D: Record<Row4B, Heads> };
+  "5": { gst: InterIntra; nongst: InterIntra };
+  "6.1": {
+    liability: { other: Heads; rcm: Heads };
+    itc_available: Heads;
+    /** Per credit head: the amounts of that credit used against each liability head. */
+    itc_use: Record<Head, Heads>;
+    cash: { other: Heads; rcm: Heads };
+  };
+  notes: string[];
 }
 
 export interface LedgerRow {
