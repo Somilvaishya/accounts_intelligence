@@ -85,8 +85,53 @@ def tolerance() -> float:
 	return flt(frappe.db.get_single_value(SETTINGS, "gst_tolerance")) or 1.0
 
 
+def company_pan(company: str) -> str | None:
+	"""The company's PAN (India Compliance's Company.pan), upper-cased; None when not set."""
+	if not company or not frappe.get_meta("Company").has_field("pan"):
+		return None
+	pan = frappe.db.get_value("Company", company, "pan")
+	return (pan or "").strip().upper() or None
+
+
+def _pan_of(gstin: str) -> str:
+	return (gstin or "")[2:12].upper()
+
+
 def company_gstins(company: str) -> list[str]:
-	"""The company's GSTINs, from its addresses (read directly: no user permission applies)."""
+	"""The company's own GSTINs: those on its addresses that carry its PAN. A GSTIN of another PAN on one of
+	its addresses is a setup mistake (foreign_gstins), not one of its registrations. Without a PAN on the
+	company, every address GSTIN counts."""
+	pan = company_pan(company)
+	return [g for g in address_gstins(company) if not pan or _pan_of(g) == pan]
+
+
+def foreign_gstins(company: str) -> list[dict]:
+	"""GSTINs on the company's addresses that belong to another PAN, with the addresses carrying them."""
+	pan = company_pan(company)
+	if not pan:
+		return []
+	rows = frappe.db.sql(
+		"""
+		select address.gstin, address.name as address
+		from `tabAddress` address
+		join `tabDynamic Link` link on link.parent = address.name and link.parenttype = 'Address'
+		where link.link_doctype = 'Company' and link.link_name = %s
+			and ifnull(address.gstin, '') != '' and address.disabled = 0
+		order by address.gstin, address.name
+		""",
+		company,
+		as_dict=True,
+	)
+	found = {}
+	for row in rows:
+		if _pan_of(row.gstin) != pan:
+			found.setdefault(row.gstin, {"gstin": row.gstin, "pan": _pan_of(row.gstin), "addresses": []})
+			found[row.gstin]["addresses"].append(row.address)
+	return list(found.values())
+
+
+def address_gstins(company: str) -> list[str]:
+	"""Every GSTIN on the company's addresses (read directly: no user permission applies)."""
 	if not company:
 		return []
 	return frappe.db.sql_list(
