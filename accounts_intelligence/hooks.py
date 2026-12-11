@@ -15,7 +15,17 @@ required_apps = ["frappe", "erpnext"]
 default_log_clearing_doctypes = {"Accounts Intelligence Auth Log": 180}
 
 # Refuse to hand this app's private keys to API callers; every other Password field works as before.
-override_whitelisted_methods = {"frappe.client.get_password": "accounts_intelligence.overrides.get_password"}
+_IC_IMS = "india_compliance.gst_india.doctype.gst_invoice_management_system.gst_invoice_management_system"
+override_whitelisted_methods = {
+	"frappe.client.get_password": "accounts_intelligence.overrides.get_password",
+	# GST claim register (gst/ims_guard.py): refuse sending IMS actions that would break a claimed bill.
+	f"{_IC_IMS}.save_invoices": "accounts_intelligence.gst.ims_guard.save_invoices",
+	f"{_IC_IMS}.reset_invoices": "accounts_intelligence.gst.ims_guard.reset_invoices",
+	f"{_IC_IMS}.sync_with_gstn_and_reupload": "accounts_intelligence.gst.ims_guard.sync_with_gstn_and_reupload",
+}
+
+# GST claim register: refuse saving IMS actions that would break a claimed bill (gst/ims_guard.py).
+override_doctype_class = {"GST Invoice Management System": "accounts_intelligence.gst.ims_guard.GuardedIMS"}
 
 app_logo_url = "/assets/accounts_intelligence/images/accounts-intelligence-logo.svg"
 
