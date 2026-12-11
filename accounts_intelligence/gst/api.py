@@ -679,3 +679,17 @@ def book_reclaim(register_names: str | list, period: str | None = None) -> dict:
 	from accounts_intelligence.gst.reversal import book
 
 	return book.book_reclaim(_json_list(register_names), period or None)
+
+
+# ── other returns: suppliers, TDS / TCS, ISD, job work (gst/other/) ─────────
+
+
+@frappe.whitelist(methods=["GET"])
+def suppliers(gstin: str | None = None) -> dict:
+	"""Every supplier GSTIN of the company's bills: {"gstr2a_on", "source", "rows"}; a row's GSTR-2A counts are None while
+	GSTR-2A is off."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.other import suppliers as view
+
+	return view.view(gstin or None)

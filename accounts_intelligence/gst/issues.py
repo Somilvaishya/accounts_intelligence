@@ -38,8 +38,14 @@ def _reversal(gstin=None):
 	return [item for source in reversal.issue_sources() for item in source(gstin)]
 
 
+def _other(gstin=None):
+	from accounts_intelligence.gst import other
+
+	return [item for source in other.issue_sources() for item in source(gstin)]
+
+
 # Later areas are imported when called: they need India Compliance, which a site may not have.
-SOURCES: list = [red.items, missing.items, _gstr1, _sales_checks, _liability, _reversal]
+SOURCES: list = [red.items, missing.items, _gstr1, _sales_checks, _liability, _reversal, _other]
 DEFAULTS = {
 	"severity": "red",
 	"section": "current",

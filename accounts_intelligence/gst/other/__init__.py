@@ -48,4 +48,6 @@ def issue(code, gstin, period, message, action, area, **kwargs) -> dict:
 
 def issue_sources() -> list:
 	"""Each area's issue source, (gstin=None) -> [issue]."""
-	return []
+	from accounts_intelligence.gst.other import suppliers
+
+	return [suppliers.issues]
