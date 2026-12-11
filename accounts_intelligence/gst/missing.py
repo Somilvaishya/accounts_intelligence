@@ -83,6 +83,7 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 def _item(code, gstin, period, message, action, severity="red"):
 	return {
 		"code": code,
+		"area": "data",
 		"severity": severity,
 		"gstin": gstin,
 		"period": period,

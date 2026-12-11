@@ -133,6 +133,18 @@ class TestRed(GSTTestCase):
 		item = self.one("R7", doc.name)
 		self.assertEqual((item["severity"], item["section"]), ("red", "earlier"))
 
+	def test_r7_no_action_here_tells_the_user_to_decide(self):
+		"""KGO report: No Action here vs Pending on the portal is settled by a decision, not an upload."""
+		_, doc = self.ready()
+		frappe.db.set_value(INWARD, doc.name, {"ims_action": "No Action", "previous_ims_action": "Pending"})
+		self.assertEqual(
+			self.one("R7", doc.name)["action"],
+			f"Decide {doc.bill_no} in IMS: accept it if the bill is right, reject it if not. Uploading No "
+			"Action does not settle it.",
+		)
+		frappe.db.set_value(INWARD, doc.name, {"ims_action": "Accepted", "previous_ims_action": "Pending"})
+		self.assertEqual(self.one("R7", doc.name)["action"], f"Upload IMS actions for {COMPANY_GSTIN}.")
+
 	def test_r8_no_action_after_2b(self):
 		_, doc = self.ready()
 		frappe.db.set_value(INWARD, doc.name, {"ims_action": "No Action", "previous_ims_action": "No Action"})
@@ -289,6 +301,31 @@ class TestRed(GSTTestCase):
 		self.assertEqual(summary["R6"]["current"]["count"], 1)
 		self.assertEqual(summary["R6"]["current"]["cgst"], 9)
 		self.assertEqual(summary["R6"]["current"]["explained"], 0)
+
+	def test_summary_gross_next_to_net(self):
+		"""Gaps of opposite sign are not netted away: gross is the sum of absolute values per head."""
+		items = [
+			{"code": "R13", "section": "earlier", "explained": False, "severity": "red",
+			 "amounts": {"igst": amount, "cgst": 0, "sgst": 0, "cess": 0}}
+			for amount in (100, -100)
+		]  # fmt: skip
+		bucket = red.summary(items)["R13"]["earlier"]
+		self.assertEqual(bucket["igst"], 0)
+		self.assertEqual(bucket["gross"], {"igst": 200, "cgst": 0, "sgst": 0, "cess": 0})
+
+	def test_every_item_has_an_area(self):
+		from accounts_intelligence.gst import missing
+
+		self.make_inward(
+			self.make_pi(), return_period_2b=this_period(), is_downloaded_from_2b=1, link_doctype=None,
+			link_name=None,
+		)  # fmt: skip
+		found = red.items()
+		self.assertTrue(found)
+		self.assertEqual({i["area"] for i in found}, {"itc"})
+		gaps = missing.items(gstin=COMPANY_GSTIN)
+		self.assertTrue(gaps)
+		self.assertEqual({i["area"] for i in gaps}, {"data"})
 
 	def debit_note(self, original):
 		from erpnext.controllers.sales_and_purchase_return import make_return_doc

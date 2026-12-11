@@ -12,7 +12,9 @@ applies to every unclaimed bill. R13 and R14 (tie-out) come from the filed-perio
 	R4  claimed before the period its document reached GSTR-2B
 	R5  document in a filed period's GSTR-2B, bill unclaimed without a defer reason
 	R6  GSTR-2B document (ITC available) with no bill
-	R7  IMS action changed here and not uploaded (amber while open, red once filed)
+	R7  IMS action changed here and not uploaded (amber while open, red once filed); No Action here is to be
+	    decided, not uploaded
+Every item carries area "itc" (missing-data items carry "data").
 	R8  IMS document still No Action after it reached GSTR-2B (open periods)
 	R9  claimed amount differs from GSTR-2B by the tolerance or more in a head
 	R10 claimed while GSTR-2B says ITC not available
@@ -110,17 +112,26 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 
 
 def summary(found: list[dict]) -> dict:
-	"""{code: {section: {"count", "explained", "red", "amber", "igst", "cgst", "sgst", "cess"}}}."""
+	"""{code: {section: {"count", "explained", "red", "amber", "igst", "cgst", "sgst", "cess", "gross"}}}.
+
+	The heads are netted (signs kept); "gross" sums their absolute values per head, so gaps of opposite sign
+	in one rule do not hide each other."""
 	result = {}
 	for item in found:
 		bucket = result.setdefault(item["code"], {}).setdefault(
-			item["section"], {"count": 0, "explained": 0, "red": 0, "amber": 0, **dict.fromkeys(HEADS, 0)}
-		)
+			item["section"],
+			{
+				"count": 0, "explained": 0, "red": 0, "amber": 0, **dict.fromkeys(HEADS, 0),
+				"gross": dict.fromkeys(HEADS, 0),
+			},
+		)  # fmt: skip
 		bucket["count"] += 1
 		bucket["explained"] += 1 if item["explained"] else 0
 		bucket[item["severity"]] += 1
 		for head in HEADS:
-			bucket[head] = flt(bucket[head] + flt(item["amounts"].get(head)), 2)
+			amount = flt(item["amounts"].get(head))
+			bucket[head] = flt(bucket[head] + amount, 2)
+			bucket["gross"][head] = flt(bucket["gross"][head] + abs(amount), 2)
 	return result
 
 
@@ -128,6 +139,7 @@ def _item(ctx, code, gstin, period, reference_doctype, reference_name, message, 
 		  document=None, amounts=None, severity="red", section=None):  # fmt: skip
 	return {
 		"code": code,
+		"area": "itc",
 		"severity": severity,
 		"section": section or ctx.section(gstin, period),
 		"gstin": gstin,
@@ -344,11 +356,18 @@ def _documents(ctx) -> list[dict]:
 			)
 			if ctx.in_scope(period):
 				filed = periods.is_filed(gstin, period)
+				# No Action here is not a decision: uploading it only resets the portal's (KGO report).
+				action = (
+					f"Decide {_doc(doc)} in IMS: accept it if the bill is right, reject it if not. Uploading No "
+					"Action does not settle it."
+					if doc.ims_action == "No Action"
+					else f"Upload IMS actions for {gstin}."
+				)
 				add(
 					"R7",
 					period,
 					f"IMS action on {_doc(doc)} is {doc.ims_action} here but {doc.previous_ims_action} on the portal.",
-					f"Upload IMS actions for {gstin}.",
+					action,
 					severity="red" if filed else "amber",
 				)
 		if (
