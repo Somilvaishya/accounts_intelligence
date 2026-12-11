@@ -5,7 +5,7 @@ import { Fragment, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
-import { ago } from "../../format";
+import { ago, date } from "../../format";
 import { Message } from "../../Layout";
 import {
   HEADS, ROWS_4A, ROWS_4B, applyFix, explainPeriod, getFiledPeriods, getFixSuggestion, getTable4, lockPeriod, reopenPeriod,
@@ -263,6 +263,7 @@ function PeriodDetail({ period: p, shell, onDialog }: { period: FiledPeriod; she
           </div>
         )}
       </div>
+      {(p.status === "Gap" || p.status === "Reopened") && !p.locked && <FixPanel period={p} shell={shell} onDialog={onDialog} />}
       {loaded.error && <p className="text-sm text-rose-700 dark:text-rose-400">{loaded.error}</p>}
       {!t && !loaded.error && <p className="text-sm text-ink-3">Loading…</p>}
       {t && (
@@ -276,7 +277,6 @@ function PeriodDetail({ period: p, shell, onDialog }: { period: FiledPeriod; she
           : "The tie-out compares 4C only: the same claim can be filed in 4A(5) at the register's figure, or at the full GSTR-2B with the difference reversed in 4B(2). Row differences are detail."}
         {t?.record?.arn && ` ARN ${t.record.arn}.`}
       </p>
-      {(p.status === "Gap" || p.status === "Reopened") && !p.locked && <FixPanel period={p} shell={shell} onDialog={onDialog} />}
     </div>
   );
 }
@@ -364,7 +364,7 @@ function FixList({ title, caption, rows, off, onToggle, shell }: {
               aria-label={`Include ${r.name}`} />
             <div className="min-w-0 flex-1 basis-52">
               <button className="font-medium text-accent hover:underline" onClick={() => shell.openBill({ doctype: r.doctype, name: r.name })}>{r.name}</button>
-              <span className="ml-2 text-xs text-ink-3">{r.bill_no ?? ""}{r.bill_date ? ` · ${r.bill_date}` : ""}{r.supplier ? ` · ${r.supplier}` : ""}</span>
+              <span className="ml-2 text-xs text-ink-3">{r.bill_no ?? ""}{r.bill_date ? ` · ${date(r.bill_date)}` : ""}{r.supplier ? ` · ${r.supplier}` : ""}</span>
               <p className="text-xs text-ink-2">{humanize(r.reason)}</p>
             </div>
             <span className="shrink-0 font-semibold tabular-nums" title={HEADS.map((h) => `${HEAD_LABEL[h]} ${amount(r[h])}`).join(" · ")}>{rupees(taxOf(r))}</span>

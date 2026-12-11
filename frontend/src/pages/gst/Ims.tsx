@@ -431,11 +431,12 @@ function columnsFor(open: GstShell["openBill"], onMatch: (row: ImsRow) => void):
     },
     {
       key: "ims", label: "IMS action", value: (r) => `${r.ims_action ?? ""} ${r.previous_ims_action ?? ""}`, csv: (r) => r.ims_action,
+      className: "min-w-[8.5rem]",
       render: (r) => (
         <div className="space-y-0.5">
           <Badge tone={imsTone(r.ims_action)}>{r.ims_action || "No Action"}</Badge>
           {r.pending_upload
-            ? <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400">not uploaded · portal has {r.previous_ims_action || "No Action"}</div>
+            ? <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400" title={`The portal has ${r.previous_ims_action || "No Action"}`}>not uploaded yet</div>
             : r.previous_ims_action && r.previous_ims_action !== r.ims_action && <div className="text-[11px] text-ink-3">portal: {r.previous_ims_action}</div>}
         </div>
       ),
@@ -443,6 +444,7 @@ function columnsFor(open: GstShell["openBill"], onMatch: (row: ImsRow) => void):
     { key: "portal", label: "On the portal", value: (r) => r.previous_ims_action, hidden: true },
     {
       key: "bill", label: "Bill", value: (r) => `${r.link_name ?? ""} ${r.bill_status ?? ""}`, csv: (r) => r.link_name,
+      className: "min-w-[9.5rem] whitespace-nowrap",
       render: (r) => r.link_name ? (
         <div>
           {r.link_doctype && isBill(r.link_doctype)

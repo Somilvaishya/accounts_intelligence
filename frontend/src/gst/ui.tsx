@@ -249,6 +249,15 @@ export function Tabs<T extends string>({ tabs, value, onChange, label }: {
   tabs: TabItem<T>[]; value: T; onChange: (key: T) => void; label: string;
 }) {
   const strip = useRef<HTMLDivElement>(null);
+  // The selected tab stays in view inside the strip on a phone; only the strip scrolls, never the page.
+  useEffect(() => {
+    const box = strip.current?.parentElement;
+    const tab = strip.current?.querySelector<HTMLElement>(`[data-tab="${value}"]`);
+    if (!box || !tab) return;
+    const left = tab.offsetLeft - box.offsetLeft;
+    if (left < box.scrollLeft) box.scrollLeft = left - 16;
+    else if (left + tab.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = left + tab.offsetWidth - box.clientWidth + 16;
+  }, [value]);
   const onKey = (e: ReactKeyboardEvent, index: number) => {
     if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
     e.preventDefault();
