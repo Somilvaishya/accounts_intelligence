@@ -1,8 +1,11 @@
 """The GST stream from a company site to the group server (spec section 13).
 
 The site sends, at most every CHECK_EVERY_MINUTES and only when something changed (and at least daily):
-	summary  one row per GSTIN and GSTR-3B period of the last 24: claimed / ready / unclaimed per head, red,
-	         amber and explained counts, missing-data codes, tie-out status and lock
+	summary  one row per GSTIN and GSTR-3B period of the last 24 with bills or any area's issue: claimed / ready /
+	         unclaimed per head; each area's unexplained red and amber and explained issues ("areas", only the
+	         areas with any; round 2, section 2 goal 10) and their sum over every area but missing data (red,
+	         amber, explained); missing-data codes; the GSTR-1 and GSTR-3B status of the return the month is in,
+	         as stored (gstr1 / gstr3b, None before the start period); reversals due; tie-out status and lock
 	chain    its bills from other group companies (suppliers on the watch list): bill, supplier invoice,
 	         amounts, IMS action, GSTR-2B period, claim state and the step it is stuck at; red ones first,
 	         capped at MAX_CHAIN rows with a "truncated" flag (the 1 MB request limit)
@@ -17,7 +20,9 @@ import frappe
 from frappe.utils import add_to_date, get_datetime, now_datetime, today
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import bills, missing, periods, red, views
+from accounts_intelligence.gst import bills, issues, periods, views
+from accounts_intelligence.gst.liability import gstr3b
+from accounts_intelligence.gst.sales import gstr1
 from accounts_intelligence.sync import plain
 
 SUMMARY = "Accounts Intelligence GST Summary"
@@ -28,6 +33,12 @@ MAX_CHAIN = 1500
 MAX_SUMMARY = 60 * MONTHS
 HEADS = bills.HEADS
 TIE = {None, "Awaiting filed data", "Unreadable", "Gap", "Tied", "Explained", "Reopened"}
+# Issue areas, in the Issues page's order; "data" is missing data (D-codes), counted apart from the rest.
+AREAS = ("itc", "reversal", "suppliers", "sales", "liability", "jobwork", "isd", "tdstcs", "annual", "data")
+GSTR1_STATUSES = {None, *gstr1.UNFILED, gstr1.FILED_NO_DATA, gstr1.TIES, gstr1.DIFFERS, gstr1.NOT_COMPUTED}
+GSTR3B_STATUSES = {
+	None, gstr3b.NOT_FILED, gstr3b.AWAITING, gstr3b.TIES, gstr3b.DIFFERS, gstr3b.PARTLY, gstr3b.NOT_WORKED_OUT
+}
 
 
 # ── company site ────────────────────────────────────────────────────────────
@@ -37,12 +48,41 @@ def _tile(rows) -> dict:
 	return {"count": len(rows), **{h: round(sum(r[h] for r in rows), 2) for h in HEADS}}
 
 
+def _area_counts(items) -> dict:
+	"""{area: {"red", "amber", "explained"}} of the items, only the areas that have any: red and amber count the
+	unexplained items of that severity, explained the explained ones."""
+	out = {}
+	for item in items:
+		key = "explained" if item["explained"] else item["severity"]
+		if key in ("red", "amber", "explained"):
+			counts = out.setdefault(item["area"], {"red": 0, "amber": 0, "explained": 0})
+			counts[key] += 1
+	return out
+
+
+def _returns(company, keys) -> tuple[dict, dict]:
+	"""({key: GSTR-1 status}, {key: GSTR-3B status}) of the return each (GSTIN, month) is in (a quarterly filer's
+	quarter), as the GSTR-1 and GSTR-3B pages read them from what is stored: nothing is worked out here."""
+	gstins = gst.company_gstins(company)
+	with periods.cached():
+		one = {(r["gstin"], r["period"]): r["status"] for r in gstr1.periods_list()}
+		three = gstr3b.stored_statuses(gstins)
+		months = {key: periods.return_period(*key) for key in keys if key[0] in gstins}
+	return (
+		{key: one.get((key[0], period)) for key, period in months.items()},
+		{key: three.get((key[0], period)) for key, period in months.items()},
+	)
+
+
 def snapshot(company, parties) -> dict:
+	from accounts_intelligence.gst.reversal import view as reversals
+
 	latest = periods.latest_open_period()
 	first = periods.shift(latest, -(MONTHS - 1))
 	claimed = views.claims("Claimed", from_period=first, to_period=latest)["rows"]
 	unclaimed = views.claims("Unclaimed", from_period=first, to_period=latest)["rows"]
-	reds, gaps = red.items(), missing.items()
+	found = [i for i in issues.items() if i.get("gstin") and periods.is_valid(i.get("period"))]
+	due = reversals.due_counts([i for i in found if i["area"] == "reversal"], gst.company_gstins(company))
 	records = {
 		(r.gstin, r.period): r
 		for r in frappe.get_all(
@@ -50,22 +90,25 @@ def snapshot(company, parties) -> dict:
 		)
 	}
 
-	keys = set()
+	by_key = {}
+	for item in found:
+		by_key.setdefault((item["gstin"], item["period"]), []).append(item)
+	keys = set(by_key) | {key for key, n in due.items() if n}
 	for row in claimed:
 		keys.add((row["gstin"], row["claimed_in"]))
 	for row in unclaimed:
 		keys.add((row["gstin"], periods.period_of(row["posting_date"])))
-	for item in reds + gaps:
-		if periods.is_valid(item.get("period")):
-			keys.add((item["gstin"], item["period"]))
 	keys = {k for k in keys if periods.key(first) <= periods.key(k[1]) <= periods.key(latest)}
+	one, three = _returns(company, keys)
 
 	summary = []
 	for gstin, period in sorted(keys, key=lambda k: (k[0], periods.key(k[1]))):
 		mine = [
 			r for r in unclaimed if r["gstin"] == gstin and periods.period_of(r["posting_date"]) == period
 		]
-		items = [i for i in reds if i["gstin"] == gstin and i["period"] == period]
+		items = by_key.get((gstin, period), [])
+		areas = _area_counts(items)
+		others = [n for area, n in areas.items() if area != "data"]
 		record = records.get((gstin, period))
 		summary.append(
 			{
@@ -74,10 +117,14 @@ def snapshot(company, parties) -> dict:
 				"claimed": _tile([r for r in claimed if r["gstin"] == gstin and r["claimed_in"] == period]),
 				"ready": _tile([r for r in mine if r["ready_for"]]),
 				"unclaimed": _tile([r for r in mine if not r["ready_for"]]),
-				"red": sum(1 for i in items if i["severity"] == "red" and not i["explained"]),
-				"amber": sum(1 for i in items if i["severity"] == "amber" and not i["explained"]),
-				"explained": sum(1 for i in items if i["explained"]),
-				"missing": sorted({i["code"] for i in gaps if i["gstin"] == gstin and i["period"] == period}),
+				"red": sum(n["red"] for n in others),
+				"amber": sum(n["amber"] for n in others),
+				"explained": sum(n["explained"] for n in others),
+				"missing": sorted({i["code"] for i in items if i["area"] == "data"}),
+				"areas": areas,
+				"gstr1": one.get((gstin, period)),
+				"gstr3b": three.get((gstin, period)),
+				"reversals_due": due.get((gstin, period), 0),
 				"tie": record.status if record else None,
 				"locked": int(record.locked) if record else 0,
 			}

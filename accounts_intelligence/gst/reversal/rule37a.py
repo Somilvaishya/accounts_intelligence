@@ -307,7 +307,7 @@ def issues(gstin: str | None = None, today=None) -> list[dict]:
 					"V3", bill.gstin, bill.period_due, message, action, severity=severity(bill, today),
 					section=section(bill.gstin, bill.period_due), reference_doctype="Purchase Invoice",
 					reference_name=bill.name, bill=bill.name, bill_doctype="Purchase Invoice",
-					amounts=heads(bill.register) if reclaimed else bill.reversal,
+					amounts=heads(bill.register) if reclaimed else bill.reversal, reversal_due=not reclaimed,
 				)
 			)  # fmt: skip
 	return out

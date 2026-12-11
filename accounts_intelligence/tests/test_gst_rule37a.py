@@ -77,6 +77,14 @@ class TestRule37A(Rule37Case):
 		self.assertEqual(self.found(bill).state, "reclaimed")
 		self.assertIn("reclaimed", self.items(bill)[0]["message"])
 
+	def test_only_a_v3_not_reclaimed_is_a_reversal_due(self):
+		"""M12 Task 1: the group's reversals-due count takes the V3 of a bill due, not of one reclaimed."""
+		due, reclaimed = self.march_bill(), self.march_bill()
+		self.booked(reclaimed, rule="Rule 37A", status="Reclaimed", reclaim_period="122026")
+		self.assertEqual(
+			(self.items(due)[0].get("reversal_due"), self.items(reclaimed)[0].get("reversal_due")), (True, False)
+		)
+
 	def test_without_gstr_2a_it_cannot_be_checked(self):
 		bill = self.march_bill(from_2a=0)
 		self.assertIsNone(self.found(bill))

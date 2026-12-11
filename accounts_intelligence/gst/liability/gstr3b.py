@@ -402,6 +402,54 @@ def periods_list(gstin: str | None = None) -> list[dict]:
 	return rows
 
 
+def stored_statuses(gstins) -> dict:
+	"""{(gstin, return period): status} of the GSTINs' GSTR-3B periods from the start period, read from what is stored
+	and nothing worked out (the group sync): Not filed while India Compliance does not show the return filed; else
+	the period's record status while it is fresh (not stale, worked out after its filed figures were last fetched,
+	and not "Awaiting filed data" once figures are here); else Not worked out yet when the filed figures (or tables
+	typed by hand) are here, Awaiting filed data when they are not."""
+	if not gstins:
+		return {}
+	records = {
+		(r.gstin, r.period): r
+		for r in frappe.get_all(
+			DOCTYPE,
+			filters={"gstin": ["in", list(gstins)], "return_type": RETURN_TYPE},
+			fields=["gstin", "period", "status", "stale", "checked_on", "hand_tables"],
+		)
+	}
+	filters = {"gstin": ["in", list(gstins)]}
+	fetched = {
+		(r.gstin, r.period): r.last_fetch
+		for r in frappe.get_all(tieout.DOCTYPE, filters=filters, fields=["gstin", "period", "last_fetch"])
+	}
+	with_figures = {
+		(r.gstin, r.period)
+		for r in frappe.get_all(
+			tieout.DOCTYPE, filters={**filters, "filed_json": ["is", "set"]}, fields=["gstin", "period"]
+		)
+	}
+	out, day = {}, _today()
+	with periods.cached():
+		for gstin in gstins:
+			for period in return_periods(gstin, day):
+				if not periods.is_filed(gstin, period):
+					out[(gstin, period)] = NOT_FILED
+					continue
+				record, fetch = records.get((gstin, period)), fetched.get((gstin, period))
+				figures = (gstin, period) in with_figures or bool(record and _json(record.hand_tables))
+				fresh = (
+					record
+					and not record.stale
+					and record.status
+					and record.checked_on
+					and not (fetch and get_datetime(fetch) > get_datetime(record.checked_on))
+					and not (record.status == AWAITING and figures)
+				)
+				out[(gstin, period)] = record.status if fresh else (NOT_WORKED_OUT if figures else AWAITING)
+	return out
+
+
 def row_of(gstin: str, period: str) -> dict:
 	"""One period's row, its books part worked out now when stale or missing (the period asked for)."""
 	period = periods.return_period(gstin, period)

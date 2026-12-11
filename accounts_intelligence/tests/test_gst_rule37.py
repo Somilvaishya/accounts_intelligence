@@ -5,11 +5,13 @@ payments are applied to its bills oldest first; paying in full later makes the r
 while the bill is unpaid is V2; reverse-charge bills, returns and unclaimed bills are outside the rule; a bill the
 payment ledger has nothing for is not judged (None, never 0)."""
 
+from collections import Counter
+
 import frappe
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import issues, tieout
-from accounts_intelligence.gst.reversal import DOCTYPE, rule37
+from accounts_intelligence.gst.reversal import DOCTYPE, rule37, rule37a, rule42, view
 from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase
 from accounts_intelligence.tests.test_gst_reversal_register import journal
 
@@ -276,3 +278,22 @@ class TestRule37(Rule37Case):
 	def test_due_before_the_start_period_is_not_listed(self):
 		bill = self.bill(invoice_date="2025-09-01", claimed_in="092025")  # day 180: Feb 2026
 		self.assertIsNone(self.found(bill))
+
+	def test_the_due_count_is_the_views_due_rows(self):
+		"""M12 Task 1: reversals due per GSTIN and period, counted from the reversal issues already worked out (no
+		view run): the view's due rows — a bill due, one booked in draft, a Rules 42 / 43 row in draft — and not a
+		booked one."""
+		due, drafted, booked = self.bill(), self.bill(), self.bill()
+		self.booked(drafted, status="Draft")
+		self.booked(booked)
+		frappe.get_doc(
+			{"doctype": DOCTYPE, "rule": "Rule 42", "gstin": COMPANY_GSTIN, "period": "122026", "due_period": "112026",
+			 "cgst": 1, "sgst": 1, "journal_entry": journal().name, "status": "Draft"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		found = [*rule37.issues(None, TODAY), *rule37a.issues(None, TODAY), *rule42.issues(None, TODAY)]
+		rows = view.reversals(today=TODAY)["rows"]
+		expected = Counter((r["gstin"], r["period_due"]) for r in rows if r["state"] == "due")
+		self.assertEqual(view.due_counts(found, [COMPANY_GSTIN]), dict(expected))
+		self.assertEqual(expected[(COMPANY_GSTIN, "112026")], 3)
+		self.assertTrue(all(i["reversal_due"] for i in found if i["code"] == "V1"))
+		self.assertIn(due.name, {r["reference_name"] for r in rows if r["state"] == "due"})

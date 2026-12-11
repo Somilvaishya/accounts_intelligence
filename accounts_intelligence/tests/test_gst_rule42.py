@@ -123,6 +123,14 @@ class TestRule42(Rule42Case):
 		self.assertEqual((item["severity"], item["document"]), ("amber", "no common credit marked"))
 		self.assertEqual(self.month()["state"], "no common credit")
 
+	def test_only_a_short_v4_is_a_reversal_due(self):
+		"""M12 Task 1: the group's reversals-due count takes a V4 with more to reverse, not one that says no common
+		credit is marked (nothing worked out to book)."""
+		self.sales()
+		self.assertFalse(self.v4()[0].get("reversal_due"))
+		self.common()
+		self.assertTrue(self.v4()[0].get("reversal_due"))
+
 	def test_rule_43_spreads_a_capital_good_over_60_months(self):
 		self.sales()
 		self.common(asset=True)

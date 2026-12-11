@@ -1,15 +1,20 @@
 """Tests for the GST stream to the group server: what a company site sends (summary per GSTIN and period, and
 its bills from group companies), how the server stores it, and the group pages' data."""
 
+from unittest.mock import patch
+
 import frappe
+from frappe.utils import add_to_date, now_datetime
 
 from accounts_intelligence import gst
 from accounts_intelligence.auth import keys
 from accounts_intelligence.auth.server import Rejected
-from accounts_intelligence.gst import group, gst_sync, register
+from accounts_intelligence.gst import group, gst_sync, issues, periods, register, tieout
+from accounts_intelligence.gst.liability import gstr3b
+from accounts_intelligence.gst.sales import gstr1
 from accounts_intelligence.sync import ENTITY
 from accounts_intelligence.sync import server as sync_server
-from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN, GSTTestCase, this_period
+from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase, this_period
 from accounts_intelligence.tests.test_auth import _reset_settings, _row
 from accounts_intelligence.tests.test_sync import OTHER_PAN, OWN_PAN, _register_other_company, _request
 
@@ -47,6 +52,26 @@ CHAIN_ROW = {
 	"state": "red",
 }
 
+COMPANY_PAN = COMPANY_GSTIN[2:12]
+
+
+def _source(*specs):
+	"""A fake issue source: one item of the company GSTIN per (code, area, severity, period, explained[, extra])."""
+
+	def source(gstin=None):
+		return [
+			{"code": code, "area": area, "severity": severity, "gstin": COMPANY_GSTIN, "period": period,
+			 "message": "Fake.", "action": "None.", "explained": explained, "review": "R" if explained else None,
+			 **(extra[0] if extra else {})}
+			for code, area, severity, period, explained, *extra in specs
+		]  # fmt: skip
+
+	return source
+
+
+def _row_of(snap, period):
+	return next(r for r in snap["summary"] if r["gstin"] == COMPANY_GSTIN and r["period"] == period)
+
 
 class TestSnapshot(GSTTestCase):
 	def setUp(self):
@@ -77,6 +102,132 @@ class TestSnapshot(GSTTestCase):
 		state["gst_checked"] = None  # due again, nothing changed: not sent twice the same day
 		gst_sync.send(None, state, companies, PARTIES, post)
 		self.assertEqual(len(sent), 1)
+
+	def test_every_area_counts_in_its_period_row(self):
+		"""M12 Task 1: a sales issue and a liability issue of a period are in its row's areas (red and amber
+		unexplained, explained apart), a period with nothing but an area's issue has a row, and the row's own counts
+		are every area's but missing data's (codes in "missing")."""
+		quiet = periods.shift(this_period(), -2)
+		source = _source(
+			("S9", "sales", "red", quiet, False),
+			("L9", "liability", "amber", quiet, False),
+			("L8", "liability", "red", quiet, True),
+			("D99", "data", "red", quiet, False),
+		)
+		before = next(
+			(r for r in gst_sync.snapshot(gst.site_company(), PARTIES)["summary"]
+			 if r["gstin"] == COMPANY_GSTIN and r["period"] == quiet),
+			{"areas": {}},
+		)["areas"]  # fmt: skip
+		with patch.object(issues, "SOURCES", [*issues.SOURCES, source]):
+			row = _row_of(gst_sync.snapshot(gst.site_company(), PARTIES), quiet)
+		zero = {"red": 0, "amber": 0, "explained": 0}
+
+		def added(area):
+			return {k: row["areas"][area][k] - before.get(area, zero)[k] for k in zero}
+
+		self.assertEqual(added("sales"), {"red": 1, "amber": 0, "explained": 0})
+		self.assertEqual(added("liability"), {"red": 0, "amber": 1, "explained": 1})
+		self.assertNotIn("jobwork", row["areas"])  # only the areas with any
+		self.assertTrue(all(any(n.values()) for n in row["areas"].values()))
+		others = [n for area, n in row["areas"].items() if area != "data"]
+		self.assertEqual(
+			(row["red"], row["amber"], row["explained"]),
+			tuple(sum(n[k] for n in others) for k in ("red", "amber", "explained")),
+		)
+		self.assertIn("D99", row["missing"])
+		self.assertGreaterEqual(row["areas"]["data"]["red"], 1)
+
+	def test_an_area_count_that_changes_is_sent(self):
+		"""M12 Task 1: the digest covers the area counts: a new sales issue sends the snapshot again the same day."""
+		sent, state = [], {}
+		post = lambda settings, **data: sent.append(data) or []  # noqa: E731
+		companies = {gst.site_company(): COMPANY_PAN}
+		gst_sync.send(None, state, companies, PARTIES, post)
+		state["gst_checked"] = None
+		with patch.object(issues, "SOURCES", [*issues.SOURCES, _source(("S9", "sales", "red", this_period(), False))]):
+			gst_sync.send(None, state, companies, PARTIES, post)
+		self.assertEqual(len(sent), 2)
+		row = next(r for r in sent[1]["gst"]["summary"] if r["period"] == this_period())
+		self.assertEqual(row["areas"]["sales"]["red"], 1)
+
+	def test_return_statuses_are_read_never_worked_out(self):
+		"""M12 Task 1: each row carries its GSTR-1 and GSTR-3B status as stored: a filed GSTR-3B's record status,
+		Filed – no data for a GSTR-1 filed without its figures, Not filed / Not due for the running month; nothing is
+		worked out."""
+		filed = periods.shift(this_period(), -2)
+		for return_type in ("GSTR3B", "GSTR1"):
+			frappe.get_doc(
+				{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": return_type, "company": COMPANY,
+				 "return_period": filed, "filing_status": "Filed", "filing_date": periods.to_date(this_period()),
+				 "filing_preference": "Monthly", "acknowledgement_number": f"AA{return_type}{filed}"}
+			).insert(ignore_permissions=True)  # fmt: skip
+		frappe.get_doc(
+			{"doctype": gstr3b.DOCTYPE, "gstin": COMPANY_GSTIN, "return_type": "GSTR-3B", "period": filed,
+			 "status": "Differs", "stale": 0, "checked_on": now_datetime()}
+		).insert(ignore_permissions=True)  # fmt: skip
+		source = _source(("S9", "sales", "red", filed, False), ("S9", "sales", "red", this_period(), False))
+		refuse = AssertionError("a return was worked out in the sync")
+		with (
+			patch.object(issues, "SOURCES", [*issues.SOURCES, source]),
+			patch.object(gstr3b, "books", side_effect=refuse),
+			patch.object(gstr1, "compute", side_effect=refuse),
+		):
+			snap = gst_sync.snapshot(gst.site_company(), PARTIES)
+		returns = {period: (_row_of(snap, period)["gstr1"], _row_of(snap, period)["gstr3b"]) for period in (filed, this_period())}
+		self.assertEqual(returns[filed], ("Filed – no data", "Differs"))
+		self.assertEqual(returns[this_period()], ("Not due", "Not filed"))
+
+	def test_stored_gstr3b_status_only_while_fresh(self):
+		"""M12 Task 1: the GSTR-3B status the sync reads is the record's only while it is fresh: stale, or worked out
+		before the filed figures were last fetched, or "Awaiting filed data" with figures here, reads Not worked out
+		yet; without figures, Awaiting filed data; not filed, Not filed."""
+		filed, unfiled = periods.shift(this_period(), -2), periods.shift(this_period(), -1)
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})
+		frappe.db.delete(gstr3b.DOCTYPE, {"gstin": COMPANY_GSTIN})
+		frappe.db.delete(tieout.DOCTYPE, {"gstin": COMPANY_GSTIN})
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "company": COMPANY,
+			 "return_period": filed, "filing_status": "Filed", "filing_date": periods.to_date(this_period()),
+			 "acknowledgement_number": f"AA{filed}"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		record = frappe.get_doc(
+			{"doctype": gstr3b.DOCTYPE, "gstin": COMPANY_GSTIN, "return_type": "GSTR-3B", "period": filed,
+			 "status": "Differs", "stale": 0, "checked_on": add_to_date(now_datetime(), hours=-1)}
+		).insert(ignore_permissions=True)  # fmt: skip
+
+		def status(period=filed):
+			return gstr3b.stored_statuses([COMPANY_GSTIN]).get((COMPANY_GSTIN, period))
+
+		self.assertEqual((status(), status(unfiled)), ("Differs", "Not filed"))
+		record.db_set("stale", 1)
+		self.assertEqual(status(), "Awaiting filed data")  # no figures here
+		frappe.get_doc(
+			{"doctype": tieout.DOCTYPE, "gstin": COMPANY_GSTIN, "period": filed, "status": "Gap", "filed_json": "{}",
+			 "last_fetch": add_to_date(now_datetime(), hours=-2)}
+		).insert(ignore_permissions=True)  # fmt: skip
+		self.assertEqual(status(), "Not worked out yet")
+		record.db_set("stale", 0)
+		self.assertEqual(status(), "Differs")
+		frappe.db.set_value(tieout.DOCTYPE, tieout.name_of(COMPANY_GSTIN, filed), "last_fetch", now_datetime())
+		self.assertEqual(status(), "Not worked out yet")  # fetched again after it was worked out
+		record.db_set({"status": "Awaiting filed data", "checked_on": add_to_date(now_datetime(), hours=1)})
+		self.assertEqual(status(), "Not worked out yet")  # figures came after "awaiting" was worked out
+
+	def test_reversals_due_per_period(self):
+		"""M12 Task 1: reversals due (issues marked reversal_due, explained or not) counted in their period's row;
+		0 where none."""
+		quiet = periods.shift(this_period(), -2)
+		source = _source(
+			("V1", "reversal", "red", quiet, False, {"reversal_due": True}),
+			("V3", "reversal", "amber", quiet, True, {"reversal_due": True}),
+			("V2", "reversal", "red", quiet, False),
+			("S9", "sales", "red", this_period(), False),
+		)
+		with patch.object(issues, "SOURCES", [*issues.SOURCES, source]):
+			snap = gst_sync.snapshot(gst.site_company(), PARTIES)
+		self.assertEqual(_row_of(snap, quiet)["reversals_due"], 2)
+		self.assertEqual(_row_of(snap, this_period())["reversals_due"], 0)
 
 	def test_nothing_sent_when_control_off(self):
 		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)

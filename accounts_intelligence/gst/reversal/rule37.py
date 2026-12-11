@@ -400,7 +400,7 @@ def issues(gstin: str | None = None, today=None) -> list[dict]:
 						f"the invoice date ({bill.day_180.strftime('%d %b %Y')}): reverse {_heads_text(bill.reversal)} "
 						f"in GSTR-3B {bill.period_due} (Rule 37).",
 						action, severity=severity(bill.gstin, bill.period_due, today),
-						section=section(bill.gstin, bill.period_due), amounts=bill.reversal, **reference,
+						section=section(bill.gstin, bill.period_due), amounts=bill.reversal, reversal_due=True, **reference,
 					)
 				)  # fmt: skip
 			elif bill.state == STATE_RECLAIMED and not paid_in_full(bill.unpaid_today):

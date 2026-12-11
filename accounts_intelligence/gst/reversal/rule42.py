@@ -496,7 +496,7 @@ def _items(gstin, row, today) -> list[dict]:
 				"common-credit marks; explain it if it is right.",
 				severity=severity(gstin, period, today), section=section(gstin, period),
 				reference_doctype=reference[0], reference_name=reference[1], amounts=row["difference"],
-				document="Rule 42/43",
+				document="Rule 42/43", reversal_due=True,
 			)
 		]  # fmt: skip
 	if _no_common(row) and flt(row["exempt_turnover"]):

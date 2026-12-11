@@ -252,6 +252,27 @@ def _counts(rows) -> dict:
 	return {**counts, "rules": rules}
 
 
+def due_counts(found: list[dict], gstins) -> dict:
+	"""{(gstin, period due): reversals due} as the view counts its due rows, without working the view out (the group
+	sync): the reversal issues already worked out (issues.items()) that are a reversal to book — "reversal_due": V1,
+	V3 not yet reclaimed, V4 short; explained or not, as an explanation books nothing — and the Rules 42 / 43 register
+	rows still in draft (one query). V2, a reclaim without payment, is not a reversal due."""
+	counts = {}
+	for item in found:
+		if item.get("reversal_due") and item.get("gstin") in gstins:
+			key = (item["gstin"], item["period"])
+			counts[key] = counts.get(key, 0) + 1
+	if gstins:
+		for row in frappe.get_all(
+			DOCTYPE,
+			filters={"gstin": ["in", list(gstins)], "rule": ["in", [RULE_42, RULE_43]], "status": DRAFT},
+			fields=["gstin", "due_period"],
+		):
+			key = (row.gstin, row.due_period)
+			counts[key] = counts.get(key, 0) + 1
+	return counts
+
+
 def open_issues(gstin: str) -> list[dict]:
 	"""Unexplained reversal issues (V1–V4) of the GSTIN (close step 6 counts them in their period)."""
 	from accounts_intelligence.gst import issues as registry
