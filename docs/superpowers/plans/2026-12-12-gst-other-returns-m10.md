@@ -32,6 +32,8 @@ Same as M6.
 
 New `link.page`: `"jobwork"`, `"isd"`, `"tdstcs"`, `"suppliers"`.
 
+Pinned additions (2026-12-12, for the frontend): `api.suppliers` returns `{"gstr2a_on": bool, "rows": [...]}` (rows as above; counts null when 2A is off); every `api.tdstcs` row carries `accounts_set: bool`; every `itc04` row carries `gstin`.
+
 ## Review Focus
 
 1. Partial returns of a challan over several receipts; returns referencing a challan of another GSTIN.
