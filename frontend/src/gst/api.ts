@@ -308,6 +308,10 @@ export interface CloseSteps {
   filed: boolean;
   locked: boolean;
   steps: CloseStep[];
+  /** The GSTIN files GSTR-3B quarterly: its periods are quarter-end months. */
+  quarterly: boolean;
+  /** Every GSTR-3B period of the GSTIN from the start period to the open one, newest first. */
+  periods: string[];
 }
 
 export interface NextAction {
@@ -326,7 +330,7 @@ export const IMS_VIEWS = ["decide", "upload", "unmatched", "all"] as const;
 export type ImsView = (typeof IMS_VIEWS)[number];
 export type ImsDecision = "Accepted" | "Rejected" | "Pending" | "No Action";
 
-/** A supplier document (GST Inward Supply) downloaded from IMS. */
+/** A supplier document (GST Inward Supply) downloaded from IMS. Amounts carry our sign: credit notes negative. */
 export interface ImsRow extends Heads {
   name: string;
   supplier_gstin: string | null;
@@ -359,6 +363,8 @@ export interface ImsRow extends Heads {
 export interface ImsRows {
   rows: ImsRow[];
   counts: Record<ImsView, number>;
+  /** The GSTIN has a valid portal session: Upload and Download need one. */
+  session_valid: boolean;
 }
 
 export interface MatchCandidate extends Heads {
@@ -456,7 +462,8 @@ export const lockPeriod = (gstin: string, period: string) => call<string>(m("loc
 export const setFiledFigures = (gstin: string, period: string, figures: { "4A": Record<Row4A, Heads>; "4B": Record<Row4B, Heads> }) =>
   call<string>(m("set_filed_figures"), { gstin, period, figures: JSON.stringify(figures) }, true);
 
-/** Claim bills missed in a filed return in the latest open period, with the reason "Missed in an earlier return". */
+/** Claim bills missed in a filed return late, each in the first open period after its filed one, with the reason
+ * "Missed in an earlier return". The answer's `period` lists every period used, joined with ", ". */
 export const claimLate = (doctype: string, names: string[]) =>
   call<Outcome & { period: string }>(m("claim_late"), { doctype, names: JSON.stringify(names) }, true);
 export const getFixSuggestion = (gstin: string, period: string) => call<FixSuggestion>(m("fix_suggestion"), { gstin, period });

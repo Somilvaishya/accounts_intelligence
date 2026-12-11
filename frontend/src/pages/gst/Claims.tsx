@@ -1,5 +1,5 @@
 // Claims: the bills in six tabs. Ready (claim them in an open GSTR-3B), Missed in a filed return (claim them late
-// in the open one), Stuck (a step is not passed yet), Claimed, Not claimable and Portal only. The tab counts are
+// in an open one), Stuck (a step is not passed yet), Claimed, Not claimable and Portal only. The tab counts are
 // the overview's tiles, so the two pages always agree. Each tab has its totals by class, its bulk actions, and a
 // table of the bills with a filter under every column.
 import { useCallback, useMemo, useState } from "react";
@@ -277,18 +277,19 @@ function LateDialog({ shell, rows, period, onClose }: { shell: GstShell; rows: R
         const byDoctype = new Map<string, string[]>();
         for (const r of rows) byDoctype.set(r.doctype, [...(byDoctype.get(r.doctype) ?? []), r.name]);
         const outcome: Outcome = { claimed: [], refused: {} };
-        let into = period;
+        const into = new Set<string>();
         for (const [doctype, names] of byDoctype) {
           const part = await claimLate(doctype, names);
           outcome.claimed!.push(...(part.claimed ?? []));
           Object.assign(outcome.refused, part.refused ?? {});
-          into = part.period || into;
+          for (const p of (part.period ?? "").split(",")) if (p.trim()) into.add(p.trim());
         }
-        report(shell, outcome, `${bills(outcome.claimed!.length)} claimed late in GSTR-3B ${periodLabel(into)}.`);
+        const where = [...into].map(periodLabel).join(", ") || label;
+        report(shell, outcome, `${bills(outcome.claimed!.length)} claimed late in GSTR-3B ${where}.`);
       }}>
       <p>
         Claim {one ? <>{one.doctype} <b>{one.name}</b></> : <b>{bills(rows.length)}</b>} ({rupees(tax)} of ITC) in the open
-        GSTR-3B <b>{label}</b>, as a late claim of {one ? "a bill" : "bills"} missed in the return of {one ? "its" : "their"} period?
+        GSTR-3B <b>{label}</b>, as a late claim of {one ? "a bill" : "bills"} missed in a filed return?
       </p>
       <p className="mt-2 text-ink-2">
         The defer reason becomes “Missed in an earlier return”. Each bill is checked again; any the server refuses are
@@ -387,10 +388,10 @@ function MissedPanel({ shell, rows, canClaim, onLate }: {
   return (
     <section className="card space-y-3 p-4">
       <div>
-        <h2 className="font-semibold tracking-tight">Claim them late, in the open return</h2>
+        <h2 className="font-semibold tracking-tight">Claim them late, in an open return</h2>
         <p className="mt-0.5 text-sm text-ink-2">
-          Each bill was ready for a GSTR-3B that is already filed, but was not claimed in it. Claim it in the open
-          GSTR-3B as a late claim: its defer reason becomes “Missed in an earlier return”.
+          Each bill was ready for a GSTR-3B that is already filed, but was not claimed in it. Claim it late in the first
+          open GSTR-3B after that one: its defer reason becomes “Missed in an earlier return”.
         </p>
         <p className="mt-1 text-xs text-ink-3">
           Did the filed return carry the bill after all? Then record it in that period instead, from{" "}

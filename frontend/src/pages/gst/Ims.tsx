@@ -5,10 +5,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
-import { ago, date } from "../../format";
+import { date } from "../../format";
 import { Message } from "../../Layout";
 import {
-  HEADS, IMS_VIEWS, getImsRows, getMatchCandidates, getPortal, imsAction, imsDownload, imsUpload, matchLink, matchUnlink,
+  HEADS, IMS_VIEWS, getImsRows, getMatchCandidates, imsAction, imsDownload, imsUpload, matchLink, matchUnlink,
   type ImsDecision, type ImsRow, type ImsRows, type ImsView, type MatchCandidate, type ReadyBoot,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
@@ -48,15 +48,12 @@ export default function Ims() {
       : new Promise<{ key: string; data: ImsRows }>(() => {})),
     `${gstin}|${view}|${period}|${shell.version}|${!!boot}`,
   );
-  const portal = useLoad(
-    () => (gstin ? whenBoot(shell, () => getPortal(gstin)) : new Promise<never>(() => {})),
-    `${gstin}|${shell.version}|${!!boot}`,
-  );
   useEffect(() => setSelected(new Set()), [gstin, view, period, shell.version]);
   useEffect(() => setRefused({}), [gstin]);
 
   const fresh = loaded.data?.key === `${gstin}|${view}|${period}` ? loaded.data.data : undefined;
-  const counts = loaded.data?.key.startsWith(`${gstin}|`) ? loaded.data.data.counts : undefined;
+  const same = loaded.data?.key.startsWith(`${gstin}|`) ? loaded.data.data : undefined;
+  const counts = same?.counts;
   const rows = useMemo(() => {
     const list = fresh?.rows ?? [];
     if (!q) return list;
@@ -78,7 +75,6 @@ export default function Ims() {
     }
     return n;
   }, { replace: true });
-  const status = portal.data?.find((g) => g.gstin === gstin);
   const canAct = !!boot.can_act && !!fresh && !loaded.loading;
   const picked = [...selected].map((n) => byName.get(n)).filter(Boolean) as ImsRow[];
 
@@ -97,13 +93,19 @@ export default function Ims() {
       {!gstin && <GstinChooser boot={boot} title="Pick a GSTIN: IMS is decided and uploaded per GSTIN" onPick={shell.setGstin} />}
       {gstin && (
         <>
-          <PortalBar shell={shell} boot={boot} gstin={gstin} session={status?.session_valid} received={status?.last_ims_received}
-            uploaded={status?.last_ims_upload} toUpload={counts?.upload} loading={!portal.data && !portal.error}
-            onUpload={() => setDialog({ kind: "upload" })} onDownload={() => setDialog({ kind: "download" })} />
+          <PortalBar shell={shell} boot={boot} gstin={gstin} session={same?.session_valid} toUpload={counts?.upload}
+            loading={!same && !loaded.error} onUpload={() => setDialog({ kind: "upload" })} onDownload={() => setDialog({ kind: "download" })} />
 
           <Tabs label="IMS documents" value={view} onChange={(v) => set({ view: v })}
             tabs={IMS_VIEWS.map((v) => ({ key: v, label: VIEW_LABEL[v], count: counts?.[v], tone: v === "all" ? undefined : "warn" }))} />
-          <p className="-mt-2 text-sm text-ink-2">{VIEW_CAPTION[view]}</p>
+          <p className="-mt-2 text-sm text-ink-2">
+            {VIEW_CAPTION[view]}
+            {view === "unmatched" && (
+              <> Bills with no supplier document are on{" "}
+                <Link className="text-accent hover:underline" to={shell.link("/gst/claims", { gstin, tab: "stuck", group: "step:1" })}>Claims → Stuck at step 1</Link>.
+              </>
+            )}
+          </p>
 
           {q && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent-soft/50 px-3 py-2 text-sm">
@@ -189,10 +191,10 @@ export default function Ims() {
   );
 }
 
-/** The portal session, when IMS last came and went, and the two buttons that reach the portal. */
-function PortalBar({ shell, boot, gstin, session, received, uploaded, toUpload, loading, onUpload, onDownload }: {
-  shell: GstShell; boot: ReadyBoot; gstin: string; session?: boolean; received?: string | null; uploaded?: string | null;
-  toUpload?: number; loading: boolean; onUpload: () => void; onDownload: () => void;
+/** The portal session and the two buttons that reach the portal. */
+function PortalBar({ shell, boot, gstin, session, toUpload, loading, onUpload, onDownload }: {
+  shell: GstShell; boot: ReadyBoot; gstin: string; session?: boolean; toUpload?: number; loading: boolean;
+  onUpload: () => void; onDownload: () => void;
 }) {
   const live = !!session;
   const hint = loading ? "Checking the portal session…" : "No valid portal session: log in with the OTP on Portal data first.";
@@ -202,7 +204,7 @@ function PortalBar({ shell, boot, gstin, session, received, uploaded, toUpload, 
         <div className="flex flex-wrap items-center gap-2">
           {loading ? <Badge tone="muted">Portal session…</Badge>
             : live ? <Badge tone="good">Portal session valid</Badge> : <Badge tone="bad">No valid portal session</Badge>}
-          <span className="text-xs text-ink-3">IMS received {ago(received ?? null)} · uploaded {ago(uploaded ?? null)}</span>
+          {!boot.pull_enabled && <span className="text-xs text-ink-3">Pull from GST Portal is off in Accounts Intelligence Settings</span>}
         </div>
         {!loading && !live && (
           <p className="text-xs text-ink-2">

@@ -1,7 +1,7 @@
 // Month close: for one GSTIN and one GSTR-3B period, every step of closing it, in order, each with its state, how
 // many things are left, what they are, and the button to the screen that does it. A quarterly filer's periods are
 // quarter-end months only: the server says which period the steps are for.
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
@@ -9,27 +9,10 @@ import { Message } from "../../Layout";
 import { getCloseSteps, getNextActions, type CloseStep, type CloseSteps, type ReadyBoot } from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  PAGE_LABEL, STATE_LABEL, STATE_TONE, count, humanize, isPeriod, periodKey, periodLabel, periodsBetween, quarter,
+  PAGE_LABEL, STATE_LABEL, STATE_TONE, count, humanize, isPeriod, periodKey, periodLabel, quarter,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { Badge, GstinChooser, OneGstinPicker, PageHead, oneGstin } from "../../gst/ui";
-
-/** The steps for a period; a server that takes only a quarter-end month for a quarterly filer gets one. */
-async function loadSteps(gstin: string, period: string): Promise<CloseSteps> {
-  try {
-    return await getCloseSteps(gstin, period);
-  } catch (e) {
-    const end = quarter(period).to;
-    if (end === period) throw e;
-    try {
-      return await getCloseSteps(gstin, end);
-    } catch {
-      throw e;
-    }
-  }
-}
-
-const isQuarterEnd = (period: string) => Number(period.slice(0, 2)) % 3 === 0;
 
 export default function Close() {
   const shell = useGst();
@@ -37,30 +20,24 @@ export default function Close() {
   const [params, setParams] = useSearchParams();
   const gstin = boot ? oneGstin(boot, shell.gstin) : "";
   const wanted = params.get("period");
+  // The open month by default; the server answers a mid-quarter month for its quarter.
   const asked = isPeriod(wanted) ? wanted : boot?.latest_period ?? "";
-  // GSTINs found to file quarterly: their picker offers quarter-end months only.
-  const [quarterly, setQuarterly] = useState<Record<string, boolean>>({});
   const loaded = useLoad(
-    () => (gstin && asked ? whenBoot(shell, () => loadSteps(gstin, asked)) : new Promise<CloseSteps>(() => {})),
+    () => (gstin && asked ? whenBoot(shell, () => getCloseSteps(gstin, asked)) : new Promise<CloseSteps>(() => {})),
     `${gstin}|${asked}|${shell.version}|${!!boot}`,
   );
   const data = loaded.data?.gstin === gstin ? loaded.data : undefined;
 
-  // The server answered for another period than asked (a quarter-end month): the GSTIN files quarterly. Show its
-  // period in the address too, so the picker and the steps agree.
+  // The server answered for the quarter of a mid-quarter month: the address shows that period too, so the picker
+  // and the steps agree.
   useEffect(() => {
-    if (loaded.loading || !data) return;
-    if (data.period !== asked) {
-      setQuarterly((q) => (q[gstin] ? q : { ...q, [gstin]: true }));
-      setParams((p) => {
-        const n = new URLSearchParams(p);
-        n.set("period", data.period);
-        return n;
-      }, { replace: true });
-    } else if (!isQuarterEnd(asked)) {
-      setQuarterly((q) => (q[gstin] === false ? q : { ...q, [gstin]: false }));
-    }
-  }, [loaded.loading, data, asked, gstin, setParams]);
+    if (loaded.loading || !data || data.period === asked) return;
+    setParams((p) => {
+      const n = new URLSearchParams(p);
+      n.set("period", data.period);
+      return n;
+    }, { replace: true });
+  }, [loaded.loading, data, asked, setParams]);
 
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
@@ -74,7 +51,7 @@ export default function Close() {
     <div className="space-y-5">
       <PageHead title="Month close" caption="Every step of closing a GSTR-3B period, in order. Work from the top: a step's button opens the screen that does it.">
         <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
-        {gstin && <PeriodSelect boot={boot} value={data?.period ?? asked} quarterly={!!quarterly[gstin]} onChange={setPeriod} />}
+        {gstin && <PeriodSelect value={data?.period ?? asked} periods={data?.periods ?? []} quarterly={!!data?.quarterly} onChange={setPeriod} />}
       </PageHead>
 
       {!gstin && <Chooser shell={shell} boot={boot} />}
@@ -84,7 +61,7 @@ export default function Close() {
           {!loaded.error && !data && <Message>Loading…</Message>}
           {data && !loaded.error && (
             <div className={`space-y-4 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
-              <Summary boot={boot} data={data} quarterly={!!quarterly[gstin]} />
+              <Summary boot={boot} data={data} quarterly={!!data.quarterly} />
               <Stepper steps={data.steps} shell={shell} />
             </div>
           )}
@@ -108,11 +85,10 @@ function Chooser({ shell, boot }: { shell: GstShell; boot: ReadyBoot }) {
   );
 }
 
-/** Months (or, for a quarterly filer, quarter-end months) from the start period to now; the arrows
- * step to the period before or after. */
-function PeriodSelect({ boot, value, quarterly, onChange }: { boot: ReadyBoot; value: string; quarterly: boolean; onChange: (p: string) => void }) {
-  const months = periodsBetween(boot.start_period, boot.latest_period);
-  const options = quarterly ? months.filter(isQuarterEnd) : months;
+/** The GSTIN's GSTR-3B periods as the server lists them (quarter-end months for a quarterly filer), newest
+ * first; the arrows step to the period before or after. */
+function PeriodSelect({ value, periods, quarterly, onChange }: { value: string; periods: string[]; quarterly: boolean; onChange: (p: string) => void }) {
+  const options = [...periods];
   if (value && !options.includes(value)) options.push(value);
   options.sort((a, b) => periodKey(b).localeCompare(periodKey(a)));
   const at = options.indexOf(value);
