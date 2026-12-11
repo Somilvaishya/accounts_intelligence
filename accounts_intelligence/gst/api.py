@@ -458,3 +458,24 @@ def match_unlink(inward: str) -> dict:
 	from accounts_intelligence.gst import ims
 
 	return ims.unlink(inward)
+
+
+# ── month close (gst/close.py) ──────────────────────────────────────────────
+
+
+@frappe.whitelist(methods=["GET"])
+def close_steps(gstin: str, period: str) -> dict:
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import close
+
+	return close.steps(gstin, period)
+
+
+@frappe.whitelist(methods=["GET"])
+def next_actions(gstin: str | None = None) -> list:
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import close
+
+	return close.next_actions(gstin or None)

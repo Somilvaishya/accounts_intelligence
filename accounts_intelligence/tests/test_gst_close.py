@@ -1,0 +1,160 @@
+"""Tests for the month close: the steps of a GSTIN's GSTR-3B period in order, each with its state, and the next
+actions across periods (missing data first, then blocked periods, then work to do)."""
+
+from unittest.mock import patch
+
+import frappe
+
+from accounts_intelligence import gst
+from accounts_intelligence.gst import api, close, periods, tieout
+from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN, SUPPLIER_GSTIN, GSTTestCase, this_period
+from accounts_intelligence.tests.test_gst_tieout import retsum
+
+INWARD = "GST Inward Supply"
+STEP_KEYS = {"key", "number", "title", "state", "count", "detail", "link"}
+
+
+class TestClose(GSTTestCase):
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		frappe.db.sql(
+			"""update `tabPurchase Invoice` set ai_itc_status='Unclaimed', ai_itc_claimed_in=null,
+			itc_claim_period='Deferred' where ai_itc_status='Claimed'"""
+		)
+		frappe.db.delete(INWARD, {"company_gstin": COMPANY_GSTIN})
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})
+		frappe.db.delete("GSTR Import Log", {"gstin": COMPANY_GSTIN})
+		frappe.db.delete(tieout.DOCTYPE)
+
+	def tearDown(self):
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})  # a quarterly preference must not leak
+		super().tearDown()
+
+	def file(self, period):
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B",
+			 "return_period": period, "filing_status": "Filed", "acknowledgement_number": "AA" + period}
+		).insert(ignore_permissions=True)  # fmt: skip
+
+	def downloaded(self, *months):
+		for month in months:
+			frappe.get_doc(
+				{"doctype": "GSTR Import Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR2b", "return_period": month}
+			).insert(ignore_permissions=True)  # fmt: skip
+
+	def quarterly(self):
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR1",
+			 "return_period": "062026", "filing_preference": "Quarterly"}
+		).insert(ignore_permissions=True)  # fmt: skip
+
+	def step(self, result, key):
+		return next(s for s in result["steps"] if s["key"] == key)
+
+	def test_steps_in_order_with_contract_shape(self):
+		result = close.steps(COMPANY_GSTIN, this_period())
+		self.assertEqual(set(result), {"gstin", "period", "filed", "locked", "quarterly", "periods", "steps"})
+		self.assertFalse(result["quarterly"])
+		self.assertEqual(result["periods"][0], this_period())  # newest first
+		self.assertEqual(result["periods"][-1], "042026")  # from the start period
+		self.assertEqual(len(result["periods"]), len(set(result["periods"])))
+		self.assertEqual([s["number"] for s in result["steps"]], [1, 4, 5, 6, 7, 8])
+		for s in result["steps"]:
+			self.assertEqual(set(s), STEP_KEYS)
+			self.assertIn(s["state"], ("done", "todo", "blocked", "missing", "na"))
+			self.assertIn(
+				s["link"]["page"], ("overview", "close", "issues", "ims", "claims", "periods", "portal")
+			)
+			self.assertEqual(s["link"]["params"]["gstin"], COMPANY_GSTIN)
+		self.assertEqual(self.step(result, "tieout")["state"], "na")  # not filed yet
+
+	def test_missing_2b_makes_step_1_missing(self):
+		result = close.steps(COMPANY_GSTIN, "042026")
+		portal = self.step(result, "portal")
+		self.assertEqual(portal["state"], "missing")
+		self.assertGreaterEqual(portal["count"], 1)
+		self.assertIn("GSTR-2B 042026", portal["detail"])
+		self.downloaded("042026")
+		self.assertNotIn(
+			"GSTR-2B 042026", self.step(close.steps(COMPANY_GSTIN, "042026"), "portal")["detail"]
+		)
+
+	def test_purchases_ims_and_claims_steps_count_their_work(self):
+		bill = self.make_pi()
+		self.make_inward(
+			bill, ims_action="No Action", previous_ims_action="No Action", is_downloaded_from_ims=1,
+			sup_return_period=this_period(), return_period_2b=this_period(), is_downloaded_from_2b=1,
+		)  # fmt: skip
+		self.make_inward(
+			self.make_pi(), link_doctype=None, link_name=None, ims_action="No Action",
+			previous_ims_action="No Action", is_downloaded_from_ims=1, sup_return_period=this_period(),
+		)  # fmt: skip
+		result = close.steps(COMPANY_GSTIN, this_period())
+		matched = self.step(result, "matched")
+		self.assertEqual(matched["state"], "todo")
+		self.assertGreaterEqual(matched["count"], 1)
+		self.assertEqual(
+			matched["link"],
+			{"page": "ims", "params": {"gstin": COMPANY_GSTIN, "period": this_period(), "view": "unmatched"}},
+		)
+		ims = self.step(result, "ims")
+		self.assertEqual((ims["state"], ims["count"]), ("todo", 1))
+		self.assertEqual(ims["link"]["params"]["view"], "decide")
+		self.assertEqual(self.step(result, "claims")["link"]["page"], "claims")
+
+	def test_due_date_of_an_unfiled_return(self):
+		filed = self.step(close.steps(COMPANY_GSTIN, "112026"), "filed")
+		self.assertEqual(filed["state"], "todo")
+		self.assertIn("20 Dec 2026", filed["detail"])
+
+	def test_filed_gap_period_is_blocked_and_in_next_actions(self):
+		self.file("102026")
+		self.downloaded("102026")
+		doc = tieout.store_filed(COMPANY_GSTIN, "102026", retsum(oth=(0, 9, 9, 0)))
+		self.assertEqual(doc.status, "Gap")
+		result = close.steps(COMPANY_GSTIN, "102026")
+		self.assertEqual((result["filed"], result["locked"]), (True, False))
+		tie = self.step(result, "tieout")
+		self.assertEqual(tie["state"], "blocked")
+		self.assertIn("18.00", tie["detail"])  # gross gap
+		self.assertEqual(tie["link"]["page"], "periods")
+		self.assertEqual(self.step(result, "filed")["state"], "done")
+
+		actions = close.next_actions(COMPANY_GSTIN)
+		oct_action = next(a for a in actions if a["period"] == "102026")
+		self.assertEqual((oct_action["key"], oct_action["state"]), ("tieout", "blocked"))
+		self.assertEqual(
+			set(oct_action), {"gstin", "state", "period", "key", "title", "detail", "count", "link"}
+		)
+		ranks = [("missing", "blocked", "todo").index(a["state"]) for a in actions]
+		self.assertEqual(ranks, sorted(ranks))
+		self.assertTrue(any(a["state"] == "missing" for a in actions))  # 042026 2B never downloaded
+
+	def test_tied_period_is_done(self):
+		self.file("102026")
+		self.assertEqual(tieout.store_filed(COMPANY_GSTIN, "102026", retsum()).status, "Tied")
+		result = close.steps(COMPANY_GSTIN, "102026")
+		self.assertEqual((self.step(result, "tieout")["state"], result["locked"]), ("done", True))
+
+	def test_quarterly_filer_uses_quarter_end_periods_only(self):
+		"""Review focus 1."""
+		self.quarterly()
+		result = close.steps(COMPANY_GSTIN, "112026")
+		self.assertEqual((result["period"], result["quarterly"]), ("122026", True))
+		self.assertEqual(result["periods"], ["122026", "092026", "062026"])
+		with patch.object(periods, "latest_open_period", return_value="112026"):
+			actions = close.next_actions(COMPANY_GSTIN)
+		self.assertTrue(actions)
+		self.assertTrue(all(a["period"][:2] in ("03", "06", "09", "12") for a in actions), actions)
+		filed = self.step(close.steps(COMPANY_GSTIN, "122026"), "filed")
+		self.assertIn("22 Jan 2027", filed["detail"])  # Gujarat: category X, the 22nd
+
+	def test_api_and_foreign_gstin(self):
+		self.assertEqual(api.close_steps(COMPANY_GSTIN, this_period())["period"], this_period())
+		self.assertIsInstance(api.next_actions(), list)
+		for call in (
+			lambda: api.close_steps(SUPPLIER_GSTIN, this_period()),
+			lambda: api.next_actions(SUPPLIER_GSTIN),
+		):
+			with self.assertRaisesRegex(frappe.ValidationError, "is not a GSTIN of this company"):
+				call()
