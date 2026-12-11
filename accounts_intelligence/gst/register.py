@@ -1,0 +1,200 @@
+"""Writes to the claim register — the only place that changes a bill's claim.
+
+A claim sets the bill's ITC Status to Claimed, ITC Claimed In to the GSTR-3B period and India Compliance's
+ITC Claim Period to the same period; an unclaim sets Unclaimed and ITC Claim Period "Deferred". Each bill is
+checked against the claim chain (chain.py) first; bills that fail are listed with the reason and left
+untouched while the rest go through. Every call writes one Accounts Intelligence GST Log row, and each
+changed bill gets an Info comment, so the bill's timeline shows who claimed it and when.
+"""
+
+import json
+from collections import defaultdict
+
+import frappe
+from frappe import _
+from frappe.model.document import bulk_insert
+from frappe.utils import now, random_string
+
+from accounts_intelligence import gst
+from accounts_intelligence.gst import bills, chain, periods
+
+LOG = "Accounts Intelligence GST Log"
+
+
+def mirror(status: str | None, claimed_in: str | None) -> str | None:
+	"""India Compliance's ITC Claim Period for a register state; None where the register does not decide it."""
+	if status == gst.STATUS_CLAIMED:
+		return claimed_in
+	if status == gst.STATUS_UNCLAIMED:
+		return gst.DEFERRED
+	return None
+
+
+def claim(doctype: str, names, period: str, source: str = gst.SOURCE_CLAIM) -> dict:
+	"""Claim the bills' ITC in period. Returns {"claimed": [names], "refused": {name: reason}}."""
+	names = list(dict.fromkeys(names or []))
+	allowed = _permitted(doctype, names)
+	rows = bills.load(doctype, names)
+	inward = chain.inward_for(doctype, list(rows))
+	claimed, refused = [], {}
+	with periods.cached():
+		for name in names:
+			row = rows.get(name)
+			reason = _not_controlled(doctype, row, name, allowed) or chain.claim_refusal(
+				doctype, row, inward.get(name), period
+			)
+			if reason:
+				refused[name] = reason
+			else:
+				claimed.append(name)
+	if claimed:
+		_write(doctype, claimed, gst.STATUS_CLAIMED, period, source)
+		_recheck((rows[name].company_gstin, period) for name in claimed)
+	log("Claim", doctype, claimed, period=period, refused=refused)
+	return {"claimed": claimed, "refused": refused}
+
+
+def unclaim(doctype: str, names) -> dict:
+	"""Take back the bills' claims. Returns {"unclaimed": [names], "refused": {name: reason}}."""
+	names = list(dict.fromkeys(names or []))
+	allowed = _permitted(doctype, names)
+	rows = bills.load(doctype, names)
+	done, refused = [], {}
+	for name in names:
+		row = rows.get(name)
+		reason = _not_found_or_forbidden(row, name, allowed) or chain.unclaim_refusal(row)
+		if reason:
+			refused[name] = reason
+		else:
+			done.append(name)
+	if done:
+		_write(doctype, done, gst.STATUS_UNCLAIMED, None, None)
+		_recheck((rows[name].company_gstin, rows[name].ai_itc_claimed_in) for name in done)
+	log("Unclaim", doctype, done, refused=refused)
+	return {"unclaimed": done, "refused": refused}
+
+
+def set_defer(doctype: str, name: str, reason: str | None, note: str | None = None):
+	"""Record why an unclaimed bill is held back. "Other" needs a note; a claimed bill cannot be deferred."""
+	_check_permission(doctype, name)
+	if reason and reason not in gst.DEFER_REASONS:
+		frappe.throw(_("{0} is not a defer reason.").format(reason))
+	if reason == "Other" and not (note or "").strip():
+		frappe.throw(_("Write a note when the defer reason is Other."))
+	if frappe.db.get_value(doctype, name, "ai_itc_status") == gst.STATUS_CLAIMED:
+		frappe.throw(_("{0} is claimed; unclaim it before giving a defer reason.").format(name))
+	frappe.db.set_value(
+		doctype, name, {"ai_itc_defer_reason": reason or None, "ai_itc_defer_note": note or None}
+	)
+	log("Defer", doctype, [name], message=reason or _("Defer reason cleared"))
+
+
+def log(action, doctype, names, period=None, refused=None, message=None, result=None):
+	"""One GST Log row: which bills an action changed, and why the others were refused."""
+	refused = refused or {}
+	if result is None:
+		result = "Refused" if not names and refused else ("Partly done" if refused else "Done")
+	lines = [message] if message else []
+	lines += [f"{name}: {why}" for name, why in refused.items()]
+	frappe.get_doc(
+		{
+			"doctype": LOG,
+			"action": action,
+			"result": result,
+			"reference_doctype": doctype,
+			"period": period,
+			"user": frappe.session.user,
+			"documents": json.dumps(list(names)),
+			"document_count": len(names),
+			"message": "\n".join(lines) or None,
+		}
+	).insert(ignore_permissions=True)
+
+
+def _recheck(pairs):
+	"""A filed period whose claims changed is tied out again (tieout.py)."""
+	from accounts_intelligence.gst import tieout
+
+	tieout.recheck(list(pairs))
+
+
+def _permitted(doctype: str, names) -> set[str]:
+	"""The bills the user may claim or unclaim: submit right on the doctype, and each bill visible to them
+	(user permissions), in two queries however many bills there are."""
+	if doctype not in gst.DOCTYPES:
+		frappe.throw(_("{0} is not a document the GST claim register covers.").format(doctype))
+	frappe.has_permission(doctype, "submit", throw=True)
+	if not names:
+		return set()
+	return set(
+		frappe.get_list(doctype, filters={"name": ["in", list(names)]}, pluck="name", limit_page_length=0)
+	)
+
+
+def _not_found_or_forbidden(row, name, allowed) -> str | None:
+	if not row:
+		return _("{0} not found.").format(name)
+	if name not in allowed:
+		return _("You do not have permission to change the ITC claim of {0}.").format(name)
+	return None
+
+
+def _not_controlled(doctype, row, name, allowed) -> str | None:
+	reason = _not_found_or_forbidden(row, name, allowed)
+	if reason:
+		return reason
+	if row.cls in bills.CLAIMABLE and not bills.is_controlled(doctype, row):
+		return _(
+			"{0} is not under GST claim control (another company, an opening entry, or control is off)."
+		).format(name)
+	return None
+
+
+def _check_permission(doctype, name):
+	frappe.has_permission(doctype, "submit", doc=name, throw=True)
+
+
+def _write(
+	doctype: str, names, status: str, claimed_in: str | None, source: str | None, comment: bool = True
+):
+	"""Set the register and India Compliance's ITC Claim Period on the bills, with a comment on each."""
+	values = {"ai_itc_status": status, "ai_itc_claimed_in": claimed_in, "ai_itc_claim_source": source}
+	period = mirror(status, claimed_in)
+	if period:
+		values["itc_claim_period"] = period
+	frappe.db.set_value(doctype, {"name": ["in", list(names)]}, values, update_modified=True)
+	if not comment:
+		return
+	text = (
+		_("ITC claimed in {0} (Accounts Intelligence)").format(claimed_in)
+		if status == gst.STATUS_CLAIMED
+		else _("ITC unclaimed (Accounts Intelligence)")
+		if status == gst.STATUS_UNCLAIMED
+		else _("ITC status set to {0} (Accounts Intelligence)").format(status)
+	)
+	_comment(doctype, names, text)
+
+
+def _comment(doctype, names, text):
+	user, at = frappe.session.user, now()
+	comments = []
+	for name in names:
+		comment = frappe.new_doc("Comment")
+		comment.update(
+			{
+				"name": random_string(10),
+				"comment_type": "Info",
+				"comment_email": user,
+				"comment_by": user,
+				"creation": at,
+				"modified": at,
+				"modified_by": user,
+				"owner": user,
+				"reference_doctype": doctype,
+				"reference_name": name,
+				"content": text,
+			}
+		)
+		comments.append(comment)
+	if comments:
+		bulk_insert("Comment", comments, ignore_duplicates=True)

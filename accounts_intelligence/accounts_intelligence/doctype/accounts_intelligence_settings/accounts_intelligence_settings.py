@@ -51,8 +51,33 @@ class AccountsIntelligenceSettings(Document):
 		self._clean_allowed_sites(before)
 		if self.mode and not self.public_key:
 			self._create_identity()
+		self._check_gst()
+
+	def _check_gst(self):
+		"""GST claim control needs India Compliance, and a start period written as MMYYYY."""
+		from accounts_intelligence import gst
+		from accounts_intelligence.gst import periods
+
+		if self.gst_start_period:
+			self.gst_start_period = self.gst_start_period.strip()
+			if not periods.is_valid(self.gst_start_period):
+				frappe.throw(_("GST Start Period must be a month written as MMYYYY, for example 042026."))
+		if self.gst_enabled and not gst.ic_installed():
+			frappe.throw(_("GST Claim Control needs India Compliance, which is not installed on this site."))
+		if self.gst_enabled and not self.gst_start_period:
+			# Fixed now, so periods do not lock themselves each April as the default moves.
+			self.gst_start_period = gst.default_start_period()
 
 	def on_update(self):
+		if self.gst_enabled and self.has_value_changed("gst_enabled"):
+			# The opening register (gst/opening.py): bills that existed before GST control was turned on.
+			frappe.enqueue(
+				"accounts_intelligence.gst.opening.run",
+				queue="long",
+				timeout=3600,
+				now=frappe.flags.in_test,
+				enqueue_after_commit=not frappe.flags.in_test,
+			)
 		if self.flags.identity_created:
 			audit.log("Key created", "Accepted", site_url=self.site_url, fingerprint=self.key_fingerprint)
 		for row in self.flags.removed_sites or ():

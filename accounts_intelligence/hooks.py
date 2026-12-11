@@ -15,7 +15,20 @@ required_apps = ["frappe", "erpnext"]
 default_log_clearing_doctypes = {"Accounts Intelligence Auth Log": 180}
 
 # Refuse to hand this app's private keys to API callers; every other Password field works as before.
-override_whitelisted_methods = {"frappe.client.get_password": "accounts_intelligence.overrides.get_password"}
+_IC_IMS = "india_compliance.gst_india.doctype.gst_invoice_management_system.gst_invoice_management_system"
+override_whitelisted_methods = {
+	"frappe.client.get_password": "accounts_intelligence.overrides.get_password",
+	# GST claim register (gst/ims_guard.py): refuse sending IMS actions that would break a claimed bill.
+	f"{_IC_IMS}.save_invoices": "accounts_intelligence.gst.ims_guard.save_invoices",
+	f"{_IC_IMS}.reset_invoices": "accounts_intelligence.gst.ims_guard.reset_invoices",
+	f"{_IC_IMS}.sync_with_gstn_and_reupload": "accounts_intelligence.gst.ims_guard.sync_with_gstn_and_reupload",
+}
+
+# GST claim register: refuse IMS actions and link changes that would break a claimed bill (gst/ims_guard.py).
+override_doctype_class = {
+	"GST Invoice Management System": "accounts_intelligence.gst.ims_guard.GuardedIMS",
+	"Purchase Reconciliation Tool": "accounts_intelligence.gst.ims_guard.GuardedPRT",
+}
 
 app_logo_url = "/assets/accounts_intelligence/images/accounts-intelligence-logo.svg"
 
@@ -208,7 +221,10 @@ add_to_apps_screen = [
 
 # Request Events
 # ----------------
-# before_request = ["accounts_intelligence.utils.before_request"]
+# GST claim register: keep India Compliance's automatic ITC Claim Period moves off the bills the register
+# controls (gst/coupling.py). Installed per process, at the start of every request and background job.
+before_request = ["accounts_intelligence.gst.coupling.ensure_installed"]
+before_job = ["accounts_intelligence.gst.coupling.ensure_installed"]
 # after_request = ["accounts_intelligence.utils.after_request"]
 
 # Job Events
@@ -260,8 +276,21 @@ add_to_apps_screen = [
 # ignore_translatable_strings_from = []
 
 scheduler_events = {
-	"cron": {"*/5 * * * *": ["accounts_intelligence.sync.client.scheduled_sync"]},
-	"daily": ["accounts_intelligence.auth.audit.clear_routine_entries"],
+	"cron": {
+		"*/5 * * * *": ["accounts_intelligence.sync.client.scheduled_sync"],
+		# GST claim register: set India Compliance's ITC Claim Period back to the register's value wherever it
+		# drifted (gst/coupling.py).
+		"*/10 * * * *": ["accounts_intelligence.gst.coupling.scheduled_sweep"],
+		# Follow asked-for GSTR-2B regenerations and download when ready (gst/pull.py).
+		"*/2 * * * *": ["accounts_intelligence.gst.pull.poll_regenerations"],
+	},
+	# GST portal pulls through India Compliance, when "Pull from GST Portal" is on (gst/pull.py).
+	"hourly_long": ["accounts_intelligence.gst.pull.scheduled_pull"],
+	"daily": [
+		"accounts_intelligence.auth.audit.clear_routine_entries",
+		# GST: tie every filed GSTR-3B period out again (gst/tieout.py), so later changes show as drift.
+		"accounts_intelligence.gst.tieout.check_all",
+	],
 }
 
 # The reconciliation frontend (frontend/) is a single page app: every path under /intelligence serves it.
@@ -269,7 +298,32 @@ website_route_rules = [{"from_route": "/intelligence/<path:app_path>", "to_route
 
 # Is Related Party and Related Party PAN on Account (account.py). Added on install and kept current on every
 # migrate; removed on uninstall.
-after_install = ["accounts_intelligence.account.setup", "accounts_intelligence.roles.setup"]
-after_migrate = ["accounts_intelligence.account.setup", "accounts_intelligence.roles.setup"]
-before_uninstall = "accounts_intelligence.account.remove"
-doc_events = {"Account": {"validate": "accounts_intelligence.account.validate"}}
+# The GST claim register's fields on Purchase Invoice, Bill of Entry and ISD Recipient Invoice (gst/fields.py),
+# present only while India Compliance is installed.
+after_install = [
+	"accounts_intelligence.account.setup",
+	"accounts_intelligence.roles.setup",
+	"accounts_intelligence.gst.fields.setup",
+]
+after_migrate = [
+	"accounts_intelligence.account.setup",
+	"accounts_intelligence.roles.setup",
+	"accounts_intelligence.gst.fields.setup",
+]
+before_uninstall = ["accounts_intelligence.account.remove", "accounts_intelligence.gst.fields.remove"]
+# GST claim register (gst/bill_hooks.py): India Compliance's ITC Claim Period follows the register on every bill
+# it claims ITC on. These run after India Compliance's own hooks.
+_GST_BILL_EVENTS = {
+	"validate": "accounts_intelligence.gst.bill_hooks.validate",
+	"before_update_after_submit": "accounts_intelligence.gst.bill_hooks.before_update_after_submit",
+	"on_update_after_submit": "accounts_intelligence.gst.bill_hooks.on_update_after_submit",
+	"on_cancel": "accounts_intelligence.gst.bill_hooks.on_cancel",
+}
+doc_events = {
+	"Account": {"validate": "accounts_intelligence.account.validate"},
+	"Purchase Invoice": _GST_BILL_EVENTS,
+	"Bill of Entry": _GST_BILL_EVENTS,
+	"ISD Recipient Invoice": _GST_BILL_EVENTS,
+	# When IMS rows last arrived for each GSTIN (gst/stamps.py): India Compliance keeps no such time.
+	"GST Inward Supply": {"on_update": "accounts_intelligence.gst.stamps.on_inward_update"},
+}

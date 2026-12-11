@@ -1,0 +1,114 @@
+{
+ "actions": [],
+ "autoname": "field:gstin",
+ "creation": "2026-12-11 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "gstin",
+  "last_ims_received",
+  "last_ims_upload",
+  "column_break",
+  "last_pull",
+  "last_pull_result",
+  "last_returns_check",
+  "regen_reference",
+  "regen_period",
+  "regen_requested_on"
+ ],
+ "fields": [
+  {
+   "fieldname": "gstin",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "GSTIN",
+   "read_only": 1,
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "last_ims_received",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "Last IMS Row Received",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_ims_upload",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "Last IMS Upload",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "last_pull",
+   "fieldtype": "Datetime",
+   "label": "Last Pull",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_pull_result",
+   "fieldtype": "Small Text",
+   "label": "Last Pull Result",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_returns_check",
+   "fieldtype": "Datetime",
+   "label": "Last Filing Status Check",
+   "read_only": 1
+  },
+  {
+   "fieldname": "regen_reference",
+   "fieldtype": "Data",
+   "label": "GSTR-2B Regeneration Reference",
+   "read_only": 1
+  },
+  {
+   "fieldname": "regen_period",
+   "fieldtype": "Data",
+   "label": "GSTR-2B Regeneration Period",
+   "read_only": 1
+  },
+  {
+   "fieldname": "regen_requested_on",
+   "fieldtype": "Datetime",
+   "label": "GSTR-2B Regeneration Asked On",
+   "read_only": 1
+  }
+ ],
+ "in_create": 1,
+ "links": [],
+ "modified": "2026-12-11 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Accounts Intelligence",
+ "name": "Accounts Intelligence GSTIN Status",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  },
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager"
+  },
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Intelligence Manager"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

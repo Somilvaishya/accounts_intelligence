@@ -34,7 +34,15 @@
   "sync_rules_column",
   "sync_every",
   "server_section",
-  "allowed_sites"
+  "allowed_sites",
+  "gst_section",
+  "gst_enabled",
+  "gst_start_period",
+  "gst_column",
+  "gst_tolerance",
+  "gst_16_4_amber_days",
+  "gst_pull_enabled",
+  "gst_ims_interval"
  ],
  "fields": [
   {
@@ -231,11 +239,62 @@
    "fieldtype": "Table",
    "label": "Allowed Sites",
    "options": "Accounts Intelligence Allowed Site"
+  },
+  {
+   "description": "Needs India Compliance. Keeps a register of which bills' ITC is claimed and in which GSTR-3B period; India Compliance's ITC Claim Period follows it.",
+   "fieldname": "gst_section",
+   "fieldtype": "Section Break",
+   "label": "GST Claim Control"
+  },
+  {
+   "default": "0",
+   "description": "The first time it is ticked, bills already claimed in a filed GSTR-3B period (by India Compliance's ITC Claim Period) are recorded as claimed; every other bill that can carry ITC becomes Unclaimed.",
+   "fieldname": "gst_enabled",
+   "fieldtype": "Check",
+   "label": "Enable GST Claim Control"
+  },
+  {
+   "description": "First GSTR-3B period under control, as MMYYYY. Earlier periods are locked and shown for information only. Empty: April of the current financial year.",
+   "fieldname": "gst_start_period",
+   "fieldtype": "Data",
+   "label": "GST Start Period"
+  },
+  {
+   "fieldname": "gst_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "description": "Differences up to this amount in each of IGST, CGST, SGST and cess count as equal.",
+   "fieldname": "gst_tolerance",
+   "fieldtype": "Currency",
+   "label": "GST Tolerance per Tax Head"
+  },
+  {
+   "default": "30",
+   "description": "Unclaimed bills are shown in amber this many days before their Section 16(4) date.",
+   "fieldname": "gst_16_4_amber_days",
+   "fieldtype": "Int",
+   "label": "Section 16(4) Warning Days"
+  },
+  {
+   "default": "0",
+   "description": "Every hour, for each GSTIN with a valid portal session: download IMS and GSTR-2B, reconcile, and fetch filed GSTR-3B figures, through India Compliance. Nothing is called for a GSTIN whose session has expired.",
+   "fieldname": "gst_pull_enabled",
+   "fieldtype": "Check",
+   "label": "Pull from GST Portal"
+  },
+  {
+   "default": "6",
+   "depends_on": "eval:doc.gst_pull_enabled",
+   "fieldname": "gst_ims_interval",
+   "fieldtype": "Int",
+   "label": "IMS Refresh Interval (hours)"
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-11-17 07:36:13.466880",
+ "modified": "2026-12-11 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence Settings",

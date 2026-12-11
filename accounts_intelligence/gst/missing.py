@@ -1,0 +1,200 @@
+"""Portal data a period needs that has not arrived: the missing-data panel (spec section 8).
+
+	D1  GSTR-2B not downloaded (a "no data" download counts), due after the 14th of the following month
+	D2  GSTR-3B filing status unknown, due after the 20th of the following month (24th for a quarter);
+	    amber "not verified" when it was marked Filed by hand, without an acknowledgement number
+	D4  no IMS row received for the GSTIN in the last 24 hours
+	D5  an open period's GSTR-2B is older than the last IMS upload (regenerate and download it again)
+	D6  no valid portal session for the GSTIN: pulls stop
+	D7  a queued download still waiting after 24 hours
+D3 (filed GSTR-3B figures not downloaded) comes with the filed-period record. Any D item on a period means
+that period cannot show as fine.
+"""
+
+import datetime
+
+import frappe
+from frappe.utils import add_days, add_months, get_datetime, getdate, now_datetime
+
+from accounts_intelligence import gst
+from accounts_intelligence.gst import periods
+
+STATUS = "Accounts Intelligence GSTIN Status"
+
+
+def items(gstin: str | None = None, today=None) -> list[dict]:
+	"""Every missing-data item for the site's company (or one of its GSTINs)."""
+	if not gst.enabled():
+		return []
+	company = gst.site_company()
+	gstins = [gstin] if gstin else gst.company_gstins(company)
+	if not gstins:
+		return []
+	today = getdate(today) if today else getdate()
+	now = now_datetime()
+	start = gst.start_period()
+	months = []
+	period = start
+	while periods.key(period) < periods.key(periods.period_of(today)):
+		months.append(period)
+		period = periods.shift(period, 1)
+
+	logs = frappe.get_all(
+		"GSTR Import Log",
+		filters={"gstin": ["in", gstins], "return_type": "GSTR2b"},
+		fields=["gstin", "return_period", "last_updated_on", "modified", "request_id", "request_time"],
+	)
+	downloaded = {(log.gstin, log.return_period) for log in logs}
+	returns = {
+		(r.gstin, r.return_period): r
+		for r in frappe.get_all(
+			"GST Return Log",
+			filters={"gstin": ["in", gstins], "return_type": "GSTR3B"},
+			fields=["gstin", "return_period", "filing_status", "acknowledgement_number"],
+		)
+	}
+	status = {
+		s.name: s
+		for s in frappe.get_all(
+			STATUS, filters={"name": ["in", gstins]}, fields=["name", "last_ims_received", "last_ims_upload"]
+		)
+	}
+	credentials = {}
+	for c in frappe.get_all(
+		"GST Credential",
+		filters={"gstin": ["in", gstins], "service": "Returns", "parenttype": "GST Settings"},
+		fields=["gstin", "auth_token", "session_expiry"],
+	):
+		credentials.setdefault(c.gstin, c)
+
+	out = []
+	with periods.cached():
+		for g in gstins:
+			for p in months:
+				_due_items(out, g, p, today, downloaded, returns)
+			_gstin_items(out, g, now, today, status.get(g), credentials.get(g))
+		for log in logs:
+			_log_items(out, log, now, start, status.get(log.gstin))
+	return out
+
+
+def _item(code, gstin, period, message, action, severity="red"):
+	return {
+		"code": code,
+		"severity": severity,
+		"gstin": gstin,
+		"period": period,
+		"message": message,
+		"action": action,
+	}
+
+
+def _following(period, day) -> datetime.date:
+	"""The given day of the month after period."""
+	first = add_months(periods.to_date(period), 1)
+	return getdate(first.replace(day=day))
+
+
+def _due_items(out, gstin, period, today, downloaded, returns):
+	if today > _following(period, 14) and (gstin, period) not in downloaded:
+		out.append(
+			_item("D1", gstin, period, f"GSTR-2B {period} of {gstin} is not downloaded.", "Download GSTR-2B.")
+		)
+	quarterly = periods.is_quarterly(gstin, period)
+	if quarterly and periods.return_period(gstin, period) != period:
+		return
+	if today <= _following(period, 24 if quarterly else 20):
+		return
+	log = returns.get((gstin, period))
+	if log and log.filing_status == "Filed":
+		record = frappe.db.get_value(
+			"Accounts Intelligence GST Period", f"{gstin}-{period}", ["status", "source"], as_dict=True
+		)
+		if not record or record.status == "Awaiting filed data":
+			out.append(
+				_item(
+					"D3", gstin, period, f"Filed GSTR-3B {period} figures of {gstin} are not downloaded: the period "
+					"cannot be tied out.", "Pull the filed return, or enter its Table 4 by hand.",
+				)
+			)  # fmt: skip
+		elif record.status == "Unreadable":
+			out.append(
+				_item(
+					"D3", gstin, period, f"Filed GSTR-3B {period} of {gstin} could not be read (its format is not the "
+					"expected GSTR-3B JSON).", "Check the stored filed return, or enter its Table 4 by hand.",
+				)
+			)  # fmt: skip
+	if not log or log.filing_status != "Filed":
+		out.append(
+			_item(
+				"D2", gstin, period, f"GSTR-3B {period} filing status of {gstin} is not known.",
+				"Fetch the filing status (India Compliance's returns check).",
+			)
+		)  # fmt: skip
+	elif not log.acknowledgement_number:
+		out.append(
+			_item(
+				"D2", gstin, period,
+				f"GSTR-3B {period} of {gstin} is marked Filed by hand: not verified (no acknowledgement number).",
+				"Fetch the filing status from the portal.", severity="amber",
+			)
+		)  # fmt: skip
+
+
+def _gstin_items(out, gstin, now, today, status, credential):
+	latest = periods.period_of(today)
+	received = status and status.last_ims_received
+	if not received or get_datetime(received) < add_days(now, -1):
+		out.append(
+			_item(
+				"D4", gstin, latest,
+				f"No IMS row received for {gstin} in the last 24 hours"
+				+ (f" (last {received})." if received else "."),
+				"Download IMS.",
+			)
+		)  # fmt: skip
+	if not credential:
+		out.append(
+			_item(
+				"D6", gstin, latest, f"No GST portal login is saved for {gstin}.", "Add it in GST Settings."
+			)
+		)
+	elif (
+		not credential.auth_token
+		or not credential.session_expiry
+		or get_datetime(credential.session_expiry) <= now
+	):
+		out.append(
+			_item(
+				"D6", gstin, latest, f"The GST portal session of {gstin} has expired: pulls are stopped.",
+				"Log in again with the OTP.",
+			)
+		)  # fmt: skip
+
+
+def _log_items(out, log, now, start, status):
+	period = log.return_period
+	if not periods.is_valid(period) or periods.key(period) < periods.key(start):
+		return
+	if log.request_id and log.request_time and get_datetime(log.request_time) < add_days(now, -1):
+		out.append(
+			_item(
+				"D7", log.gstin, period, f"GSTR-2B {period} of {log.gstin} was queued on {log.request_time} and has not arrived.",
+				"Download it again.",
+			)
+		)  # fmt: skip
+	upload = status and status.last_ims_upload
+	downloaded_on = log.last_updated_on or log.modified
+	if (
+		upload
+		and downloaded_on
+		and get_datetime(downloaded_on) < get_datetime(upload)
+		and not periods.is_filed(log.gstin, period)
+	):
+		out.append(
+			_item(
+				"D5", log.gstin, period,
+				f"GSTR-2B {period} of {log.gstin} was downloaded before the last IMS upload ({upload}).",
+				"Regenerate GSTR-2B and download it again.",
+			)
+		)  # fmt: skip

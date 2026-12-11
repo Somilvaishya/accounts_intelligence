@@ -1,0 +1,339 @@
+"""Endpoints of the GST section. Every endpoint checks roles on the server (spec section 12):
+
+view                         Accounts User, Accounts Manager, Accounts Intelligence User / Manager, System Manager
+explain / reopen a red item  Accounts Manager, Accounts Intelligence Manager, System Manager
+claim, IMS, pulls            Accounts Manager, System Manager (plus India Compliance's own checks)
+"""
+
+import re
+
+import frappe
+from frappe import _
+from frappe.utils import now_datetime
+
+from accounts_intelligence.gst import register
+
+REVIEW = "Accounts Intelligence GST Review"
+VIEW_ROLES = (
+	"Accounts User",
+	"Accounts Manager",
+	"Accounts Intelligence User",
+	"Accounts Intelligence Manager",
+	"System Manager",
+)
+EXPLAIN_ROLES = ("Accounts Manager", "Accounts Intelligence Manager", "System Manager")
+ACT_ROLES = ("Accounts Manager", "System Manager")
+# Red items a review can explain; a tie-out gap (R13) is explained on its period (explain_period), and missing
+# data (D) cannot be explained away.
+RULE = re.compile(r"^R([1-9]|1[0-24-6])$")
+REASONS = ("Timing difference", "Supplier to correct", "Accepted risk", "Wrong match", "Other")
+
+
+def require(roles):
+	"""PermissionError unless the user has one of roles (Administrator always passes)."""
+	frappe.only_for(list(roles))
+
+
+@frappe.whitelist(methods=["POST"])
+def explain(rule: str, reference_doctype: str, reference_name: str, reason: str, note: str, gstin: str | None = None,
+			period: str | None = None) -> str:  # fmt: skip
+	"""Explain a red item: it stays listed, marked Explained. Returns the review's name."""
+	require(EXPLAIN_ROLES)
+	if not RULE.match(rule or ""):
+		frappe.throw(_("{0} is not a GST red-list rule.").format(rule))
+	if reason not in REASONS:
+		frappe.throw(_("{0} is not a reason.").format(reason))
+	note = (note or "").strip()
+	if not note:
+		frappe.throw(_("Write a note: an explanation needs one."))
+	if not frappe.db.exists(reference_doctype, reference_name):
+		frappe.throw(_("{0} {1} not found.").format(reference_doctype, reference_name))
+	values = {
+		"status": "Explained",
+		"reason": reason,
+		"note": note,
+		"explained_by": frappe.session.user,
+		"explained_on": now_datetime(),
+		"gstin": gstin,
+		"period": period,
+	}
+	key = {"rule": rule, "reference_doctype": reference_doctype, "reference_name": reference_name}
+	name = frappe.db.get_value(REVIEW, key)
+	if name:
+		review = frappe.get_doc(REVIEW, name)
+		review.update(values)
+		review.save(ignore_permissions=True)
+	else:
+		review = frappe.get_doc({"doctype": REVIEW, **key, **values}).insert(ignore_permissions=True)
+	register.log(
+		"Explain", reference_doctype, [reference_name], period=period, message=f"{rule}: {reason}. {note}"
+	)
+	return review.name
+
+
+@frappe.whitelist(methods=["POST"])
+def reopen(review: str):
+	"""Take an explanation back: the item is red again."""
+	require(EXPLAIN_ROLES)
+	doc = frappe.get_doc(REVIEW, review)
+	doc.status = "Reopened"
+	doc.save(ignore_permissions=True)
+	register.log("Reopen", doc.reference_doctype, [doc.reference_name], period=doc.period, message=doc.rule)
+
+
+@frappe.whitelist(methods=["POST"])
+def set_filed_figures(gstin: str, period: str, figures: str | dict):
+	"""Table 4 typed from a filed GSTR-3B, when it cannot be pulled from the portal."""
+	require(EXPLAIN_ROLES)
+	from accounts_intelligence.gst import tieout
+
+	doc = tieout.set_filed_figures(gstin, period, frappe.parse_json(figures))
+	register.log(
+		"Tie-out",
+		"Accounts Intelligence GST Period",
+		[doc.name],
+		period=period,
+		message="Filed figures entered by hand",
+	)
+	return doc.status
+
+
+@frappe.whitelist(methods=["POST"])
+def explain_period(gstin: str, period: str, note: str):
+	"""Accept a period's tie-out gap with a note: the period locks and the gap stays listed, explained."""
+	require(EXPLAIN_ROLES)
+	note = (note or "").strip()
+	if not note:
+		frappe.throw(_("Write a note: an explanation needs one."))
+	from accounts_intelligence.gst import tieout
+
+	doc = tieout.explain(gstin, period, note)
+	review = frappe.db.get_value(REVIEW, {"rule": "R13", "reference_name": doc.name})
+	values = {"status": "Explained", "reason": "Other", "note": note, "explained_by": frappe.session.user,
+			  "explained_on": now_datetime(), "gstin": gstin, "period": period}  # fmt: skip
+	if review:
+		frappe.get_doc(REVIEW, review).update(values).save(ignore_permissions=True)
+	else:
+		frappe.get_doc(
+			{
+				"doctype": REVIEW,
+				"rule": "R13",
+				"reference_doctype": doc.doctype,
+				"reference_name": doc.name,
+				**values,
+			}
+		).insert(ignore_permissions=True)
+	register.log("Explain", doc.doctype, [doc.name], period=period, message=f"R13: {note}")
+
+
+@frappe.whitelist(methods=["POST"])
+def reopen_period(gstin: str, period: str):
+	"""Unlock a tied or explained period and tie it out again."""
+	require(EXPLAIN_ROLES)
+	from accounts_intelligence.gst import tieout
+
+	name = tieout.name_of(gstin, period)
+	review = frappe.db.get_value(REVIEW, {"rule": "R13", "reference_name": name})
+	if review:
+		frappe.db.set_value(REVIEW, review, "status", "Reopened")
+	tieout.reopen(gstin, period)
+	register.log(
+		"Reopen", "Accounts Intelligence GST Period", [name], period=period, message="Period reopened"
+	)
+
+
+def _own_gstin(gstin: str):
+	from accounts_intelligence import gst
+
+	if not gst.enabled():
+		frappe.throw(_("GST control is off on this site."))
+	if gstin not in gst.company_gstins(gst.site_company()):
+		frappe.throw(_("{0} is not a GSTIN of this company.").format(gstin))
+
+
+def _pulls_on():
+	"""Nothing reaches the GST portal unless "Pull from GST Portal" is on (spec section 10)."""
+	from accounts_intelligence import gst
+
+	if not frappe.utils.cint(frappe.db.get_single_value(gst.SETTINGS, "gst_pull_enabled")):
+		frappe.throw(
+			_(
+				"Pull from GST Portal is off in Accounts Intelligence Settings: nothing is sent to the GST portal."
+			)
+		)
+
+
+@frappe.whitelist(methods=["POST"])
+def pull_now(gstin: str):
+	"""Fetch the GSTIN's portal data now, in the background."""
+	require(ACT_ROLES)
+	_pulls_on()
+	_own_gstin(gstin)
+	frappe.enqueue("accounts_intelligence.gst.pull.pull", queue="long", timeout=1800, gstin=gstin, force=True)
+
+
+@frappe.whitelist(methods=["POST"])
+def regenerate_2b(gstin: str, period: str):
+	"""Ask the portal to regenerate the GSTIN's GSTR-2B; a scheduled job downloads it when it is ready."""
+	require(ACT_ROLES)
+	_pulls_on()
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import periods, pull
+
+	if not periods.is_valid(period):
+		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
+	pull.regenerate_2b(gstin, period)
+
+
+@frappe.whitelist(methods=["POST"])
+def request_otp(gstin: str):
+	"""Ask the portal for an OTP to log the GSTIN in (India Compliance's own call)."""
+	require(ACT_ROLES)
+	_pulls_on()
+	_own_gstin(gstin)
+	from india_compliance.gst_india.utils.gstr_utils import request_otp as ic_request_otp
+
+	return ic_request_otp(gstin)
+
+
+@frappe.whitelist(methods=["POST"])
+def authenticate_otp(gstin: str, otp: str):
+	"""Log the GSTIN in with the OTP (India Compliance's own call)."""
+	require(ACT_ROLES)
+	_pulls_on()
+	_own_gstin(gstin)
+	from india_compliance.gst_india.utils.gstr_utils import authenticate_otp as ic_authenticate_otp
+
+	return ic_authenticate_otp(gstin, otp)
+
+
+# ── dashboard ───────────────────────────────────────────────────────────────
+
+
+@frappe.whitelist(methods=["GET"])
+def dashboard_boot() -> dict:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import views
+
+	return views.boot()
+
+
+@frappe.whitelist(methods=["GET"])
+def overview(gstin: str | None = None, from_period: str | None = None, to_period: str | None = None) -> dict:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import views
+
+	return views.overview(gstin, from_period, to_period)
+
+
+@frappe.whitelist(methods=["GET"])
+def claims(
+	tab: str, gstin: str | None = None, from_period: str | None = None, to_period: str | None = None
+) -> dict:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import views
+
+	return views.claims(tab, gstin, from_period, to_period)
+
+
+@frappe.whitelist(methods=["GET"])
+def bill_detail(doctype: str, name: str) -> dict:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import views
+
+	return views.bill(doctype, name)
+
+
+@frappe.whitelist(methods=["GET"])
+def table4(gstin: str, period: str) -> dict:
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import views
+
+	return views.table4(gstin, period)
+
+
+@frappe.whitelist(methods=["GET"])
+def red_list(gstin: str | None = None) -> dict:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import red
+
+	items = red.items(gstin)
+	return {"items": items, "summary": red.summary(items)}
+
+
+@frappe.whitelist(methods=["GET"])
+def missing_data(gstin: str | None = None) -> list:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import missing
+
+	return missing.items(gstin)
+
+
+@frappe.whitelist(methods=["GET"])
+def filed_periods(gstin: str | None = None) -> list:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import views
+
+	return views.periods_list(gstin)
+
+
+@frappe.whitelist(methods=["GET"])
+def portal_status(gstin: str | None = None) -> list:
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import views
+
+	return views.portal(gstin)
+
+
+# ── actions ─────────────────────────────────────────────────────────────────
+
+
+@frappe.whitelist(methods=["POST"])
+def claim(doctype: str, names: str | list, period: str) -> dict:
+	require(ACT_ROLES)
+	return register.claim(doctype, frappe.parse_json(names) if isinstance(names, str) else names, period)
+
+
+@frappe.whitelist(methods=["POST"])
+def unclaim(doctype: str, names: str | list) -> dict:
+	require(ACT_ROLES)
+	return register.unclaim(doctype, frappe.parse_json(names) if isinstance(names, str) else names)
+
+
+@frappe.whitelist(methods=["POST"])
+def defer(doctype: str, name: str, reason: str | None = None, note: str | None = None):
+	require(ACT_ROLES)
+	register.set_defer(doctype, name, reason or None, note)
+
+
+@frappe.whitelist(methods=["POST"])
+def claim_ready(gstin: str, period: str) -> dict:
+	"""Claim every bill of the GSTIN that is ready for period."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import views
+
+	result = {"claimed": [], "refused": {}}
+	for doctype, names in views.ready_names(gstin, period).items():
+		done = register.claim(doctype, names, period)
+		result["claimed"] += done["claimed"]
+		result["refused"].update(done["refused"])
+	return result
+
+
+@frappe.whitelist(methods=["POST"])
+def lock_period(gstin: str, period: str):
+	"""Tie a reopened period out again with its stored filed figures; it locks if it ties."""
+	require(EXPLAIN_ROLES)
+	from accounts_intelligence.gst import tieout
+
+	doc = tieout.relock(gstin, period)
+	register.log(
+		"Tie-out",
+		"Accounts Intelligence GST Period",
+		[doc.name],
+		period=period,
+		message=f"Locked again: {doc.status}",
+	)
+	return doc.status

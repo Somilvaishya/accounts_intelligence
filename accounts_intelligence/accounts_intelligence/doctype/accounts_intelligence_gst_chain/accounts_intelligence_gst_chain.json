@@ -1,0 +1,183 @@
+{
+ "actions": [],
+ "autoname": "hash",
+ "creation": "2026-12-11 17:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "entity",
+  "seller_pan",
+  "bill",
+  "bill_no",
+  "bill_date",
+  "supplier_gstin",
+  "buyer_gstin",
+  "column_break",
+  "igst",
+  "cgst",
+  "sgst",
+  "cess",
+  "ims_action",
+  "period_2b",
+  "status",
+  "claimed_in",
+  "step",
+  "state",
+  "is_return"
+ ],
+ "fields": [
+  {
+   "fieldname": "entity",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Buyer",
+   "options": "Accounts Intelligence Entity",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "seller_pan",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Seller PAN",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "bill",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Bill",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bill_no",
+   "fieldtype": "Data",
+   "label": "Supplier Invoice No",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bill_date",
+   "fieldtype": "Date",
+   "label": "Supplier Invoice Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "supplier_gstin",
+   "fieldtype": "Data",
+   "label": "Seller GSTIN",
+   "read_only": 1
+  },
+  {
+   "fieldname": "buyer_gstin",
+   "fieldtype": "Data",
+   "label": "Buyer GSTIN",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "igst",
+   "fieldtype": "Currency",
+   "label": "IGST",
+   "read_only": 1
+  },
+  {
+   "fieldname": "cgst",
+   "fieldtype": "Currency",
+   "label": "CGST",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sgst",
+   "fieldtype": "Currency",
+   "label": "SGST",
+   "read_only": 1
+  },
+  {
+   "fieldname": "cess",
+   "fieldtype": "Currency",
+   "label": "Cess",
+   "read_only": 1
+  },
+  {
+   "fieldname": "ims_action",
+   "fieldtype": "Data",
+   "label": "IMS Action",
+   "read_only": 1
+  },
+  {
+   "fieldname": "period_2b",
+   "fieldtype": "Data",
+   "label": "GSTR-2B Period",
+   "read_only": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Data",
+   "label": "ITC Status",
+   "read_only": 1
+  },
+  {
+   "fieldname": "claimed_in",
+   "fieldtype": "Data",
+   "label": "Claimed In",
+   "read_only": 1
+  },
+  {
+   "fieldname": "step",
+   "fieldtype": "Int",
+   "label": "Stuck at Step",
+   "read_only": 1
+  },
+  {
+   "fieldname": "state",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "State",
+   "options": "ok\nred",
+   "read_only": 1
+  },
+  {
+   "fieldname": "is_return",
+   "fieldtype": "Check",
+   "label": "Is Debit Note",
+   "read_only": 1
+  }
+ ],
+ "in_create": 1,
+ "links": [],
+ "modified": "2026-12-11 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Accounts Intelligence",
+ "name": "Accounts Intelligence GST Chain",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  },
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Intelligence Manager"
+  },
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Intelligence User"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

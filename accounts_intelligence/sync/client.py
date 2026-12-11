@@ -115,6 +115,8 @@ def _run(settings, deadline) -> str:
 		# by a site with none yet.
 		if companies and time.monotonic() < deadline:
 			notes += _send_internal(settings, state, companies)
+		if companies and time.monotonic() < deadline:
+			notes += _send_gst(settings, state, companies, parties)
 		if companies and parties and time.monotonic() < deadline and state.get("checked_on") != today():
 			notes += _daily_check(settings, state, companies, parties, sent)
 		result = _summary(sent, notes, finished=time.monotonic() < deadline)
@@ -139,6 +141,21 @@ def _send_internal(settings, state, companies) -> list:
 	except Exception:
 		frappe.log_error(title="Accounts Intelligence: internal transfer check failed")
 		notes = ["internal transfers could not be checked. See the Error Log."]
+	_save_state(state)
+	return notes
+
+
+def _send_gst(settings, state, companies, parties) -> list:
+	"""The GST claim position and inter-company bills (gst/gst_sync.py): a side stream, like the transfers."""
+	from accounts_intelligence.gst import gst_sync
+
+	try:
+		notes = gst_sync.send(settings, state, companies, parties, _send)
+	except transport.TransportError as e:
+		notes = [f"GST position not sent: {e}"]
+	except Exception:
+		frappe.log_error(title="Accounts Intelligence: GST position could not be sent")
+		notes = ["GST position could not be sent. See the Error Log."]
 	_save_state(state)
 	return notes
 

@@ -1,0 +1,173 @@
+// Periods, amounts, links and labels for the GST pages.
+import { HEADS, type Head, type Heads } from "./api";
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const PERIOD = /^(0[1-9]|1[0-2])\d{4}$/;
+
+// Periods are "MMYYYY", as India Compliance writes them. Compare them only through periodKey ("YYYYMM"):
+// "122025" sorts after "012026" as a plain string.
+export const isPeriod = (value: string | null | undefined): value is string => !!value && PERIOD.test(value);
+export const periodKey = (period: string) => period.slice(2) + period.slice(0, 2);
+export const byPeriod = (a: string, b: string) => periodKey(a).localeCompare(periodKey(b));
+
+/** "112026" → "Nov 2026". Anything else (such as "Deferred") is shown as it is. */
+export function periodLabel(period: string | null | undefined) {
+  if (!period) return "—";
+  return isPeriod(period) ? `${MONTHS[Number(period.slice(0, 2)) - 1]} ${period.slice(2)}` : period;
+}
+
+export function shiftPeriod(period: string, months: number) {
+  const index = Number(period.slice(2)) * 12 + Number(period.slice(0, 2)) - 1 + months;
+  return `${String((index % 12) + 1).padStart(2, "0")}${Math.floor(index / 12)}`;
+}
+
+/** Every period from `from` to `to`, oldest first. */
+export function periodsBetween(from: string, to: string) {
+  const result: string[] = [];
+  for (let p = from; periodKey(p) <= periodKey(to) && result.length < 600; p = shiftPeriod(p, 1)) result.push(p);
+  return result;
+}
+
+/** The financial year (April to March) a period falls in. */
+export function financialYear(period: string) {
+  const month = Number(period.slice(0, 2));
+  const start = month >= 4 ? Number(period.slice(2)) : Number(period.slice(2)) - 1;
+  return { label: `FY ${start}-${String((start + 1) % 100).padStart(2, "0")}`, from: `04${start}`, to: `03${start + 1}` };
+}
+
+/** The quarter (Apr-Jun, Jul-Sep, Oct-Dec, Jan-Mar) a period falls in. */
+export function quarter(period: string) {
+  const month = Number(period.slice(0, 2));
+  const first = month - ((month - 1) % 3);
+  const from = `${String(first).padStart(2, "0")}${period.slice(2)}`;
+  const to = shiftPeriod(from, 2);
+  return { label: `${MONTHS[first - 1]}–${MONTHS[first + 1]} ${period.slice(2)}`, from, to };
+}
+
+// A period standing alone in a server message: six digits MMYYYY (month 01-12, year 2017-2099), not part of a
+// word, a bill number ("SI/112026", "INV-112026-1") or an amount ("112050.00", "₹112050").
+const STANDALONE_PERIOD = /(?<![A-Za-z0-9/₹-])(0[1-9]|1[0-2])(20(?:1[7-9]|[2-9]\d))(?![A-Za-z0-9/-]|\.\d)/g;
+
+/** "Filed GSTR-3B 042026 figures…" → "Filed GSTR-3B Apr 2026 figures…": periods inside server messages. */
+export const humanize = (text: string | null | undefined) =>
+  (text ?? "").replace(STANDALONE_PERIOD, (_, m: string, y: string) => `${MONTHS[Number(m) - 1]} ${y}`);
+
+const twoPlaces = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const whole = new Intl.NumberFormat("en-IN");
+
+const round = (value: number) => {
+  const r = Math.round(value * 100) / 100;
+  return r === 0 ? 0 : r;
+};
+
+/** 1234567.5 → "12,34,567.50"; -5 → "-5.00". */
+export const amount = (value: number | null | undefined) => (value == null ? "—" : twoPlaces.format(round(value)));
+
+/** 1234567.5 → "₹12,34,567.50"; -5 → "-₹5.00". */
+export function rupees(value: number | null | undefined) {
+  if (value == null) return "—";
+  const r = round(value);
+  return `${r < 0 ? "-" : ""}₹${twoPlaces.format(Math.abs(r))}`;
+}
+
+export const count = (value: number | null | undefined) => (value == null ? "—" : whole.format(value));
+
+/** "1 bill", "12 bills". */
+export const bills = (n: number) => `${whole.format(n)} ${n === 1 ? "bill" : "bills"}`;
+
+export const HEAD_LABEL: Record<Head, string> = { igst: "IGST", cgst: "CGST", sgst: "SGST", cess: "Cess" };
+
+/** IGST + CGST + SGST + Cess. */
+export const taxOf = (heads: Partial<Heads> | null | undefined) =>
+  round(HEADS.reduce((t, h) => t + (heads?.[h] ?? 0), 0));
+
+export const zeroHeads = (): Heads => ({ igst: 0, cgst: 0, sgst: 0, cess: 0 });
+
+export function addHeads(target: Heads, values: Partial<Heads> | null | undefined, sign = 1) {
+  for (const h of HEADS) target[h] = round(target[h] + sign * (values?.[h] ?? 0));
+  return target;
+}
+
+/** A JSON string of heads from the server, or null when it is empty or cannot be read. */
+export function parseJson<T>(text: string | null | undefined): T | null {
+  if (!text) return null;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** A document in Desk, on this site. */
+export const deskUrl = (doctype: string, name: string) =>
+  `/app/${doctype.toLowerCase().replace(/ /g, "-")}/${encodeURIComponent(name)}`;
+
+/** India Compliance's IMS tool. */
+export const IMS_URL = "/app/gst-invoice-management-system";
+
+export const isBill = (doctype: string) => ["Purchase Invoice", "Bill of Entry", "ISD Recipient Invoice"].includes(doctype);
+
+export const STEP_LABEL: Record<number, string> = {
+  1: "Matched",
+  2: "IMS decided",
+  3: "Portal confirms",
+  4: "In GSTR-2B",
+};
+
+export const RULES: Record<string, string> = {
+  R1: "Claimed, but rejected in IMS",
+  R2: "Claimed, but pending in IMS",
+  R3: "Claimed, but in no GSTR-2B",
+  R4: "Claimed before it reached GSTR-2B",
+  R5: "In a filed period's GSTR-2B, not claimed",
+  R6: "In GSTR-2B with no bill",
+  R7: "IMS action not uploaded",
+  R8: "Still No Action in IMS after GSTR-2B",
+  R9: "Claimed amount differs from GSTR-2B",
+  R10: "Claimed, but GSTR-2B says ITC not available",
+  R11: "Credit note: declared reduction is wrong",
+  R12: "Claimed bill cancelled in a locked period",
+  R13: "Filed GSTR-3B does not tie to the books",
+  R14: "Books changed after the period locked",
+  R15: "Unclaimed near or past the Section 16(4) date",
+  R16: "ITC claim period changed outside the register",
+};
+
+export const MISSING: Record<string, string> = {
+  D1: "GSTR-2B not downloaded",
+  D2: "GSTR-3B filing not confirmed",
+  D3: "Filed GSTR-3B figures not downloaded",
+  D4: "IMS not received in the last 24 hours",
+  D5: "GSTR-2B older than the last IMS upload",
+  D6: "Portal session expired",
+  D7: "Download queued for over 24 hours",
+};
+
+export const codeOrder = (a: string, b: string) =>
+  a.charAt(0).localeCompare(b.charAt(0)) || Number(a.slice(1)) - Number(b.slice(1));
+
+/** Colour carries meaning only: green fine, amber look soon, red wrong, indigo explained (never green). */
+export const BADGE = {
+  good: "bg-emerald-50 text-emerald-800 ring-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/30",
+  warn: "bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/30",
+  bad: "bg-rose-50 text-rose-800 ring-rose-200 dark:bg-rose-500/10 dark:text-rose-300 dark:ring-rose-500/30",
+  explained: "bg-accent-soft text-accent ring-accent/30",
+  muted: "bg-sunken text-ink-2 ring-line",
+};
+export type Tone = keyof typeof BADGE;
+
+export const PERIOD_TONE: Record<string, Tone> = {
+  Tied: "good",
+  Gap: "bad",
+  Explained: "explained",
+  "Awaiting filed data": "warn",
+  Unreadable: "bad",
+  Reopened: "warn",
+};
+
+export function imsTone(action: string | null | undefined): Tone {
+  if (action === "Accepted") return "good";
+  if (action === "Rejected") return "bad";
+  if (action === "Pending") return "warn";
+  return "muted";
+}
