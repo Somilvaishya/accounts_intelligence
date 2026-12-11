@@ -274,6 +274,56 @@ class TestStore(GSTTestCase):
 			with self.subTest(data=str(data)[:60]), self.assertRaises(Rejected):
 				self._sync(data)
 
+	def _stored(self, **row):
+		self._sync({"entity": OWN_PAN, "summary": [{**SUMMARY_ROW, **row}], "chain": [], "truncated": False})
+		return frappe.parse_json(frappe.db.get_value(gst_sync.SUMMARY, {"entity": OWN_PAN}, "data"))
+
+	def test_areas_statuses_and_reversals_due_are_stored(self):
+		"""M12 Task 2: known areas kept with their counts, an unknown area dropped (and unknown keys inside an
+		area), statuses from the lists kept, reversals due kept."""
+		data = self._stored(
+			areas={"sales": {"red": 2, "amber": 1, "explained": 0, "rows": 9}, "liability": {"amber": 3},
+				   "bogus": {"red": 5}},
+			gstr1="Overdue", gstr3b="Not worked out yet", reversals_due=4,
+		)  # fmt: skip
+		self.assertEqual(
+			data["areas"],
+			{"sales": {"red": 2, "amber": 1, "explained": 0}, "liability": {"red": 0, "amber": 3, "explained": 0}},
+		)
+		self.assertEqual((data["gstr1"], data["gstr3b"], data["reversals_due"]), ("Overdue", "Not worked out yet", 4))
+		self.assertEqual(self._stored(areas={}, gstr1=None, gstr3b=None, reversals_due=0)["areas"], {})
+
+	def test_an_older_site_without_areas_is_accepted(self):
+		"""M12 Task 2: a row without areas, statuses or reversals due is stored as before; what it did not send is
+		None (not known), never 0 or {}."""
+		data = self._stored()
+		self.assertNotIn("areas", data)
+		self.assertEqual((data["gstr1"], data["gstr3b"], data["reversals_due"]), (None, None, None))
+		self.assertEqual((data["red"], data["missing"]), (1, ["D1"]))
+
+	def test_bad_area_counts_and_statuses_are_refused(self):
+		"""M12 Task 2: never trust the client: a count that is negative, not a whole number, text or a flag; areas
+		or an area that is not a mapping; a status outside the GSTR-1 / GSTR-3B lists."""
+		bad = [
+			{"areas": {"sales": {"red": -1}}},
+			{"areas": {"sales": {"amber": 1.5}}},
+			{"areas": {"sales": {"explained": "3"}}},
+			{"areas": {"sales": {"red": True}}},
+			{"areas": {"sales": {"red": float("nan")}}},
+			{"areas": {"sales": 3}},
+			{"areas": [["sales", {"red": 1}]]},
+			{"gstr1": "Filed"},
+			{"gstr1": "Differs "},
+			{"gstr3b": "Overdue"},
+			{"gstr3b": 1},
+			{"reversals_due": -2},
+			{"reversals_due": 0.5},
+			{"red": 2.5},
+		]
+		for row in bad:
+			with self.subTest(row=str(row)), self.assertRaises(Rejected):
+				self._stored(**row)
+
 	def test_grid(self):
 		self._sync({"entity": OWN_PAN, "summary": [SUMMARY_ROW], "chain": [], "truncated": False})
 		data = group.grid(latest="112026")

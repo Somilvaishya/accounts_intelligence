@@ -199,10 +199,38 @@ def _number(value) -> float:
 
 
 def _count(value) -> int:
-	number = int(value or 0)
+	"""A count the site sent: a whole number from 0 to ten million (None: 0). Text, a flag, a fraction, NaN or
+	infinity are refused, never rounded or read."""
+	if value is None:
+		return 0
+	if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value % 1:
+		raise ValueError("count is not a whole number")
+	number = int(value)
 	if not 0 <= number <= 10_000_000:
 		raise ValueError("count is out of range")
 	return number
+
+
+def _areas(value) -> dict:
+	"""{area: {"red", "amber", "explained"}} of the known areas the site sent; unknown areas, and unknown keys in an
+	area, are dropped."""
+	if not isinstance(value, dict):
+		raise ValueError("areas is not a mapping")
+	out = {}
+	for area in AREAS:
+		if area not in value:
+			continue
+		counts = value[area]
+		if not isinstance(counts, dict):
+			raise ValueError(f"area {area} is not a mapping")
+		out[area] = {key: _count(counts.get(key)) for key in ("red", "amber", "explained")}
+	return out
+
+
+def _one_of(value, allowed: set, what: str):
+	if not (value is None or isinstance(value, str)) or value not in allowed:
+		raise ValueError(f"{what} status is not allowed")
+	return value
 
 
 def _tile_clean(value) -> dict:
@@ -236,7 +264,13 @@ def _summary_row(entity, row, received) -> dict:
 		"missing": sorted(set(codes)),
 		"tie": row.get("tie"),
 		"locked": 1 if row.get("locked") else 0,
+		# None when an older site did not send it: not known, never 0
+		"gstr1": _one_of(row.get("gstr1"), GSTR1_STATUSES, "GSTR-1"),
+		"gstr3b": _one_of(row.get("gstr3b"), GSTR3B_STATUSES, "GSTR-3B"),
+		"reversals_due": None if row.get("reversals_due") is None else _count(row["reversals_due"]),
 	}
+	if row.get("areas") is not None:  # an older site sends none: its counts are ITC claims' only
+		data["areas"] = _areas(row["areas"])
 	return {
 		"name": f"{entity}-{gstin}-{period}",
 		"entity": entity,
