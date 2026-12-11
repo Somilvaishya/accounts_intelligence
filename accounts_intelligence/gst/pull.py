@@ -8,6 +8,9 @@ and, only with a portal session valid for at least ten more minutes:
 	GSTR-2B      every due period never downloaded, and each open period's again once a day
 	reconcile    India Compliance's IMS and purchase reconcilers (its own nightly job does not reconcile)
 	GSTR-3B      filed figures (RETSUM) of every filed period not yet tied out, at most once a day each
+	GSTR-1       with "Download GSTR-1 filed data" on and India Compliance's GSTR-1 API on for the GSTIN: the filed
+	             data of every filed GSTR-1 from the start period not downloaded yet, at most once a day each,
+	             then the period's books are compared with it again (gst/sales/gstr1.py)
 A call made with an expired session makes India Compliance wipe the saved login, so nothing that needs the
 session is called without it. Each step's failure is recorded and the next step runs; one GSTIN's failure
 never stops another's. A GSTR-2B regeneration is asked for at once and followed by a job every two minutes
@@ -91,6 +94,9 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 	step("reconcile 2b", _reconcile_2b, company, gstin, periods.to_date(gst.start_period()), today)
 	for period in _filed_to_fetch(gstin):
 		step(f"gstr3b {period}", _fetch_filed, gstin, period)
+	if cint(frappe.db.get_single_value(gst.SETTINGS, "gst_download_gstr1")) and _gstr1_api_enabled(gstin):
+		for period in _gstr1_to_fetch(gstin):
+			step(f"gstr1 {period}", _fetch_gstr1, gstin, period)
 
 	message = "Done: " + ", ".join(result["done"]) if result["done"] else "Nothing to fetch."
 	if result["errors"]:
@@ -211,6 +217,57 @@ def _fetch_filed(gstin, period):
 	if isinstance(response, dict) and response.get("error_type"):
 		raise frappe.ValidationError(f"GSTR-3B {period}: {response.get('error_type')}")
 	tieout.store_filed(gstin, period, response)
+
+
+def _gstr1_api_enabled(gstin) -> bool:
+	"""India Compliance's own switch: production API, GSTR-1 API enabled and Returns credentials for the GSTIN."""
+	return bool(frappe.get_cached_doc("GST Settings").is_gstr1_api_enabled(gstin))
+
+
+def _gstr1_to_fetch(gstin) -> list[str]:
+	"""Filed GSTR-1 periods from the start period whose filed data India Compliance has not downloaded, not tried in
+	the last day."""
+	from accounts_intelligence.gst.sales import gstr1
+
+	start = periods.key(gst.start_period())
+	tried = {
+		r.period: r.last_fetch
+		for r in frappe.get_all(
+			gstr1.DOCTYPE, filters={"gstin": gstin, "return_type": gstr1.RETURN_TYPE}, fields=["period", "last_fetch"]
+		)
+	}
+	day_ago = add_days(now_datetime(), -1)
+	wanted = []
+	for log in frappe.get_all(
+		"GST Return Log",
+		filters={"gstin": gstin, "return_type": "GSTR1", "filing_status": "Filed"},
+		fields=["return_period", "filed"],
+	):
+		period = log.return_period
+		if not periods.is_valid(period) or periods.key(period) < start or log.filed:
+			continue
+		if periods.return_period(gstin, period) != period:
+			continue
+		if tried.get(period) and get_datetime(tried[period]) > day_ago:
+			continue
+		wanted.append(period)
+	return sorted(wanted, key=periods.key)
+
+
+def _fetch_gstr1(gstin, period):
+	from india_compliance.gst_india.utils.gstr_1.gstr_1_download import download_gstr1_json_data
+
+	from accounts_intelligence.gst.sales import gstr1
+
+	name = gstr1.name_of(gstin, period)
+	if not frappe.db.exists(gstr1.DOCTYPE, name):
+		frappe.get_doc(
+			{"doctype": gstr1.DOCTYPE, "gstin": gstin, "return_type": gstr1.RETURN_TYPE, "period": period, "stale": 1}
+		).insert(ignore_permissions=True)
+	# Recorded before the call: a failing download is tried again the next day, not every hour.
+	frappe.db.set_value(gstr1.DOCTYPE, name, "last_fetch", now_datetime(), update_modified=False)
+	download_gstr1_json_data(frappe.get_doc("GST Return Log", gstr1.log_name(gstin, period)))
+	gstr1.compute(gstin, period)
 
 
 def _returns_check_due(gstin) -> bool:

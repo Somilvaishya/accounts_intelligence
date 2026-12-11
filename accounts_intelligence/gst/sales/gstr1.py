@@ -443,7 +443,7 @@ def live_status(record, log, period, day) -> str:
 	"""The stored status, moved on by time (Not due → Due → Overdue) and by India Compliance's filing status;
 	a period whose filed comparison has not been worked out since it was filed is Not computed."""
 	filed = bool(log and log.filing_status == "Filed")
-	if not record:
+	if not record or not record.status:
 		return NOT_COMPUTED
 	if record.status in UNFILED:
 		if filed:

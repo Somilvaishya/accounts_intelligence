@@ -42,7 +42,8 @@
   "gst_tolerance",
   "gst_16_4_amber_days",
   "gst_pull_enabled",
-  "gst_ims_interval"
+  "gst_ims_interval",
+  "gst_download_gstr1"
  ],
  "fields": [
   {
@@ -290,11 +291,19 @@
    "fieldname": "gst_ims_interval",
    "fieldtype": "Int",
    "label": "IMS Refresh Interval (hours)"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.gst_pull_enabled",
+   "description": "Download each filed GSTR-1 (from the start period) once, through India Compliance's GSTR-1 API, to compare it with the books. Each download uses India Compliance API credits.",
+   "fieldname": "gst_download_gstr1",
+   "fieldtype": "Check",
+   "label": "Download GSTR-1 filed data"
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-11 16:00:00.000000",
+ "modified": "2026-12-12 13:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence Settings",

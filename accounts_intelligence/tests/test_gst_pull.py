@@ -16,7 +16,7 @@ RETURNS = "india_compliance.gst_india.api_classes.taxpayer_returns"
 STATUS = "Accounts Intelligence GSTIN Status"
 
 
-class TestPull(GSTTestCase):
+class PullCase(GSTTestCase):
 	def setUp(self):
 		frappe.db.set_single_value(
 			gst.SETTINGS,
@@ -26,6 +26,8 @@ class TestPull(GSTTestCase):
 			frappe.db.delete(doctype, {"gstin": COMPANY_GSTIN})
 		frappe.db.delete(STATUS)
 		frappe.db.delete("Accounts Intelligence GST Period")
+		frappe.db.delete("Accounts Intelligence GST Return")
+		frappe.db.set_single_value(gst.SETTINGS, "gst_download_gstr1", 0)
 		stamps.reset_request_cache()
 
 	def session(self, hours=3):
@@ -51,6 +53,8 @@ class TestPull(GSTTestCase):
 		m["api3b"].return_value.get_data.return_value = retsum_data or retsum(oth=(0, 0, 0, 0))
 		return stack, m
 
+
+class TestPull(PullCase):
 	def test_no_session_no_call(self):
 		stack, m = self.mocks()
 		with stack, patch.object(pull, "_returns_status"):
@@ -223,3 +227,71 @@ class TestPull(GSTTestCase):
 			pull.poll_regenerations()
 		self.assertFalse(frappe.db.get_value(STATUS, COMPANY_GSTIN, "regen_reference"))
 		self.assertIn("still in progress", frappe.db.get_value(STATUS, COMPANY_GSTIN, "last_pull_result"))
+
+
+DOWNLOAD = "india_compliance.gst_india.utils.gstr_1.gstr_1_download.download_gstr1_json_data"
+
+
+class TestPullGSTR1(PullCase):
+	"""Filed GSTR-1 data through India Compliance's download (mocked), when "Download GSTR-1 filed data" is on."""
+
+	def filed(self, *found, data=()):
+		for period in found:
+			log = frappe.get_doc(
+				{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR1", "return_period": period,
+				 "filing_status": "Filed", "company": COMPANY}
+			).insert(ignore_permissions=True)  # fmt: skip
+			if period in data:
+				frappe.db.set_value("GST Return Log", log.name, "filed", "/private/files/x.json.gz")
+
+	def run_pull(self, enabled=True, download=None):
+		from accounts_intelligence.gst.sales import gstr1
+
+		stack, _m = self.mocks()
+		download = download or MagicMock()
+		with (
+			stack,
+			patch(DOWNLOAD, download),
+			patch.object(pull, "_gstr1_api_enabled", return_value=enabled),
+			patch.object(gstr1, "compute") as compute,
+		):
+			result = pull.pull(COMPANY_GSTIN, today="2026-12-20")
+		return result, download, compute
+
+	def test_setting_off_never_downloads(self):
+		self.session()
+		self.filed("102026")
+		_result, download, _compute = self.run_pull()
+		download.assert_not_called()
+
+	def test_api_off_never_downloads(self):
+		self.session()
+		frappe.db.set_single_value(gst.SETTINGS, "gst_download_gstr1", 1)
+		self.filed("102026")
+		_result, download, _compute = self.run_pull(enabled=False)
+		download.assert_not_called()
+
+	def test_downloads_each_filed_period_without_data_once_a_day(self):
+		self.session()
+		frappe.db.set_single_value(gst.SETTINGS, "gst_download_gstr1", 1)
+		self.filed("032026", "092026", "102026", "112026", data=("112026",))  # 032026: before the start period
+		result, download, compute = self.run_pull()
+		self.assertEqual([c.args[0].name for c in download.call_args_list],
+						 [f"GSTR1-092026-{COMPANY_GSTIN}", f"GSTR1-102026-{COMPANY_GSTIN}"])  # fmt: skip
+		self.assertEqual([c.args for c in compute.call_args_list], [(COMPANY_GSTIN, "092026"), (COMPANY_GSTIN, "102026")])
+		self.assertIn("gstr1 092026", result["done"])
+		_result, download, _compute = self.run_pull()
+		download.assert_not_called()  # tried in the last day
+
+	def test_failure_is_recorded_and_the_next_step_runs(self):
+		self.session()
+		frappe.db.set_single_value(gst.SETTINGS, "gst_download_gstr1", 1)
+		self.filed("092026", "102026")
+		download = MagicMock(side_effect=[frappe.ValidationError("portal down"), None])
+		result, download, compute = self.run_pull(download=download)
+		self.assertIn("portal down", result["errors"]["gstr1 092026"])
+		self.assertIn("gstr1 102026", result["done"])
+		self.assertEqual(download.call_count, 2)
+		from accounts_intelligence.gst.sales import gstr1
+
+		self.assertTrue(frappe.db.get_value(gstr1.DOCTYPE, gstr1.name_of(COMPANY_GSTIN, "092026"), "last_fetch"))
