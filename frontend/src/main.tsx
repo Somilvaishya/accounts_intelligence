@@ -10,6 +10,7 @@ import Annual from "./pages/gst/Annual";
 import Claims from "./pages/gst/Claims";
 import Close from "./pages/gst/Close";
 import GroupChain from "./pages/gst/GroupChain";
+import GroupAreas from "./pages/gst/GroupAreas";
 import GroupGrid from "./pages/gst/GroupGrid";
 import Gstr1 from "./pages/gst/Gstr1";
 import Gstr3b from "./pages/gst/Gstr3b";
@@ -76,6 +77,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
             {GST_ON && <Route path="portal" element={<Portal />} />}
             {IS_SERVER && <Route path="group" element={<GroupGrid />} />}
             {IS_SERVER && <Route path="group/chain" element={<GroupChain />} />}
+            {IS_SERVER && <Route path="group/areas" element={<GroupAreas />} />}
             <Route path="*" element={<Navigate to="/gst" replace />} />
           </Route>
         )}

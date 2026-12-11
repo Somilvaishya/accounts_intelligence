@@ -920,14 +920,27 @@ export const imsDownload = (gstin: string) => call<{ message: string }>(m("ims_d
 // Group server -----------------------------------------------------------------------------------------------
 export type CellStatus = "ok" | "red" | "amber" | "missing" | "none";
 
+/** Unexplained red and amber issues of an area, and the explained ones. */
+export interface AreaCount {
+  red: number;
+  amber: number;
+  explained: number;
+}
+
 export interface GridCell {
   period: string;
+  /** With an area asked for, the status and counts are that area's only. */
   status: CellStatus;
   red: number;
   amber: number;
   missing: number;
   claimed: Tile;
   unclaimed: Tile;
+  /** Every area's counts (older company sites send none). */
+  areas?: Record<string, AreaCount>;
+  /** The period's GSTR-1 and GSTR-3B status, as the company site has them. */
+  gstr1?: string | null;
+  gstr3b?: string | null;
 }
 
 export interface GridGstin extends GstinRef {
@@ -965,5 +978,12 @@ export interface ChainRow extends Heads {
   state: "ok" | "red";
 }
 
-export const getGrid = () => call<Grid>("gst.group.grid", {});
+export const getGrid = (area?: string) => call<Grid>("gst.group.grid", { area });
+
+/** Company × area over the last twelve months. */
+export interface GroupAreas {
+  areas: string[];
+  companies: { pan: string; name: string | null; site_url: string | null; cells: Record<string, AreaCount & { periods_red: number }> }[];
+}
+export const getGroupAreas = () => call<GroupAreas>("gst.group.areas", {});
 export const getChain = (a?: string, b?: string) => call<{ rows: ChainRow[]; truncated: boolean }>("gst.group.chain", { a, b });

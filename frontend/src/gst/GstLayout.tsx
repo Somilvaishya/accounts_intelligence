@@ -257,6 +257,7 @@ function Sidebar({ boot, query, home, open, onClose }: { boot?: Boot; query: str
             <>
               {group("Group")}
               {nav("/gst/group", "table", "Group grid", true)}
+              {nav("/gst/group/areas", "grid", "Areas by company")}
               {nav("/gst/group/chain", "pair", "Inter-company GST")}
             </>
           )}
