@@ -2,9 +2,12 @@
 (done / todo / blocked / missing / na), a count, what it is about, and a link to the page that does it; and the
 next actions across every period of every GSTIN, most urgent first.
 
-STEPS is an ordered registry of functions (ctx) -> step | None; later milestones append theirs (sales: 2 and
-3; reversals in 6; every 3B table in 7). A step that returns None is not listed. Steps of M6:
+STEPS is a registry of functions (ctx) -> step | None, listed in step-number order; later milestones append
+theirs (reversals in 6; every 3B table in 7). A step that returns None is not listed. Steps:
 	1 Portal session and downloads   missing-data items of the GSTIN for the period (or the GSTIN as a whole)
+	2 Sales documents ready          e-invoice, e-way bill and HSN issues (E1–E5, H1–H3) of the period
+	3 GSTR-1                         the GSTR-1 period's state: Ties done, Differs blocked, Filed – no data
+	                                 missing, Due / Overdue / not compared yet to do, Not due n/a
 	4 Purchases matched              supplier documents with no bill, bills with no supplier document
 	5 IMS decided and uploaded       documents to decide (No Action / Pending on a bill), actions to upload
 	6 Claims                         bills ready to claim, bills missed in a filed return to claim late
@@ -173,7 +176,52 @@ def tieout_step(ctx):
 	return _step(ctx, "tieout", 8, title, MISSING, 1, detail, "periods")
 
 
-STEPS = [portal_step, matched_step, ims_step, claims_step, filed_step, tieout_step]
+def sales_step(ctx):
+	found = [i for i in ctx.sales if i["period"] in ctx.months or i["period"] == ctx.period]
+	documents = sum(1 for i in found if i["code"].startswith("E"))
+	hsn = len(found) - documents
+	count = len(found)
+	detail = (
+		f"{_plural(documents, 'e-invoice or e-way bill gap')}; {_plural(hsn, 'HSN gap')}."
+		if count
+		else "Every sales document of the period has its IRN, e-way bill and HSN."
+	)
+	params = {"code": found[0]["code"]} if count and len({i["code"] for i in found}) == 1 else {}
+	return _step(ctx, "sales", 2, _("Sales documents ready"), TODO if count else DONE, count, detail, "sales",
+				 **params)  # fmt: skip
+
+
+def gstr1_step(ctx):
+	from accounts_intelligence.gst.sales import gstr1
+
+	row = ctx.gstr1.get(ctx.period) or gstr1.row_of(ctx.gstin, ctx.period)
+	status, counts = row["status"], row["counts"] or {}
+	due = getdate(row["due_date"]).strftime("%d %b %Y") if row["due_date"] else None
+	title = _("GSTR-1")
+	if status == gstr1.TIES:
+		return _step(ctx, "gstr1", 3, title, DONE, 0, "Filed GSTR-1 ties with the books.", "gstr1")
+	if status == gstr1.DIFFERS:
+		rows = sum(counts.values())
+		diff = row["difference"] or {}
+		heads = ", ".join(f"{red.HEAD_LABEL[h]} {flt(diff.get(h)):.2f}" for h in bills.HEADS if flt(diff.get(h)))
+		detail = (
+			f"Filed GSTR-1 differs from the books: {_plural(rows, 'row')} ({counts.get('mismatch', 0)} mismatch, "
+			f"{counts.get('missing_in_gstr1', 0)} missing in GSTR-1, {counts.get('missing_in_books', 0)} missing in "
+			f"books){'; ' + heads if heads else ''}."
+		)
+		return _step(ctx, "gstr1", 3, title, BLOCKED, rows or 1, detail, "gstr1")
+	if status == gstr1.FILED_NO_DATA:
+		detail = "GSTR-1 is filed but its figures are not downloaded: the books cannot be compared with it."
+		return _step(ctx, "gstr1", 3, title, MISSING, 1, detail, "gstr1")
+	if status == gstr1.NOT_DUE:
+		return _step(ctx, "gstr1", 3, title, NA, 0, f"Not due yet: due {due}.", "gstr1")
+	if status == gstr1.NOT_COMPUTED:
+		return _step(ctx, "gstr1", 3, title, TODO, 1, "Not compared with the books yet: recompute it.", "gstr1")
+	detail = f"Due {due}." + (" Overdue." if status == gstr1.OVERDUE else "")
+	return _step(ctx, "gstr1", 3, title, TODO, 1, detail, "gstr1")
+
+
+STEPS = [portal_step, matched_step, ims_step, claims_step, filed_step, tieout_step, sales_step, gstr1_step]
 
 
 def selectable(gstin: str) -> list[str]:
@@ -210,7 +258,12 @@ def _portal_only(gstin) -> list[dict]:
 
 def _data(gstin: str):
 	"""What every period's steps read, loaded once per GSTIN."""
+	from accounts_intelligence.gst import sales
+	from accounts_intelligence.gst.sales import gstr1
+
 	return frappe._dict(
+		sales=sales.checks(gstin)["rows"],
+		gstr1={row["period"]: row for row in gstr1.periods_list(gstin)},
 		missing=[i for i in missing.items(gstin) if i["gstin"] == gstin],
 		unclaimed=views.claims("Unclaimed", gstin)["rows"],
 		portal_only=_portal_only(gstin),
@@ -236,7 +289,7 @@ def _result(gstin: str, period: str, data) -> dict:
 		locked=chain.is_locked(gstin, period),
 		record=data.records.get(period),
 	)
-	steps = [step for step in (fn(ctx) for fn in STEPS) if step]
+	steps = sorted((step for step in (fn(ctx) for fn in STEPS) if step), key=lambda step: step["number"])
 	return {"gstin": gstin, "period": period, "filed": ctx.filed, "locked": ctx.locked, "steps": steps}
 
 

@@ -336,9 +336,15 @@ class TestGSTR1Api(GSTR1TestCase):
 		november = next(r for r in rows if r["period"] == PERIOD)
 		self.assertEqual(november["books"]["cgst"], 9)
 		self.assertEqual(november["state"], "Gujarat")
-		october = next(r for r in rows if r["period"] == "102026")
-		self.assertEqual(october["status"], "Not computed")
+		october = next(r for r in rows if r["period"] == "102026")  # never computed, not filed: by the date
+		self.assertEqual(october["status"], "Overdue")
 		self.assertIsNone(october["books"])
+		self.gstr1_log("092026", data={})  # filed with figures, never compared
+		september = next(r for r in api.gstr1_periods(COMPANY_GSTIN) if r["period"] == "092026")
+		self.assertEqual(september["status"], "Not computed")
+		self.gstr1_log("082026")  # filed without figures
+		august = next(r for r in api.gstr1_periods(COMPANY_GSTIN) if r["period"] == "082026")
+		self.assertEqual(august["status"], "Filed – no data")
 
 	def test_stored_time_status_moves_on(self):
 		self.sale()

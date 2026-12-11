@@ -439,19 +439,17 @@ def _parse(value):
 	return value
 
 
-def live_status(record, log, period, day) -> str:
-	"""The stored status, moved on by time (Not due → Due → Overdue) and by India Compliance's filing status;
-	a period whose filed comparison has not been worked out since it was filed is Not computed."""
-	filed = bool(log and log.filing_status == "Filed")
-	if not record or not record.status:
-		return NOT_COMPUTED
-	if record.status in UNFILED:
-		if filed:
-			return NOT_COMPUTED if log.filed else FILED_NO_DATA
-		return time_status(period, record.due_date, day)
-	if record.status == FILED_NO_DATA:
-		return NOT_COMPUTED if not filed or log.filed else FILED_NO_DATA
-	return record.status if filed else NOT_COMPUTED
+def live_status(record, log, period, due, day) -> str:
+	"""The period's status now: a GSTR-1 not filed by India Compliance's log moves on with the date (Not due → Due
+	→ Overdue) without a compute; filed without its figures is Filed – no data; filed with figures, the stored
+	comparison (Ties / Differs), or Not computed while it has not been worked out since."""
+	if not (log and log.filing_status == "Filed"):
+		return time_status(period, due, day)
+	if not log.filed:
+		return FILED_NO_DATA
+	if record and record.status in (TIES, DIFFERS):
+		return record.status
+	return NOT_COMPUTED
 
 
 def period_row(gstin, period, record, log, day) -> dict:
@@ -463,7 +461,7 @@ def period_row(gstin, period, record, log, day) -> dict:
 		"gstin": gstin,
 		"state": views._state(gstin),
 		"period": period,
-		"status": live_status(record, log, period, day),
+		"status": live_status(record, log, period, due, day),
 		"due_date": str(due) if due else None,
 		"filing_date": str(when) if when else None,
 		"books": _parse(record.books) if record else None,

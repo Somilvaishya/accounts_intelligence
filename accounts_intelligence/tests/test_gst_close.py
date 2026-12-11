@@ -7,7 +7,9 @@ import frappe
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import api, close, periods, tieout
-from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN, SUPPLIER_GSTIN, GSTTestCase, this_period
+from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, SUPPLIER_GSTIN, GSTTestCase, this_period
+from accounts_intelligence.gst.sales import gstr1
+from accounts_intelligence.tests.test_gst_gstr1 import GSTR1TestCase
 from accounts_intelligence.tests.test_gst_tieout import retsum
 
 INWARD = "GST Inward Supply"
@@ -36,6 +38,18 @@ class TestClose(GSTTestCase):
 			 "return_period": period, "filing_status": "Filed", "acknowledgement_number": "AA" + period}
 		).insert(ignore_permissions=True)  # fmt: skip
 
+	def file_gstr1(self, period, data=None):
+		from accounts_intelligence.gst.sales import gstr1
+
+		log = frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR1", "return_period": period,
+			 "filing_status": "Filed", "filing_date": "2026-11-11", "company": COMPANY}
+		).insert(ignore_permissions=True)  # fmt: skip
+		log.update_json_for("filed", data if data is not None else {})
+		self.addCleanup(lambda: [frappe.delete_doc("File", f, force=True, ignore_permissions=True) for f in
+								 frappe.get_all("File", {"attached_to_name": log.name}, pluck="name")])  # fmt: skip
+		gstr1.compute(COMPANY_GSTIN, period)
+
 	def downloaded(self, *months):
 		for month in months:
 			frappe.get_doc(
@@ -58,15 +72,17 @@ class TestClose(GSTTestCase):
 		self.assertEqual(result["periods"][0], this_period())  # newest first
 		self.assertEqual(result["periods"][-1], "042026")  # from the start period
 		self.assertEqual(len(result["periods"]), len(set(result["periods"])))
-		self.assertEqual([s["number"] for s in result["steps"]], [1, 4, 5, 6, 7, 8])
+		self.assertEqual([s["number"] for s in result["steps"]], [1, 2, 3, 4, 5, 6, 7, 8])
 		for s in result["steps"]:
 			self.assertEqual(set(s), STEP_KEYS)
 			self.assertIn(s["state"], ("done", "todo", "blocked", "missing", "na"))
 			self.assertIn(
-				s["link"]["page"], ("overview", "close", "issues", "ims", "claims", "periods", "portal")
+				s["link"]["page"],
+				("overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales"),
 			)
 			self.assertEqual(s["link"]["params"]["gstin"], COMPANY_GSTIN)
 		self.assertEqual(self.step(result, "tieout")["state"], "na")  # not filed yet
+		self.assertEqual(self.step(result, "gstr1")["state"], "na")  # this month's GSTR-1: not due yet
 
 	def test_missing_2b_makes_step_1_missing(self):
 		result = close.steps(COMPANY_GSTIN, "042026")
@@ -110,6 +126,7 @@ class TestClose(GSTTestCase):
 	def test_filed_gap_period_is_blocked_and_in_next_actions(self):
 		self.file("102026")
 		self.downloaded("102026")
+		self.file_gstr1("102026")  # GSTR-1 filed and tying: the tie-out is the first step not done
 		doc = tieout.store_filed(COMPANY_GSTIN, "102026", retsum(oth=(0, 9, 9, 0)))
 		self.assertEqual(doc.status, "Gap")
 		result = close.steps(COMPANY_GSTIN, "102026")
@@ -158,3 +175,48 @@ class TestClose(GSTTestCase):
 		):
 			with self.assertRaisesRegex(frappe.ValidationError, "is not a GSTIN of this company"):
 				call()
+
+
+class TestCloseSales(GSTR1TestCase):
+	"""Steps 2 (sales documents ready) and 3 (GSTR-1)."""
+
+	def step(self, period, key):
+		return next(s for s in close.steps(COMPANY_GSTIN, period)["steps"] if s["key"] == key)
+
+	def test_e1_makes_step_2_todo(self):
+		self.assertEqual(self.step(this_period(), "sales")["state"], "done")
+		invoice = self.sale(posting_date=frappe.utils.getdate())
+		invoice.db_set("einvoice_status", "Pending")
+		step = self.step(this_period(), "sales")
+		self.assertEqual((step["state"], step["count"]), ("todo", 1))
+		self.assertEqual(step["link"], {"page": "sales", "params": {"gstin": COMPANY_GSTIN, "period": this_period(),
+																	"code": "E1"}})  # fmt: skip
+		self.assertEqual(self.step("112026", "sales")["state"], "done")  # another period
+
+	def test_differs_period_blocks_step_3(self):
+		self.sale()
+		left_out = self.sale()
+		filed = self.books()
+		del filed["B2B Regular"][left_out.name]
+		self.gstr1_log(data=filed)
+		gstr1.compute(COMPANY_GSTIN, "112026")
+		step = self.step("112026", "gstr1")
+		self.assertEqual((step["state"], step["count"]), ("blocked", 1))
+		self.assertIn("1 missing in GSTR-1", step["detail"])
+		self.assertEqual(step["link"]["page"], "gstr1")
+		actions = close.next_actions(COMPANY_GSTIN)
+		self.assertIn(("112026", "gstr1", "blocked"), [(a["period"], a["key"], a["state"]) for a in actions])
+
+	def test_step_3_states(self):
+		self.sale()
+		self.gstr1_log()  # filed, no data
+		self.assertEqual(self.step("112026", "gstr1")["state"], "missing")
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})
+		gstr1.compute(COMPANY_GSTIN, "112026", today="2026-12-05")  # stored Due; read on the real date
+		with patch.object(gstr1, "today", return_value=frappe.utils.getdate("2026-12-12")):
+			step = self.step("112026", "gstr1")
+		self.assertEqual(step["state"], "todo")
+		self.assertIn("Overdue", step["detail"])
+		self.gstr1_log(data=self.books())
+		gstr1.compute(COMPANY_GSTIN, "112026")
+		self.assertEqual(self.step("112026", "gstr1")["state"], "done")
