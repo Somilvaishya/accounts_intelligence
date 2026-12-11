@@ -1,6 +1,6 @@
 # GST ITC Claim Control in Accounts Intelligence — Design
 
-Date: 2026-12-11 · Branch: `development` of `sagarrgarg/accounts_intelligence` (fork of `Somilvaishya/accounts_intelligence`) · Status: draft for approval
+Date: 2026-12-11 · Branch: `development` of `sagarrgarg/accounts_intelligence` (fork of `Somilvaishya/accounts_intelligence`) · Status: approved by owner 2026-12-11; built in milestones M1–M5 (plans in docs/superpowers/plans/)
 
 ## 1. Intent
 
@@ -304,6 +304,14 @@ Server matches chain rows to the seller's synced sales invoices with the existin
 Exact file layout under `accounts_intelligence/gst/`; query shapes (frappe.qb, aggregates first, rows only for lists); React component split; test fixtures; how the section switch looks within the existing header style; which local site plays the group server; batch size of bulk claims (background job above a threshold).
 
 ## 16. Calls made by Claude (owner to check)
+
+Made during the build (2026-12-11):
+- Section 16(4): ITC is taken in a GSTR-3B filed by 30 November after the invoice's financial year, so the last claim period is October (November's return is filed in December). India Compliance's helper allows November; AI does not. The invoice date is the supplier's bill date (bill-of-entry date), unless it is before July 2017 or after posting (a typing error), then the posting date.
+- Opening register: India Compliance's period before the GST start period counts as claimed there even without a fetched filing status (information only, locked). Values changed to Deferred are listed in the Opening log row.
+- Reopening a tied period holds it unlocked ("Reopened") until new filed figures are stored; a reopened gap goes back to Gap.
+- No live GSTN call to get a filed-return sample: the parser reads GSTN's GSTR-3B JSON shape at any depth; anything else is stored, marked Unreadable and shown as D3. Filed Table 4 can be typed in by hand.
+- IMS actions and uploads are done in India Compliance's IMS tool (the dashboard links to it); AI's guards apply there. Unlinking or re-linking a claimed bill's document, and setting it to No Action, are refused too.
+- Red rules R12/R16 and every other rule apply from the start period; locks before it are information only.
 
 - Coupling: unclaimed controlled bills carry `itc_claim_period` = `Deferred` (also on drafts and at submit); IC's automatic moves are filtered for them at `_bulk_update` (wrap of an IC internal function, guarded by a test, a banner and the 10-minute sweep).
 - Editing `itc_claim_period` on the bill is the same as Claim / Unclaim in the dashboard, with the same refusals.
