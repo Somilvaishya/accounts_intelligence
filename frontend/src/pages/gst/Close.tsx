@@ -185,10 +185,19 @@ function Stepper({ steps, shell }: { steps: CloseStep[]; shell: GstShell }) {
                   </div>
                   {s.detail && <p className="mt-1 text-sm text-ink-2">{humanize(s.detail)}</p>}
                 </div>
-                {s.link && s.state !== "na" && (
-                  <Link className={isNext ? "btn-primary" : "btn"} to={shell.to(s.link)}>
-                    {s.state === "done" ? "View in" : "Open"} {PAGE_LABEL[s.link.page] ?? s.link.page} <Icon name="arrowRight" className="h-3.5 w-3.5" />
-                  </Link>
+                {s.state !== "na" && (s.link || !!s.links?.length) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {s.link && (
+                      <Link className={isNext ? "btn-primary" : "btn"} to={shell.to(s.link)}>
+                        {s.state === "done" ? "View in" : "Open"} {PAGE_LABEL[s.link.page] ?? s.link.page} <Icon name="arrowRight" className="h-3.5 w-3.5" />
+                      </Link>
+                    )}
+                    {s.links?.map((l) => (
+                      <Link key={`${l.page}|${l.label}`} className="btn" to={shell.to(l)}>
+                        {humanize(l.label)} <Icon name="arrowRight" className="h-3.5 w-3.5" />
+                      </Link>
+                    ))}
+                  </div>
                 )}
               </div>
             </div>

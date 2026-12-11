@@ -299,6 +299,8 @@ export interface CloseStep {
   count: number;
   detail: string | null;
   link: PageLink | null;
+  /** More screens the step's work is on, each with its own button. */
+  links?: (PageLink & { label: string })[];
 }
 
 export interface CloseSteps {
@@ -394,9 +396,10 @@ export interface Gstr1Period {
   status: Gstr1Status;
   due_date: string | null;
   filing_date: string | null;
-  books: TaxableHeads;
-  /** null until the filed GSTR-1 data is here. */
-  filed: TaxableHeads | null;
+  /** null until the period is worked out. */
+  books: TaxableHeads | null;
+  /** null until the filed GSTR-1 data is here. Amendments of earlier periods are kept out of the total. */
+  filed: (TaxableHeads & { amendments?: TaxableHeads }) | null;
   /** Books − filed per head; null without filed data. */
   difference: (Heads & { taxable?: number }) | null;
   counts: { mismatch: number; missing_in_gstr1: number; missing_in_books: number };
@@ -418,6 +421,8 @@ export interface Gstr1SummaryRow {
 export interface Gstr1Row {
   /** The GSTR-1 section, such as "B2B, SEZ, DE". */
   subcategory: string;
+  /** The row's key in its section: the document number, or the HSN code / B2CS line for rows without one. */
+  key: string;
   document_number: string | null;
   document_date: string | null;
   customer_gstin: string | null;
@@ -435,9 +440,8 @@ export interface Gstr1Row {
 export interface Gstr1Detail {
   summary_books: Gstr1SummaryRow[];
   summary_filed: Gstr1SummaryRow[] | null;
+  /** At most 2,000 rows: when the period's counts add up to more, the list is cut. */
   rows: Gstr1Row[];
-  /** More differing documents than were kept. */
-  truncated?: boolean;
 }
 
 export const SALES_CODES = ["E1", "E2", "E3", "E4", "E5", "H1", "H2", "H3"] as const;
@@ -446,6 +450,7 @@ export type SalesCode = (typeof SALES_CODES)[number];
 /** An issue of the sales area: the common issue, and what a sales document adds when the server sends it. */
 export interface SalesIssue extends RedItem {
   posting_date?: string | null;
+  document_date?: string | null;
   customer?: string | null;
   customer_name?: string | null;
   grand_total?: number | null;
@@ -510,7 +515,6 @@ export const getClaims = (tab: Tab, gstin: string, from?: string, to?: string) =
 export const getBill = (doctype: string, name: string) => call<BillDetail>(m("bill_detail"), { doctype, name });
 export const getTable4 = (gstin: string, period: string) => call<Table4>(m("table4"), { gstin, period });
 export const getRedList = (gstin: string) => call<{ items: RedItem[]; summary?: RedSummary }>(m("red_list"), { gstin });
-export const getMissingData = (gstin: string) => call<MissingItem[]>(m("missing_data"), { gstin });
 export const getFiledPeriods = (gstin: string) => call<FiledPeriod[]>(m("filed_periods"), { gstin });
 export const getPortal = (gstin: string) => call<PortalStatus[]>(m("portal_status"), { gstin });
 

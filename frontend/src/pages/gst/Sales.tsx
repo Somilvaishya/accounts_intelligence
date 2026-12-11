@@ -40,7 +40,7 @@ export default function Sales() {
   const { gstin } = shell;
   const boot = readyBoot(shell);
   const [params, setParams] = useSearchParams();
-  const asked = (params.get("tab") ?? params.get("rule") ?? "").toUpperCase();
+  const asked = (params.get("tab") ?? params.get("code") ?? params.get("rule") ?? "").toUpperCase();
   const period = isPeriod(params.get("period")) ? params.get("period")! : "";
   const loaded = useLoad(() => whenBoot(shell, () => getSalesChecks(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
   const counts = loaded.data?.counts;
@@ -70,13 +70,13 @@ export default function Sales() {
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
 
-      <Tabs label="Checks" wrap value={tab} onChange={(t) => set({ tab: t, rule: "" })}
+      <Tabs label="Checks" wrap value={tab} onChange={(t) => set({ tab: t, rule: "", code: "" })}
         tabs={SALES_CODES.map((c) => ({ key: c, label: TAB_LABEL[c], count: counts ? counts[c] ?? 0 : undefined, tone: red(c) ? "bad" : "warn", title: RULES[c] }))} />
       <p className="-mt-2 text-sm text-ink-2">{CAPTION[tab]}</p>
 
       {period && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent-soft/50 px-3 py-2 text-sm">
-          <span>Only GSTR period <b>{periodLabel(period)}</b></span>
+          <span>Only documents of <b>{periodLabel(period)}</b></span>
           <button className="text-xs text-accent hover:underline" onClick={() => set({ period: "" })}>Show every period</button>
         </div>
       )}

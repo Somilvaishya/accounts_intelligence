@@ -5,9 +5,10 @@ import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
+import { date } from "../../format";
 import { Message, downloadCsv } from "../../Layout";
 import {
-  HEADS, getMissingData, getRedList, reopenReview, type Heads, type MissingItem, type RedItem, type RedSummary,
+  HEADS, getRedList, reopenReview, type Heads, type MissingItem, type RedItem, type RedSummary, type SalesIssue,
 } from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
@@ -41,7 +42,6 @@ export default function Issues() {
   const [search, setSearch] = useState("");
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const loaded = useLoad(() => whenBoot(shell, () => getRedList(gstin)), `${gstin}|${shell.version}|${!!boot}`);
-  const missing = useLoad(() => whenBoot(shell, () => getMissingData(gstin)), `${gstin}|${shell.version}|${!!boot}`);
 
   const set = (key: string, value: string) =>
     setParams((p) => {
@@ -51,8 +51,9 @@ export default function Issues() {
       return n;
     }, { replace: true });
 
+  // One list from the server: missing data (area "data") is shown in its own block, everything else by area.
   const items = useMemo(() => (loaded.data?.items ?? []).filter((i) => areaOf(i) !== "data"), [loaded.data]);
-  const dataItems = missing.data ?? [];
+  const dataItems = useMemo(() => (loaded.data?.items ?? []).filter((i) => areaOf(i) === "data"), [loaded.data]);
   const text = search.trim().toLowerCase();
   const shown = useMemo(() => items.filter((i) => {
     if (rule && i.code !== rule) return false;
@@ -82,8 +83,8 @@ export default function Issues() {
     explained: items.filter((i) => i.explained).length,
   };
   const areaCount: Record<string, number | undefined> = {
-    "": loaded.data && missing.data ? items.length + dataItems.length : undefined,
-    data: missing.data ? dataItems.length : undefined,
+    "": loaded.data ? items.length + dataItems.length : undefined,
+    data: loaded.data ? dataItems.length : undefined,
   };
   for (const [a] of AREAS) if (a !== "data") areaCount[a] = loaded.data ? items.filter((i) => areaOf(i) === a).length : undefined;
   // Areas other than missing data come from the issue list; an area the server adds later shows under its code.
@@ -159,10 +160,10 @@ export default function Issues() {
 
       {showData && (
         <>
-          {missing.error && <Message tone="error">{missing.error}</Message>}
-          {!missing.error && !missing.data && area === "data" && <Message>Loading…</Message>}
-          {missing.data && shownData.length > 0 && <MissingBlock items={shownData} shell={shell} />}
-          {missing.data && shownData.length === 0 && area === "data" && <Message>No portal data is missing.</Message>}
+          {area === "data" && loaded.error && <Message tone="error">{loaded.error}</Message>}
+          {area === "data" && !loaded.error && !loaded.data && <Message>Loading…</Message>}
+          {loaded.data && shownData.length > 0 && <MissingBlock items={shownData} shell={shell} />}
+          {loaded.data && shownData.length === 0 && area === "data" && <Message>No portal data is missing.</Message>}
         </>
       )}
 
@@ -304,6 +305,7 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
           {item.period && <Badge tone="muted">{periodLabel(item.period)}</Badge>}
           <span className="text-xs text-ink-3">{state}</span>
         </div>
+        <SalesFacts item={item} />
         <p className="mt-1 break-words">{humanize(item.message)}</p>
         <p className="mt-0.5 text-xs text-ink-2"><span className="font-medium">Do:</span> {humanize(item.action)}</p>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -337,7 +339,7 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
             </>
           )}
           {bill && !billDoctype && <span className="text-xs text-ink-2">{bill}</span>}
-          {item.document && (
+          {item.document && areaOf(item) === "itc" && (
             <a className={linkClass} href={deskUrl("GST Inward Supply", item.document)} target="_blank" rel="noreferrer">
               Supplier document<Icon name="external" className="h-3 w-3" />
             </a>
@@ -365,6 +367,15 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
       </div>
     </li>
   );
+}
+
+/** What a sales issue adds: the document's date, its customer and its total. */
+function SalesFacts({ item }: { item: SalesIssue }) {
+  const when = item.posting_date ?? item.document_date;
+  const parts = [when ? date(when) : null, item.customer_name ?? item.customer ?? null, item.grand_total != null ? `invoice ${rupees(item.grand_total)}` : null]
+    .filter(Boolean);
+  if (!parts.length) return null;
+  return <p className="mt-1 text-xs text-ink-3">{item.reference_name} · {parts.join(" · ")}</p>;
 }
 
 const SHOWN_CODES = 6;

@@ -43,6 +43,8 @@ function tabOf(params: URLSearchParams): ClaimTab {
   const raw = (params.get("tab") ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
   if (raw in SERVER_TAB) return raw as ClaimTab;
   if (raw.startsWith("missed")) return "missed";
+  if (raw.startsWith("portal")) return "portal_only";
+  if (raw.startsWith("not_claim")) return "not_claimable";
   if (raw === "unclaimed") return params.get("group") === "stuck" || params.get("group")?.startsWith("step:") ? "stuck" : "ready";
   return "ready";
 }
@@ -96,7 +98,9 @@ export default function Claims() {
   const [params, setParams] = useSearchParams();
   const tab = tabOf(params);
   const serverTab = SERVER_TAB[tab];
-  const group = tab === "stuck" ? params.get("group") ?? "" : "";
+  // Stuck bills of one step: "group=step:1", or a server link's "step=1".
+  const step = params.get("step");
+  const group = tab === "stuck" ? params.get("group") ?? (step && /^\d+$/.test(step) ? `step:${step}` : "") : "";
   const period = tab === "ready" || tab === "missed" ? params.get("period") ?? "" : "";
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const loaded = useLoad(
@@ -142,7 +146,7 @@ export default function Claims() {
         <PeriodPicker boot={boot} value={range} onChange={shell.setRange} />
       </PageHead>
 
-      <Tabs label="Bills by claim state" value={tab} onChange={(t) => set({ tab: t, group: "", period: "" })}
+      <Tabs label="Bills by claim state" value={tab} onChange={(t) => set({ tab: t, group: "", step: "", period: "" })}
         tabs={tabItems(scope, serverTab === "Unclaimed" ? all : null)} />
 
       {loaded.error && <Message tone="error">{loaded.error}</Message>}
@@ -160,7 +164,7 @@ export default function Claims() {
               onShow={(p) => set({ period: p })} />
           )}
           {tab === "missed" && <MissedPanel shell={shell} rows={rows} canClaim={canAct} onLate={(list, p) => setDialog({ kind: "late", rows: list, period: p })} />}
-          {tab === "stuck" && <Groups rows={rows} group={group} onGroup={(g) => set({ group: g === group ? "" : g })} />}
+          {tab === "stuck" && <Groups rows={rows} group={group} onGroup={(g) => set({ group: g === group ? "" : g, step: "" })} />}
           <ByClass rows={rows} portal={tab === "portal_only"} />
           {(tab === "claimed" || tab === "ready") && <Table4Panel shell={shell} boot={boot} />}
 
@@ -168,7 +172,7 @@ export default function Claims() {
             {group && (
               <div className="flex flex-wrap items-center gap-2 border-b border-line bg-accent-soft/50 px-4 py-2 text-sm">
                 <span>Showing <b>{groupLabel(group)}</b></span>
-                <button className="text-xs text-accent hover:underline" onClick={() => set({ group: "" })}>Show every stuck bill</button>
+                <button className="text-xs text-accent hover:underline" onClick={() => set({ group: "", step: "" })}>Show every stuck bill</button>
               </div>
             )}
             <DataTable

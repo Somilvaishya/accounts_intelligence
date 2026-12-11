@@ -133,12 +133,21 @@ function PeriodRow({ period: p, open, onToggle }: { period: Gstr1Period; open: b
           {p.filing_date ? `filed ${date(p.filing_date)}` : p.due_date ? `due ${date(p.due_date)}` : ""}
         </div>
       </td>
-      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums" title={`Taxable ${rupees(p.books.taxable)}`}>
-        {amount(taxOf(p.books))}
-        <div className="text-[11px] text-ink-3">taxable {amount(p.books.taxable)}</div>
+      <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums" title={p.books ? `Taxable ${rupees(p.books.taxable)}` : "Not worked out yet"}>
+        {p.books ? <>{amount(taxOf(p.books))}<div className="text-[11px] text-ink-3">taxable {amount(p.books.taxable)}</div></> : <span className="text-ink-3">—</span>}
       </td>
       <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums" title={p.filed ? `Taxable ${rupees(p.filed.taxable)}` : undefined}>
-        {p.filed ? <>{amount(taxOf(p.filed))}<div className="text-[11px] text-ink-3">taxable {amount(p.filed.taxable)}</div></> : <span className="text-ink-3">—</span>}
+        {p.filed ? (
+          <>
+            {amount(taxOf(p.filed))}
+            <div className="text-[11px] text-ink-3">taxable {amount(p.filed.taxable)}</div>
+            {p.filed.amendments && (
+              <div className="text-[11px] text-ink-3" title="Net liability from amendments of earlier periods: not in the filed total">
+                + amendments {amount(taxOf(p.filed.amendments))}
+              </div>
+            )}
+          </>
+        ) : <span className="text-ink-3">—</span>}
       </td>
       {HEADS.map((h) => (
         <td key={h} className={`whitespace-nowrap px-3 py-3 text-right tabular-nums ${diff && Math.abs(diff[h] ?? 0) >= 1 ? "font-semibold text-rose-700 dark:text-rose-400" : "text-ink-3"}`}>
@@ -204,16 +213,26 @@ function Detail({ period: p, shell }: { period: Gstr1Period; shell: GstShell }) 
                 <section className="card flex items-center p-4 text-sm text-ink-3">
                   {p.status === NO_DATA
                     ? "The GSTR-1 is filed, but its filed data is not here: download it, then recompute."
-                    : "Not filed yet: only the books' figures are here."}
+                    : p.filing_date
+                      ? "The GSTR-1 is filed, but its filed summary is not worked out here yet: recompute the period."
+                      : "Not filed yet: only the books' figures are here."}
                 </section>
               )}
           </div>
-          <Differing rows={d.rows} truncated={!!d.truncated} period={p} />
+          {p.filed?.amendments && (
+            <p className="text-xs text-ink-2">
+              The filed return also carries a net liability from amendments of earlier periods: {rupees(taxOf(p.filed.amendments))} tax
+              on {rupees(p.filed.amendments.taxable)} taxable. It is kept out of the filed total compared here.
+            </p>
+          )}
+          <Differing rows={d.rows} cut={sumCounts(p) > d.rows.length} total={sumCounts(p)} period={p} />
         </>
       )}
     </div>
   );
 }
+
+const sumCounts = (p: Gstr1Period) => (p.counts?.mismatch ?? 0) + (p.counts?.missing_in_gstr1 ?? 0) + (p.counts?.missing_in_books ?? 0);
 
 function explain(p: Gstr1Period) {
   switch (p.status) {
@@ -223,6 +242,7 @@ function explain(p: Gstr1Period) {
     case "Overdue": return `Not filed, and its due date${p.due_date ? ` (${date(p.due_date)})` : ""} has passed: a late fee runs until it is filed.`;
     case "Due": return `Not filed yet${p.due_date ? `: due ${date(p.due_date)}` : ""}. These are the figures to file.`;
     case "Not due": return "Not due yet. These are the books' figures so far.";
+    case "Not computed": return "Filed, and the filed data is here, but the books are not compared with it yet: recompute it.";
     default: return "Not worked out yet: recompute it.";
   }
 }
@@ -272,36 +292,48 @@ function Summary({ title, rows }: { title: string; rows: Gstr1SummaryRow[] }) {
 const STATUS_TONE: Record<string, "warn" | "bad"> = { Mismatch: "warn", "Missing in GSTR-1": "bad", "Missing in Books": "bad" };
 const tax = (h: Partial<TaxableHeads> | null | undefined) => taxOf(h as Partial<Heads>);
 
-function Differing({ rows, truncated, period: p }: { rows: Gstr1Row[]; truncated: boolean; period: Gstr1Period }) {
+type Keyed = Gstr1Row & { index: number };
+
+function Differing({ rows, cut, total, period: p }: { rows: Gstr1Row[]; cut: boolean; total: number; period: Gstr1Period }) {
   const columns = useMemo(() => differingColumns(), []);
-  const search = useCallback((r: Gstr1Row) => [r.document_number, r.name, r.customer_name, r.customer_gstin, r.subcategory, r.match_status, r.differences].join(" "), []);
+  // HSN and B2CS rows have no document number: their key in the section names them; the same key can repeat.
+  const keyed = useMemo(() => rows.map((r, index): Keyed => ({ ...r, index })), [rows]);
+  const search = useCallback((r: Gstr1Row) => [r.document_number, r.key, r.name, r.customer_name, r.customer_gstin, r.subcategory, r.match_status, r.differences].join(" "), []);
   return (
     <section className="card overflow-hidden">
       <div className="border-b border-line px-4 py-2.5">
-        <h3 className="font-semibold tracking-tight">Documents that differ <span className="font-normal tabular-nums text-ink-3">{count(rows.length)}</span></h3>
+        <h3 className="font-semibold tracking-tight">
+          Documents that differ <span className="font-normal tabular-nums text-ink-3">{cut ? `${count(rows.length)} of ${count(total)}` : count(rows.length)}</span>
+        </h3>
         <p className="text-xs text-ink-3">
           Not in GSTR-1: in the books, missing from the filed return. Not in the books: filed, with no document in the
-          books. Differs: in both, with other figures.{truncated ? " Only the first part of a long list is kept here." : ""}
+          books. Differs: in both, with other figures.
         </p>
+        {cut && (
+          <p className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-400">
+            The list is cut: {count(total)} rows differ, the first {count(rows.length)} are kept here. Totals and CSV cover only these.
+          </p>
+        )}
       </div>
-      <DataTable rows={rows} columns={columns} rowKey={(r) => `${r.subcategory}|${r.document_number}|${r.match_status}`} search={search}
+      <DataTable rows={keyed} columns={columns} rowKey={(r) => `${r.subcategory}|${r.key}|${r.index}`} search={search}
         searchPlaceholder="Document, customer, section" csvName={`gstr1-${p.gstin}-${p.period}.csv`} resetKey={`${p.gstin}|${p.period}`}
-        empty={p.filed ? "No document differs." : "Nothing to compare until the filed data is here."} minWidth="1100px" />
+        empty={p.filed ? "No document differs." : p.status === "Not computed" ? "Not compared yet: recompute the period."
+          : p.filing_date ? "Nothing to compare until the filed data is here." : "Nothing to compare until the GSTR-1 is filed."} minWidth="1100px" />
     </section>
   );
 }
 
-function differingColumns(): Column<Gstr1Row>[] {
+function differingColumns(): Column<Keyed>[] {
   return [
     {
-      key: "doc", label: "Document", value: (r) => `${r.document_number ?? ""} ${r.name ?? ""}`, csv: (r) => r.document_number, className: "whitespace-nowrap",
+      key: "doc", label: "Document", value: (r) => `${r.document_number ?? r.key} ${r.name ?? ""}`, csv: (r) => r.document_number ?? r.key, className: "whitespace-nowrap",
       render: (r) => (
         <>
           {r.name && r.doctype
             ? <a className="inline-flex items-center gap-1 font-medium text-accent hover:underline" href={deskUrl(r.doctype, r.name)} target="_blank" rel="noreferrer">
                 {r.document_number ?? r.name}<Icon name="external" className="h-3 w-3" />
               </a>
-            : <span className="font-medium">{r.document_number ?? "—"}</span>}
+            : <span className="font-medium">{r.document_number || r.key || "—"}</span>}
           <div className="text-xs text-ink-3">{r.subcategory}</div>
         </>
       ),
