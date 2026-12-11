@@ -172,7 +172,11 @@ class TestTieout(GSTTestCase):
 		self.claim()
 		self.file()
 		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 9, 0)))
-		self.reversal(2)  # booked later, dated in the locked period
+		with self.assertRaisesRegex(frappe.ValidationError, "is locked"):
+			self.reversal(2)  # a GST journal entry dated in a locked period is refused (M8 block) ...
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)
+		self.reversal(2)  # ... so drift comes from entries booked while control was off
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 1)
 		tieout.check(COMPANY_GSTIN, this_period())
 		item = next(i for i in red.items() if i["code"] == "R14")
 		self.assertEqual(item["amounts"]["cgst"], -2)

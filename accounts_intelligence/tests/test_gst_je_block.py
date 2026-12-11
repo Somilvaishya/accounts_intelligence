@@ -1,0 +1,89 @@
+"""Tests for the block on GST journal entries: a Journal Entry touching a GST account cannot be submitted or
+cancelled in a locked (tied or explained) GSTR-3B period of its Company GSTIN — or of any company GSTIN when it has
+none — while GST control is on; a Gap, Reopened or open period is free, and tying out again locks it again."""
+
+import frappe
+
+from accounts_intelligence import gst
+from accounts_intelligence.gst import tieout
+from accounts_intelligence.gst.liability import block, ledger
+from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN
+from accounts_intelligence.tests.test_gst_gstr3b import PERIOD, LiabilityCase
+from accounts_intelligence.tests.test_gst_tieout import retsum
+
+NOV = "2026-11-25"
+
+
+class TestJournalBlock(LiabilityCase):
+	def journal(self, posting_date=NOV, gst_accounts=True, submit=True, gstin=COMPANY_GSTIN):
+		abbr = frappe.get_cached_value("Company", COMPANY, "abbr")
+		if gst_accounts:
+			out = {h: a for a, h in ledger.accounts(COMPANY, "Output").items()}["cgst"]
+			inp = {h: a for a, h in ledger.accounts(COMPANY, "Input").items()}["cgst"]
+		else:
+			out, inp = f"Cash - {abbr}", f"GST Expense - {abbr}"
+		doc = frappe.get_doc(
+			{"doctype": "Journal Entry", "company": COMPANY, "company_gstin": gstin, "posting_date": posting_date,
+			 "accounts": [{"account": out, "debit_in_account_currency": 5}, {"account": inp, "credit_in_account_currency": 5}]}
+		)  # fmt: skip
+		return doc.submit() if submit else doc
+
+	def lock(self, data=None):
+		self.file_3b()
+		doc = tieout.store_filed(COMPANY_GSTIN, PERIOD, data or retsum(full=True))
+		self.assertTrue(doc.locked)
+		return doc
+
+	def test_refused_in_a_locked_period_and_logged(self):
+		self.lock()
+		with self.assertRaises(frappe.ValidationError) as caught:
+			self.journal()
+		message = str(caught.exception)
+		for text in (PERIOD, COMPANY_GSTIN, "25 Nov 2026", "Reopen the period first"):
+			self.assertIn(text, message)
+		log = frappe.get_last_doc("Accounts Intelligence GST Log")
+		self.assertEqual((log.action, log.result, log.reference_doctype), ("Blocked", "Refused", "Journal Entry"))
+
+	def test_cancel_in_a_locked_period_refused(self):
+		entry = self.journal()
+		self.lock()
+		with self.assertRaisesRegex(frappe.ValidationError, "cannot be cancelled"):
+			frappe.get_doc("Journal Entry", entry.name).cancel()
+		self.assertEqual(frappe.db.get_value("Journal Entry", entry.name, "docstatus"), 1)
+
+	def test_allowed_without_gst_accounts_or_in_an_open_period(self):
+		self.lock()
+		self.journal(gst_accounts=False)
+		self.journal(posting_date="2026-12-05")
+
+	def test_gap_and_reopened_periods_are_free_and_a_re_tie_locks_again(self):
+		self.file_3b()
+		gap = tieout.store_filed(COMPANY_GSTIN, PERIOD, retsum(oth=(0, 9, 9, 0), full=True))
+		self.assertEqual((gap.status, gap.locked), ("Gap", 0))
+		self.journal()
+		tieout.reopen(COMPANY_GSTIN, PERIOD)
+		tieout.store_filed(COMPANY_GSTIN, PERIOD, retsum(full=True))
+		self.assertEqual(frappe.db.get_value(tieout.DOCTYPE, f"{COMPANY_GSTIN}-{PERIOD}", "locked"), 1)
+		with self.assertRaises(frappe.ValidationError):
+			self.journal()
+		tieout.reopen(COMPANY_GSTIN, PERIOD)
+		self.journal()  # Reopened: the block lifts
+		tieout.relock(COMPANY_GSTIN, PERIOD)
+		with self.assertRaises(frappe.ValidationError):
+			self.journal()
+
+	def test_control_off_allowed(self):
+		self.lock()
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)
+		self.journal()
+
+	def test_no_company_gstin_refused_when_any_gstin_is_locked(self):
+		self.lock()
+		draft = self.journal(submit=False, gstin=None)
+		draft.name = "JV-TEST"
+		with self.assertRaisesRegex(frappe.ValidationError, "set the Company GSTIN|Set the Company GSTIN"):
+			block.before_submit(draft)
+		entry = self.journal(posting_date="2026-12-05")
+		entry.db_set({"company_gstin": None, "posting_date": NOV})  # an old entry without a GSTIN
+		with self.assertRaisesRegex(frappe.ValidationError, "no Company GSTIN"):
+			frappe.get_doc("Journal Entry", entry.name).cancel()
