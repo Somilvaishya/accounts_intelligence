@@ -622,3 +622,17 @@ def set_filed_tables(gstin: str, period: str, tables: str | dict) -> dict:
 		message=f"Filed tables entered by hand: {', '.join(sorted(values))}",
 	)  # fmt: skip
 	return row
+
+
+# ── reversals: Rules 37, 37A, 42 / 43 and 17(5) (gst/reversal/) ─────────────
+
+
+@frappe.whitelist(methods=["GET"])
+def rule42(gstin: str, fy: str) -> dict:
+	"""Rules 42 / 43 for one GSTIN and financial year ("2026-2027"): every period's common credit, exempt and total
+	turnover, ratio, required, booked and difference, the annual true-up, and whether the rules apply."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.reversal import rule42 as rules
+
+	return rules.months(gstin, fy)

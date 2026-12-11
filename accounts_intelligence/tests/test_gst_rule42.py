@@ -1,0 +1,142 @@
+"""Tests for Rules 42 and 43: the exempt share of turnover (3.1(c) + (e) of 3.1(a) + (b) + (c) + (e), the books' GSTR-3B)
+of the common credit claimed in a period (Rule 42, D1) and of each capital good's credit spread over 60 months (Rule
+43, Te), against the rules 42/43 reversals booked; V4 when they differ; not applicable without exempt supplies; amber
+"no common credit marked" with exempt supplies and no bill marked; the annual true-up; quarter ends for a quarterly
+filer."""
+
+import frappe
+
+from accounts_intelligence.gst import api, issues
+from accounts_intelligence.gst.reversal import DOCTYPE, rule42
+from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN
+from accounts_intelligence.tests.test_gst_einvoice import SalesCase
+from accounts_intelligence.tests.test_gst_reversal_register import journal
+
+NOV = "2026-11-10"
+RULES = "As per rules 42 & 43 of CGST Rules"
+FY = "2026-2027"
+
+
+class TestRule42(SalesCase):
+	def setUp(self):
+		super().setUp()
+		frappe.db.delete(DOCTYPE)
+		frappe.db.sql(
+			"""update `tabPurchase Invoice` set ai_itc_status='Unclaimed', ai_itc_claimed_in=null, ai_itc_common=0,
+			itc_claim_period='Deferred' where ai_itc_status='Claimed' or ai_itc_common=1"""
+		)
+		frappe.db.sql(
+			"""update `tabJournal Entry` set docstatus=2
+			where voucher_type in ('Reversal Of ITC', 'Reclaim of ITC Reversal') and docstatus=1"""
+		)
+
+	def sales(self, taxable=100, exempt=100, posting_date=NOV):
+		if taxable:
+			self.sale(posting_date=posting_date, rate=taxable)
+		if exempt:
+			self.sale(posting_date=posting_date, item_code="_Test Nil Rated Item", rate=exempt, is_in_state=0)
+
+	def common(self, claimed_in="112026", asset=False, posting_date=NOV):
+		bill = self.make_pi(posting_date=posting_date, set_posting_time=1, bill_date=posting_date)
+		frappe.db.set_value("Purchase Invoice", bill.name, {"ai_itc_status": "Claimed", "ai_itc_claimed_in": claimed_in,
+															"ai_itc_common": 1})  # fmt: skip
+		if asset:
+			frappe.db.set_value("Purchase Invoice Item", {"parent": bill.name}, "is_fixed_asset", 1)
+		return bill
+
+	def month(self, period="112026", fy=FY):
+		return next(m for m in rule42.months(COMPANY_GSTIN, fy)["months"] if m["period"] == period)
+
+	def v4(self, period="112026"):
+		return [i for i in rule42.issues(COMPANY_GSTIN, today="2026-12-12") if i["code"] == "V4" and i["period"] == period]
+
+	def test_exempt_share_of_common_credit_is_required(self):
+		self.sales()
+		self.common()
+		row = self.month()
+		self.assertEqual((row["exempt_turnover"], row["total_turnover"], row["ratio"]), (100, 200, 0.5))
+		self.assertEqual(row["common"], {"igst": 0, "cgst": 9, "sgst": 9, "cess": 0})
+		self.assertEqual(row["required"], {"igst": 0, "cgst": 4.5, "sgst": 4.5, "cess": 0})
+		self.assertEqual(row["difference"]["sgst"], 4.5)
+		self.assertEqual(row["state"], "due")
+		item = self.v4()[0]
+		self.assertEqual((item["area"], item["severity"], item["amounts"]["cgst"]), ("reversal", "amber", 4.5))
+		self.assertIn("V4", [i["code"] for i in issues.items(COMPANY_GSTIN)])
+
+	def test_booked_by_hand_in_the_period_clears_v4(self):
+		self.sales()
+		self.common()
+		journal(amount=4.5, posting_date=NOV, submit=True, reason=RULES)
+		row = self.month()
+		self.assertEqual(row["booked"]["cgst"], 4.5)
+		self.assertEqual(row["state"], "booked")
+		self.assertEqual(self.v4(), [])
+		journal(amount=2, posting_date=NOV, submit=True, reason="Others")  # 4(B)(2): not a rules 42/43 reversal
+		self.assertEqual(self.month()["booked"]["cgst"], 4.5)
+
+	def test_booked_through_the_register_counts_for_its_due_period(self):
+		self.sales()
+		self.common()
+		entry = journal(amount=4.5, posting_date="2026-12-31", submit=True, reason=RULES)
+		frappe.get_doc(
+			{"doctype": DOCTYPE, "rule": "Rule 42", "gstin": COMPANY_GSTIN, "period": "122026", "due_period": "112026",
+			 "cgst": 4.5, "sgst": 4.5, "journal_entry": entry.name, "status": "Reversed"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		self.assertEqual(self.month()["booked"]["cgst"], 4.5)
+		self.assertEqual(self.month("122026")["booked"]["cgst"], 0)
+		self.assertEqual(self.v4(), [])
+
+	def test_no_exempt_turnover_is_not_applicable(self):
+		self.sales(exempt=0)
+		self.common()
+		journal(amount=3, posting_date=NOV, submit=True, reason=RULES)
+		result = rule42.months(COMPANY_GSTIN, FY)
+		self.assertFalse(result["applicable"])
+		self.assertIn("Not applicable", result["why"])
+		self.assertEqual(self.month()["state"], "na")
+		self.assertEqual(self.month()["required"], {"igst": 0, "cgst": 0, "sgst": 0, "cess": 0})
+		self.assertEqual(rule42.issues(COMPANY_GSTIN), [])
+
+	def test_exempt_turnover_with_no_common_credit_marked_is_amber(self):
+		self.sales()
+		item = self.v4()[0]
+		self.assertEqual((item["severity"], item["document"]), ("amber", "no common credit marked"))
+		self.assertEqual(self.month()["state"], "no common credit")
+
+	def test_rule_43_spreads_a_capital_good_over_60_months(self):
+		self.sales()
+		self.common(asset=True)
+		november, december = self.month(), self.month("122026")
+		self.assertEqual(november["common"]["cgst"], 0)  # the asset's credit is Rule 43's, not Rule 42's
+		self.assertEqual(november["common_43"]["cgst"], 0.15)  # 9 / 60
+		self.assertEqual(november["required_43"]["cgst"], 0.08)  # 0.15 × 0.5
+		# December has no turnover: the last period with turnover gives the ratio (rule 42's explanation)
+		self.assertEqual((december["ratio"], december["ratio_from"]), (0.5, "112026"))
+		self.assertEqual(december["required_43"]["sgst"], 0.08)
+
+	def test_annual_true_up(self):
+		self.sales()
+		self.common()
+		annual = rule42.months(COMPANY_GSTIN, FY)["annual"]
+		self.assertEqual((annual["fy"], annual["exempt_turnover"], annual["total_turnover"]), (FY, 100, 200))
+		self.assertEqual(annual["required"]["cgst"], 4.5)
+		self.assertEqual(annual["monthly_required"]["cgst"], 4.5)
+		self.assertEqual(annual["difference"]["cgst"], 0)
+
+	def test_quarterly_filer_has_quarter_ends(self):
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR1", "return_period": "062026",
+			 "filing_preference": "Quarterly"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		self.sales()
+		self.common(claimed_in="122026")
+		periods_listed = [m["period"] for m in rule42.months(COMPANY_GSTIN, FY)["months"]]
+		self.assertEqual(periods_listed, ["062026", "092026", "122026"])
+		self.assertEqual(self.month("122026")["required"]["cgst"], 4.5)
+
+	def test_endpoint_checks_the_year_and_the_gstin(self):
+		self.assertEqual(set(api.rule42(COMPANY_GSTIN, FY)), {"months", "annual", "applicable", "why"})
+		with self.assertRaises(frappe.ValidationError):
+			api.rule42(COMPANY_GSTIN, "2026")
+		with self.assertRaises(frappe.ValidationError):
+			api.rule42("29AAAAA0000A1Z5", FY)

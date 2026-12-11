@@ -15,7 +15,7 @@ FIELDS = {
 }  # fmt: skip
 
 
-def journal(voucher_type="Reversal Of ITC", amount=5, posting_date=None, submit=False):
+def journal(voucher_type="Reversal Of ITC", amount=5, posting_date=None, submit=False, reason="Others"):
 	"""A draft (or submitted) ITC reversal / reclaim journal entry of the test company: Input CGST and SGST against GST
 	Expense."""
 	from india_compliance.gst_india.utils import get_gst_accounts_by_type
@@ -29,7 +29,7 @@ def journal(voucher_type="Reversal Of ITC", amount=5, posting_date=None, submit=
 			"company": COMPANY,
 			"company_gstin": COMPANY_GSTIN,
 			"voucher_type": voucher_type,
-			"ineligibility_reason": None if reclaim else "Others",
+			"ineligibility_reason": None if reclaim else reason,
 			"posting_date": posting_date or frappe.utils.getdate(),
 			"accounts": [
 				{"account": expense, "cost_center": frappe.get_cached_value("Company", COMPANY, "cost_center"),
