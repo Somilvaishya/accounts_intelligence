@@ -1,5 +1,7 @@
 """Tests for the short GST result cache (gst/cache.py): what overview, next actions, close steps, the issues list and
-the group snapshot work out is kept per GSTIN for a minute, and every write that changes it is seen at once."""
+the group snapshot work out is kept per GSTIN for a minute, and every write that changes it is seen at once by what is
+worked out next (round 4: the pages themselves are served by gst/fresh.py, tests/test_gst_fresh.py; these read the
+work-outs under them)."""
 
 from unittest.mock import patch
 
@@ -34,15 +36,15 @@ class TestCache(GSTTestCase):
 		return bill
 
 	def tiles(self):
-		return next(g for g in api.overview()["gstins"] if g["gstin"] == COMPANY_GSTIN)["tiles"]
+		return next(g for g in views.overview()["gstins"] if g["gstin"] == COMPANY_GSTIN)["tiles"]
 
 	def test_second_read_is_served_from_the_cache(self):
 		self.ready()
 		with patch.object(issues, "items", wraps=issues.items) as worked_out:
-			api.overview()
-			api.red_list()
+			views.overview()
+			cache.issues()
 			close.next_actions(COMPANY_GSTIN)
-			api.overview()
+			views.overview()
 		# one all-areas computation for overview, red list and next actions, in every one of them
 		self.assertEqual(worked_out.call_count, 1)
 
@@ -84,7 +86,7 @@ class TestCache(GSTTestCase):
 		doc = self.make_inward(
 			self.make_pi(), return_period_2b=this_period(), is_downloaded_from_2b=1, link_doctype=None, link_name=None
 		)  # fmt: skip
-		r6 = lambda: next(i for i in api.red_list()["items"] if i["code"] == "R6" and i["reference_name"] == doc.name)  # noqa: E731
+		r6 = lambda: next(i for i in cache.issues() if i["code"] == "R6" and i["reference_name"] == doc.name)  # noqa: E731
 		self.assertFalse(r6()["explained"])
 		review = api.explain("R6", INWARD, doc.name, "Accepted risk", "freight under another GSTIN")
 		self.assertTrue(r6()["explained"])
@@ -99,7 +101,7 @@ class TestCache(GSTTestCase):
 
 	def test_a_pull_stamp_is_seen_at_once(self):
 		frappe.db.delete(stamps.STATUS, COMPANY_GSTIN)
-		d4 = lambda: [i for i in api.red_list()["items"] if i["code"] == "D4" and i["gstin"] == COMPANY_GSTIN]  # noqa: E731
+		d4 = lambda: [i for i in cache.issues() if i["code"] == "D4" and i["gstin"] == COMPANY_GSTIN]  # noqa: E731
 		self.assertTrue(d4())
 		stamps.reset_request_cache()
 		stamps.stamp(COMPANY_GSTIN, "last_ims_received")

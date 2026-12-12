@@ -4,6 +4,10 @@ view                         Accounts User, Accounts Manager, Accounts Intellige
 explain / reopen a red item  Accounts Manager, Accounts Intelligence Manager, System Manager
 claim, IMS, pulls            Accounts Manager, System Manager (plus India Compliance's own checks)
 register correction          both of the above (apply_fix)
+
+Every GET a GST page loads is served cache-first (gst/fresh.py, @fresh.cached: its check runs before the cache is
+read; refresh=1 works it out now), but bill_detail, match_candidates and fix_suggestion (one record or period, read
+just before a write), dashboard_boot (the user's own rights) and the CSV downloads, which are worked out live.
 """
 
 import re
@@ -12,7 +16,7 @@ import frappe
 from frappe import _
 from frappe.utils import now_datetime
 
-from accounts_intelligence.gst import register
+from accounts_intelligence.gst import fresh, register
 
 REVIEW = "Accounts Intelligence GST Review"
 VIEW_ROLES = (
@@ -188,6 +192,19 @@ def _gstin_arg(gstin: str | None):
 		_own_gstin(gstin)
 
 
+def _view_any(gstin: str | None = None, **_):
+	"""A cached GET's checks (gst/fresh.py), run before its cache is read: the view roles and, when one is given, a GSTIN
+	of the company's own."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+
+
+def _view_own(gstin: str | None = None, **_):
+	"""A cached GET's checks for one of the company's own GSTINs, run before its cache is read."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+
+
 def _pulls_on():
 	"""Nothing reaches the GST portal unless "Pull from GST Portal" is on (spec section 10)."""
 	from accounts_intelligence import gst
@@ -260,6 +277,7 @@ def dashboard_boot() -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def overview(gstin: str | None = None, from_period: str | None = None, to_period: str | None = None) -> dict:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -269,6 +287,7 @@ def overview(gstin: str | None = None, from_period: str | None = None, to_period
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def verdict(gstin: str | None = None) -> dict:
 	"""Is GST in order: a summary and the lines that say why not (gst/verdict.py)."""
 	require(VIEW_ROLES)
@@ -280,6 +299,7 @@ def verdict(gstin: str | None = None) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def claims(
 	tab: str, gstin: str | None = None, from_period: str | None = None, to_period: str | None = None
 ) -> dict:
@@ -309,6 +329,7 @@ def bill_detail(doctype: str, name: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
 def table4(gstin: str, period: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
@@ -318,6 +339,7 @@ def table4(gstin: str, period: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def red_list(gstin: str | None = None) -> dict:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -328,6 +350,7 @@ def red_list(gstin: str | None = None) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def missing_data(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -337,6 +360,7 @@ def missing_data(gstin: str | None = None) -> list:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def filed_periods(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -346,6 +370,7 @@ def filed_periods(gstin: str | None = None) -> list:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def portal_status(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -456,6 +481,7 @@ def _inward_gstin(inward: str) -> str:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
 def ims_rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
@@ -524,6 +550,7 @@ def match_unlink(inward: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
 def close_steps(gstin: str, period: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
@@ -533,6 +560,7 @@ def close_steps(gstin: str, period: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def next_actions(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -552,6 +580,7 @@ def _period_arg(period: str):
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def gstr1_periods(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -561,6 +590,7 @@ def gstr1_periods(gstin: str | None = None) -> list:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
 def gstr1_detail(gstin: str, period: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
@@ -583,6 +613,7 @@ def gstr1_recompute(gstin: str, period: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def sales_checks(gstin: str | None = None, code: str | None = None) -> dict:
 	"""E-invoice, e-way bill and HSN issues (E1–E5, H1–H3) with their counts."""
 	require(VIEW_ROLES)
@@ -598,6 +629,7 @@ def sales_checks(gstin: str | None = None, code: str | None = None) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def gstr3b_periods(gstin: str | None = None) -> list:
 	"""Every GSTR-3B period from the start period, newest first: status, due date, days late, every table's books
 	against filed, interest and late fee due against paid."""
@@ -610,6 +642,7 @@ def gstr3b_periods(gstin: str | None = None) -> list:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
 def gstr3b_prepare(gstin: str, period: str) -> dict:
 	"""The figures to file for a GSTR-3B: 3.1, 3.1.1, 3.2 and 5 from the books, 4 from the register, 6.1 from them."""
 	require(VIEW_ROLES)
@@ -622,6 +655,7 @@ def gstr3b_prepare(gstin: str, period: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
 def credit_ledger(gstin: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
@@ -688,6 +722,7 @@ def set_filed_tables(gstin: str, period: str, tables: str | dict) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
 def rule42(gstin: str, fy: str) -> dict:
 	"""Rules 42 / 43 for one GSTIN and financial year ("2026-2027"): every period's common credit, exempt and total
 	turnover, ratio, required, booked and difference, the annual true-up, and whether the rules apply."""
@@ -700,6 +735,7 @@ def rule42(gstin: str, fy: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def reversals(gstin: str | None = None, rule: str | None = None, state: str | None = "all") -> dict:
 	"""Every reversal due, booked, reclaim due or reclaimed (Rules 37, 37A, 42 / 43) and the 17(5) credit India Compliance
 	books itself: {"rows", "counts", "notes"}."""
@@ -747,6 +783,7 @@ def book_reclaim(register_names: str | list, period: str | None = None) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def suppliers(gstin: str | None = None) -> dict:
 	"""Every supplier GSTIN of the company's bills: {"gstr2a_on", "source", "rows"}; a row's GSTR-2A counts are None while
 	GSTR-2A is off."""
@@ -759,6 +796,7 @@ def suppliers(gstin: str | None = None) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def tdstcs(gstin: str | None = None) -> list:
 	"""TDS / TCS credits per GSTIN, period and kind: the portal (GSTR-2A) against the receivable accounts' debits, and the
 	operators e-commerce sales went through."""
@@ -771,6 +809,7 @@ def tdstcs(gstin: str | None = None) -> list:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def isd(gstin: str | None = None) -> dict:
 	"""ISD credit: as distributor (received against distributed per ISD GSTIN and month) and as recipient (ISD credit in
 	GSTR-2B against ISD Recipient Invoices booked)."""
@@ -783,6 +822,7 @@ def isd(gstin: str | None = None) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def jobwork(gstin: str | None = None) -> dict:
 	"""Goods at job workers: every challan line with what came back and its one- / three-year limit, and the ITC-04
 	periods with movements and whether each is marked filed."""
@@ -811,6 +851,7 @@ def mark_itc04_filed(gstin: str, period: str, filed: str | int = 1) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
 def annual(gstin: str, fy: str) -> dict:
 	"""GSTR-9 and GSTR-9C of the GSTIN's financial year ("2026-2027") as stored: every line with its source, the
 	checks (Y1, Y2), whether the year is complete and what it is missing. Never worked out here (annual_recompute)."""
@@ -866,6 +907,7 @@ def annual_csv(gstin: str, fy: str):
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def breakup(figure: str, gstin: str | None = None, period: str | None = None, head: str | None = None,
 			extra: str | None = None) -> dict:  # fmt: skip
 	"""The documents behind one figure a GST page shows (its "drill" entry): {title, figure, gstin, period, head, source,

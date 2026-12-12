@@ -318,15 +318,19 @@ website_route_rules = [{"from_route": "/intelligence/<path:app_path>", "to_route
 # migrate; removed on uninstall.
 # The GST claim register's fields on Purchase Invoice, Bill of Entry and ISD Recipient Invoice (gst/fields.py),
 # present only while India Compliance is installed.
+# The GST pages' cache-first answers (gst/fresh.py): modified indexed where "records changed since" is counted, and a new
+# epoch on every migrate (no answer of the code before a deploy is served after it).
 after_install = [
 	"accounts_intelligence.account.setup",
 	"accounts_intelligence.roles.setup",
 	"accounts_intelligence.gst.fields.setup",
+	"accounts_intelligence.gst.fresh.setup",
 ]
 after_migrate = [
 	"accounts_intelligence.account.setup",
 	"accounts_intelligence.roles.setup",
 	"accounts_intelligence.gst.fields.setup",
+	"accounts_intelligence.gst.fresh.setup",
 ]
 before_uninstall = ["accounts_intelligence.account.remove", "accounts_intelligence.gst.fields.remove"]
 # GST claim register (gst/bill_hooks.py): India Compliance's ITC Claim Period follows the register on every bill

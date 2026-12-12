@@ -2,13 +2,23 @@
 overview, next actions, close steps, the issues list and the group snapshot all read, kept in frappe.cache for TTL
 seconds per GSTIN.
 
+Round 4: the pages are served by gst/fresh.py (an answer is kept until replaced and says how old it is); this cache is
+what lets the answers fresh.py works out at about the same time (overview, verdict, next actions after a write) share
+one computation of the issues and tabs, and it never hands one of them a value older than the changes it is worked
+out for:
+- a value is kept with the time it was worked out; a read inside fresh's work-out marks the oldest one it used
+  (frappe.local.ai_gst_oldest: the answer's as_of) and skips one kept before frappe.local.ai_gst_not_before (a job or
+  a refresh: what changed must be seen);
+- writes never read it: off in a POST request.
+
 A key names the site, what was worked out, the GSTIN ("*" for the company as a whole), its arguments, today and the
 generation it was worked out at. Every write that changes what the pages show bumps a generation: one GSTIN's
 (a bill, a document or a period of that GSTIN) or all of them (a claim, an IMS action, an explanation, a pull: every
 row of the GST Log, settings). A key of a GSTIN reads the generation of all and of the GSTIN; the company's key reads
-"*", which every bump moves. A bump is made at once (this request reads its own writes) and again after the commit
-(a request that read the old rows in between cannot keep them). A value worked out while this transaction has writes
-of its own is dropped by a bump if the transaction is rolled back.
+"*", which every bump moves (and which also starts a new new_since count in gst/fresh.py). A bump is made at once
+(this request reads its own writes) and again after the commit (a request that read the old rows in between cannot
+keep them). A value worked out while this transaction has writes of its own is dropped by a bump if the transaction
+is rolled back.
 
 Values go through pickle each time: a caller may change what it gets without changing the cache. Off in tests unless
 frappe.flags.ai_gst_cache_in_test is set (a test changes rows between reads the way no request does).
@@ -17,17 +27,20 @@ frappe.flags.ai_gst_cache_in_test is set (a test changes rows between reads the 
 import pickle
 
 import frappe
-from frappe.utils import today
+from frappe.utils import now_datetime, today
 
 TTL = 60
 PREFIX = "ai_gst"
-VERSION = "2"  # raise when what is cached changes shape: a value of the old shape is never read
+VERSION = "3"  # raise when what is cached changes shape: a value of the old shape is never read
 ALL, COMPANY = "all", "*"
 
 
 def enabled() -> bool:
 	if (frappe.flags.in_test or getattr(frappe, "in_test", False)) and not frappe.flags.ai_gst_cache_in_test:
 		return False
+	request = getattr(frappe.local, "request", None)
+	if request is not None and getattr(request, "method", "GET") not in ("GET", "HEAD"):
+		return False  # a write works on live rows
 	return bool(getattr(frappe.local, "site", None))
 
 
@@ -106,7 +119,10 @@ def on_change(doc, method=None):
 
 
 def on_settings_change(doc=None, method=None):
+	from accounts_intelligence.gst import fresh
+
 	bump()
+	fresh.new_epoch()
 
 
 def on_record_change(doc, method=None):
@@ -120,12 +136,23 @@ def _read(name):
 		raw = frappe.cache.get(_redis_key(name))
 	except Exception:
 		return None
-	return pickle.loads(raw) if raw is not None else None
+	if raw is None:
+		return None
+	at, value = pickle.loads(raw)
+	local = frappe.local
+	not_before = getattr(local, "ai_gst_not_before", None)
+	if not_before and at < not_before:
+		return None
+	oldest = getattr(local, "ai_gst_oldest", None)
+	if oldest is None or at < oldest:
+		local.ai_gst_oldest = at
+	return value
 
 
 def _write(name, value, gstin):
 	try:
-		frappe.cache.set(_redis_key(name), pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL), ex=TTL)
+		raw = pickle.dumps((now_datetime(), value), protocol=pickle.HIGHEST_PROTOCOL)
+		frappe.cache.set(_redis_key(name), raw, ex=TTL)
 	except Exception:
 		return
 	db = getattr(frappe.local, "db", None)
