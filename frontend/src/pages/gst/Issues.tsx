@@ -11,7 +11,7 @@ import {
 } from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  AREAS, AREA_LABEL, HEAD_LABEL, HELP, addHeads, amount, byPeriod, codeOrder, codeTitle, count, deskUrl, humanize, isBill, periodLabel,
+  AREAS, AREA_LABEL, DROPPED_AREAS, HEAD_LABEL, HELP, addHeads, amount, byPeriod, codeOrder, codeTitle, count, deskUrl, humanize, isBill, periodLabel,
   rupees, taxOf, zeroHeads,
 } from "../../gst/format";
 import { useGstLoad } from "../../gst/fresh";
@@ -63,7 +63,8 @@ export default function Issues() {
     }, { replace: true });
 
   // One list from the server: missing data (area "data") is shown in its own block, everything else by area.
-  const items = useMemo(() => (loaded.data?.items ?? []).filter((i) => areaOf(i) !== "data"), [loaded.data]);
+  // TDS / TCS is no longer part of the GST section: its issues are left out.
+  const items = useMemo(() => (loaded.data?.items ?? []).filter((i) => areaOf(i) !== "data" && !DROPPED_AREAS.has(areaOf(i))), [loaded.data]);
   const dataItems = useMemo(() => (loaded.data?.items ?? []).filter((i) => areaOf(i) === "data"), [loaded.data]);
   const text = search.trim().toLowerCase();
   const shown = useMemo(() => items.filter((i) => {
@@ -205,7 +206,6 @@ const BLOCK_CAPTION: Record<string, [string, string]> = {
   suppliers: ["Open periods: check these bills before claiming them", "Filed periods: reverse the credit, or explain"],
   jobwork: ["Goods still at a job worker: bring them back before the limit", "Past the limit: a deemed supply on the day sent; or mark ITC-04 filed"],
   isd: ["Open periods: distribute or book the ISD credit", "Filed periods: correct in the next return, or explain"],
-  tdstcs: ["Open periods: book the TDS / TCS credit", "Filed periods: correct the books, or explain"],
   annual: ["The year's annual return: settle these before filing GSTR-9 / 9C", "Filed years: explain, or report the difference"],
   reversal: ["Open periods: book the reversal before filing GSTR-3B",
     "Periods whose GSTR-3B is filed: book the reversal now (with interest), or explain"],
@@ -215,13 +215,13 @@ const BLOCK_CAPTION: Record<string, [string, string]> = {
 
 /** The page an issue of the other areas is worked on. */
 const OTHER_PAGE: Record<string, [string, string]> = {
-  suppliers: ["/gst/suppliers", "Suppliers"], jobwork: ["/gst/jobwork", "Job work"], isd: ["/gst/isd", "ISD"], tdstcs: ["/gst/tdstcs", "TDS / TCS credits"],
+  suppliers: ["/gst/suppliers", "Suppliers"], jobwork: ["/gst/jobwork", "Job work"], isd: ["/gst/isd", "ISD"],
   annual: ["/gst/annual", "Annual"],
 };
 
 /** Pages that narrow to the `period` of the link: an issue of these areas opens its own period there (Suppliers
  * only for A1, the bills its periods are of). */
-const PERIOD_AREAS = new Set(["jobwork", "isd", "tdstcs"]);
+const PERIOD_AREAS = new Set(["jobwork", "isd"]);
 const PERIOD_CODES = new Set(["A1"]);
 
 /** The Reversals page's rule filter for a reversal issue. */

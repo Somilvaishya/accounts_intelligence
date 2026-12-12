@@ -6,14 +6,15 @@ import Icon from "../../components/Icon";
 import { ago } from "../../format";
 import { Message } from "../../Layout";
 import {
-  authenticateOtp, getPortal, pullNow, regenerate2b, requestOtp, type MissingItem, type PortalMonth, type PortalStatus,
+  getPortal, pullNow, regenerate2b, type MissingItem, type PortalMonth, type PortalStatus,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { useGstLoad } from "../../gst/fresh";
 import { BADGE, HELP, PERIOD_TONE, codeOrder, codeTitle, lookup, periodLabel, pullsOn, quarter, type Tone } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodeTag, CodedText, PullsOff } from "../../gst/hints";
-import { Badge, Dialog, ErrorText, GstinPicker, PageHead, usePeriodFilter, type PeriodFilter, periodChip } from "../../gst/ui";
+import OtpDialog from "../../gst/OtpDialog";
+import { Badge, GstinPicker, PageHead, usePeriodFilter, type PeriodFilter, periodChip } from "../../gst/ui";
 
 type Dialogs = { kind: "pull" | "regenerate" | "otp"; gstin: PortalStatus };
 
@@ -256,75 +257,6 @@ function RegenerateDialog({ shell, data, onClose }: { shell: GstShell; data: Por
         </select>
       </label>
     </ConfirmDialog>
-  );
-}
-
-/** Request an OTP, then type it to log the GSTIN in to the portal (India Compliance's own calls). */
-function OtpDialog({ shell, data, onClose }: { shell: GstShell; data: PortalStatus; onClose: () => void }) {
-  const [sent, setSent] = useState(false);
-  const [otp, setOtp] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const errorType = (result: unknown) =>
-    result && typeof result === "object" && "error_type" in result ? String((result as { error_type: unknown }).error_type) : null;
-
-  const request = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      const kind = errorType(await requestOtp(data.gstin));
-      if (kind === "otp_requested") setSent(true);
-      else setError(kind ? `The portal answered: ${kind}.` : "The portal did not send an OTP. Check the GSTIN's credentials in GST Settings.");
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const authenticate = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      const kind = errorType(await authenticateOtp(data.gstin, otp.trim()));
-      if (kind === "invalid_otp") setError("The OTP is wrong or has expired. Try again, or request a new one.");
-      else if (kind) setError(`The portal answered: ${kind}.`);
-      else {
-        shell.notify({ tone: "good", text: `${data.gstin} is logged in to the GST portal.` });
-        shell.refresh();
-        onClose();
-        return;
-      }
-    } catch (e) {
-      setError((e as Error).message);
-    }
-    setBusy(false);
-  };
-
-  return (
-    <Dialog title={`Log in to the GST portal · ${data.gstin}`} onClose={onClose} busy={busy} footer={
-      <>
-        <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-        {!sent
-          ? <button className="btn-primary" onClick={request} disabled={busy}>{busy ? "Requesting…" : "Request OTP"}</button>
-          : <button className="btn-primary" onClick={authenticate} disabled={busy || otp.trim().length < 4}>{busy ? "Checking…" : "Authenticate"}</button>}
-      </>
-    }>
-      {!sent ? (
-        <p className="text-ink-2">
-          The portal sends a one-time password to the mobile number registered for <b>{data.state}</b> <span className="tabular-nums">{data.gstin}</span>.
-        </p>
-      ) : (
-        <label className="block space-y-1">
-          <span className="caps">OTP</span>
-          <input className="field w-full text-center text-lg tracking-[0.4em] tabular-nums" inputMode="numeric" autoComplete="one-time-code"
-            maxLength={8} value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))} autoFocus aria-label="OTP" />
-          <span className="block text-xs text-ink-3">
-            Sent. <button className="text-accent hover:underline" onClick={request} disabled={busy}>Send again</button>
-          </span>
-        </label>
-      )}
-      <ErrorText>{error}</ErrorText>
-    </Dialog>
   );
 }
 

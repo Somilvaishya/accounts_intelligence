@@ -5,7 +5,7 @@ import { short } from "../../format";
 import { Message } from "../../Layout";
 import { getGroupAreas, type AreaCount } from "../../gst/api";
 import { useGstLoad } from "../../gst/fresh";
-import { AREA_LABEL, count } from "../../gst/format";
+import { AREA_LABEL, DROPPED_AREAS, count } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
 import { PageHead } from "../../gst/ui";
 
@@ -15,7 +15,8 @@ const issuesUrl = (siteUrl: string | null, area: string) =>
 export default function GroupAreas() {
   const shell = useGst();
   const loaded = useGstLoad(getGroupAreas, `areas|${shell.version}`);
-  const d = loaded.data;
+  // TDS / TCS is no longer part of the GST section.
+  const d = loaded.data && { ...loaded.data, areas: loaded.data.areas.filter((a) => !DROPPED_AREAS.has(a)) };
   return (
     <div className="space-y-5">
       <PageHead title="Areas by company" caption="Each company's GST issues by area over the last twelve months. Open a cell to work on that area on the company's site." />

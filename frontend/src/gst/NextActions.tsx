@@ -8,7 +8,7 @@ import Icon from "../components/Icon";
 import { STATUS_UNKNOWN, getNextActions, type NextAction, type ReadyBoot } from "./api";
 import { whenBoot } from "./actions";
 import { useGstLoad } from "./fresh";
-import { HELP, PAGE_LABEL, count, humanize, periodKey, periodLabel, statusUnknownStep, stepBadge } from "./format";
+import { DROPPED_PAGES, HELP, PAGE_LABEL, count, humanize, periodKey, periodLabel, statusUnknownStep, stepBadge } from "./format";
 import type { GstShell } from "./GstLayout";
 import { CodedText } from "./hints";
 import { Badge } from "./ui";
@@ -59,7 +59,8 @@ const groupLabel = (g: Group) => (!g.period ? "Not of one period" : g.several ? 
 export default function NextActions({ shell, boot, gstin }: { shell: GstShell; boot: ReadyBoot; gstin: string }) {
   const loaded = useGstLoad(() => whenBoot(shell, () => getNextActions(gstin || undefined)), `${gstin}|${shell.version}`);
   const [all, setAll] = useState(false);
-  const list = loaded.data ?? [];
+  // TDS / TCS is no longer part of the GST section.
+  const list = (loaded.data ?? []).filter((a) => !DROPPED_PAGES.has(a.key) && !(a.link && DROPPED_PAGES.has(a.link.page)));
   const groups = grouped(list);
   const state = (g: string) => boot.gstins.find((x) => x.gstin === g)?.state ?? g;
   const overdue = list.filter((a) => a.overdue).length;

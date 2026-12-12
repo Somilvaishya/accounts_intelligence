@@ -9,6 +9,9 @@ import Dashboard from "./pages/Dashboard";
 import Annual from "./pages/gst/Annual";
 import Claims from "./pages/gst/Claims";
 import Close from "./pages/gst/Close";
+import Compare from "./pages/gst/Compare";
+import Home from "./pages/gst/Home";
+import Returns from "./pages/gst/Returns";
 import GroupChain from "./pages/gst/GroupChain";
 import GroupAreas from "./pages/gst/GroupAreas";
 import GroupGrid from "./pages/gst/GroupGrid";
@@ -56,7 +59,11 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
         )}
         {GST_SECTION && (
           <Route path="gst" element={<GstLayout />}>
-            <Route index element={IS_SERVER ? <Navigate to="group" replace /> : <Overview />} />
+            <Route index element={IS_SERVER ? <Navigate to="group" replace /> : GST_ON ? <Home /> : <Overview />} />
+            {/* The three screens of the menu; every other page stays reachable from their links. */}
+            {GST_ON && <Route path="home" element={<Home />} />}
+            {GST_ON && <Route path="compare" element={<Compare />} />}
+            {GST_ON && <Route path="returns" element={<Returns />} />}
             {GST_ON && <Route path="overview" element={<Overview />} />}
             {GST_ON && <Route path="close" element={<Close />} />}
             {GST_ON && <Route path="issues" element={<Issues />} />}

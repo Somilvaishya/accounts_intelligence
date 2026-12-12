@@ -313,7 +313,7 @@ export interface PortalStatus extends GstinRef {
 
 // Month close, next actions ---------------------------------------------------------------------------------
 export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger", "reversals",
-  "jobwork", "isd", "tdstcs", "suppliers", "annual"] as const;
+  "jobwork", "isd", "tdstcs", "suppliers", "annual", "home", "compare", "returns"] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** A screen and its query string: gstin, period, tab, view, rule. */
@@ -707,6 +707,12 @@ export interface ReversalRow extends Heads {
   filed_4b1?: Heads | null;
   /** amounts: the documents behind the reversal. */
   drill?: Drill;
+  /** To reverse in this GSTR-3B, reversed so far, and what can be reclaimed (newer servers). */
+  due_now?: number | null;
+  reversed?: number | null;
+  reclaimable?: number | null;
+  /** Rule 37: days since the invoice date. */
+  age_days?: number | null;
 }
 
 /** The reversals listed, per rule and state, with the documents behind each total. */
@@ -1184,6 +1190,331 @@ export const authenticateOtp = (gstin: string, otp: string) => call<unknown>(m("
 export const imsUpload = (gstin: string) => call<{ message: string }>(m("ims_upload"), { gstin }, true);
 /** Fetch IMS from the portal and match it to bills. */
 export const imsDownload = (gstin: string) => call<{ message: string }>(m("ims_download"), { gstin }, true);
+
+// Autopilot: the routine work the system does by itself (gst/autopilot.py) ----------------------------------------
+/** What autopilot did since the start of today, per kind of action. */
+export interface AutopilotDid {
+  linked: number;
+  accepted: number;
+  uploaded: number;
+  claimed: number;
+  drafts: number;
+}
+
+export interface AutopilotStatus {
+  on: boolean;
+  /** ISO datetime of the last run; null when it never ran. */
+  last_run: string | null;
+  did: AutopilotDid;
+  /** GSTINs whose portal session has expired: nothing portal-side runs for them until someone enters an OTP. */
+  otp_needed: string[];
+  /** Today's failures, newest first. */
+  errors: string[];
+  /** What autopilot leaves and why, such as "Pull from GST Portal is off". */
+  notes?: string[];
+  pulls_on?: boolean;
+}
+
+/** One thing autopilot did: a GST Log row with source "Autopilot". */
+export interface AutopilotAction {
+  /** The GST Log row: what Undo takes. */
+  name: string;
+  /** ISO datetime. */
+  at: string | null;
+  /** link, accept, upload, claim, draft, error. */
+  kind: string | null;
+  /** The log's action, such as "Claim", "IMS Action". */
+  action: string;
+  gstin: string | null;
+  period: string | null;
+  /** The documents: bills (claim), supplier documents (link, accept, upload) or the journal entry (draft). */
+  documents: string[];
+  count: number;
+  /** "<GSTIN>: what was done". */
+  message: string | null;
+  undone: boolean;
+  /** Undo can still take it back. */
+  undo_ok: boolean;
+  /** Why it cannot be undone (or "Undone."). */
+  why: string | null;
+}
+
+/** What one GSTIN's run did. */
+export interface AutopilotRunOne extends AutopilotDid {
+  session: boolean;
+  /** Why nothing was uploaded, or null. */
+  upload: string | null;
+  errors: Record<string, string>;
+  /** Another run holds the GSTIN: nothing was done for it. */
+  busy?: boolean | string | null;
+}
+
+export const getAutopilotStatus = (gstin?: string) => call<AutopilotStatus>(m("autopilot_status"), { gstin });
+/** The autopilot's actions, newest first. */
+export const getAutopilotActivity = (gstin?: string, limit = 200) =>
+  call<AutopilotAction[]>(m("autopilot_activity"), { gstin, limit: String(limit) });
+/** Run autopilot now: link and accept exact matches, upload its own acceptances (with a valid session), claim ready
+ * bills, draft reversals. It never pulls from the portal (the pull is its own job, and Portal data's Pull now). */
+export const autopilotRun = (gstin?: string) =>
+  call<{ gstins?: Record<string, AutopilotRunOne>; skipped?: string }>(m("autopilot_run"), { gstin }, true);
+/** Take back one autopilot action where it still can. */
+export const autopilotUndo = (logName: string) => call<{ message?: string }>(m("autopilot_undo"), { log_name: logName }, true);
+
+// Home and Compare (gst/home.py, gst/compare.py) -----------------------------------------------------------------
+export type CompareState = "ok" | "gap" | "unknown" | "na";
+
+/** One line of Home's comparison: the same figure in the books (ERP), on the GST portal and in IMS. */
+export interface HomeCompareRow {
+  key: "purchases" | "sales" | "gstr3b" | "ledger" | "reversals" | (string & {});
+  label: string;
+  erp: number | null;
+  portal: number | null;
+  ims: number | null;
+  gap: number | null;
+  state: CompareState;
+  note: string | null;
+  /** erp, portal, ims, gap: the documents behind each figure. */
+  drill?: Drill;
+  link: PageLink | null;
+}
+
+/** A POST the frontend can call (with a confirm) to settle a Needs-you item. */
+export interface HomeAction {
+  label: string;
+  /** The whitelisted method, such as "gst.api.claim_ready" (with or without the "accounts_intelligence." prefix). */
+  method: string;
+  args: Record<string, unknown>;
+}
+
+/** Something autopilot cannot settle: a person decides it. */
+export interface NeedsYou {
+  key: string;
+  title: string;
+  detail: string | null;
+  count: number;
+  amount: number | null;
+  tone: "red" | "amber";
+  action: HomeAction | null;
+  link: PageLink | null;
+  /** The GSTIN the item is about, when one. */
+  gstin?: string | null;
+  /** amount: the documents behind it. */
+  drill?: Drill;
+}
+
+/** Home's header strip: where the period stands. */
+export interface HomeHeader {
+  period?: string | null;
+  /** When the period's GSTR-2B was last downloaded for every month of the return; null when a month is not here. */
+  gstr2b_generated_on?: string | null;
+  /** IMS actions saved here and not uploaded to the portal yet. */
+  ims_not_pushed?: number | null;
+  /** "unknown": not shown filed, and not checked since the due date. */
+  gstr3b_filed?: boolean | "unknown" | null;
+  due_date?: string | null;
+}
+
+/** A banner on Home: gstr2b_stale, itc_over_2b (DRC-01C risk), document_changed, due_soon. */
+export interface HomeAlert {
+  key: string;
+  tone: "red" | "amber";
+  text: string;
+  gstin?: string | null;
+  period?: string | null;
+  /** itc_over_2b: {claimed, gstr2b, excess}. */
+  amounts?: Record<string, number> | null;
+  link?: PageLink | null;
+}
+
+/** Where the period's ITC stands: claimable_now, claimable_after_fix, ims_pending, missing_in_2b, missing_in_books,
+ * reversed_ineligible. `filter` is Compare's arguments (kind, gstin, period, view, preset or status) for exactly its
+ * rows. */
+export interface HomeBucket {
+  key: string;
+  label: string;
+  count: number;
+  taxable: number | null;
+  /** The ITC per head. */
+  itc: Partial<Heads> | number | null;
+  filter: Record<string, string | null | undefined> | null;
+  drill?: Drill;
+}
+
+export interface Home {
+  note?: string | null;
+  header?: HomeHeader | null;
+  alerts?: HomeAlert[];
+  buckets?: HomeBucket[];
+  verdict: Verdict;
+  /** The period the comparison is of ("MMYYYY"). */
+  period: string;
+  compare: HomeCompareRow[];
+  needs_you: NeedsYou[];
+  autopilot: AutopilotStatus;
+}
+
+export type CompareKind = "purchases" | "sales" | "reversals";
+export type CompareView = "gaps" | "all";
+
+/** The books' side of a row: a bill (purchases), a Sales Invoice, or the reversal's bill or journal entry. */
+export interface CompareErp {
+  doctype: string;
+  name: string;
+  bill_no?: string | null;
+  date?: string | null;
+  supplier?: string | null;
+  taxable: number | null;
+  tax: number;
+  /** Purchases: the bill's eligible ITC (tax counts ineligible items too). */
+  itc?: number | null;
+  heads?: Partial<Heads> | null;
+  itc_heads?: Partial<Heads> | null;
+  itc_status?: string | null;
+  claimed_in?: string | null;
+}
+
+/** The portal's side: the supplier document (GSTR-2B / IMS) or the filed GSTR-1 / e-invoice document. */
+export interface ComparePortal {
+  name: string;
+  bill_no?: string | null;
+  date?: string | null;
+  taxable: number | null;
+  tax: number | null;
+  heads?: Partial<Heads> | null;
+  /** Its GSTR-2B (GSTR-1) return period. */
+  period: string | null;
+  in_2b?: boolean;
+  itc_available?: boolean;
+  classification?: string | null;
+  /** Sales: "GSTR-1" or "e-invoice". */
+  source?: string | null;
+  gstr1_filed?: boolean | null;
+  gstr3b_filed?: boolean | null;
+}
+
+/** A document side by side: the books, the portal (GSTR-2B / GSTR-1), and IMS. Statuses are keys of one vocabulary
+ * (format.STATUS_LABEL): matched, probable, mismatch, missing_in_2b, missing_in_books, period_mismatch, amended,
+ * ims_rejected; sales missing_in_gstr1, missing_irn, in_summary, not_filed, filed_no_data; reversals warning, due,
+ * draft, booked, reclaim_due, reclaimed. */
+export interface CompareRow {
+  key: string;
+  gstin?: string | null;
+  document: string;
+  date: string | null;
+  party: string | null;
+  party_gstin: string | null;
+  erp: CompareErp | null;
+  portal: ComparePortal | null;
+  /** IMS: our action and the portal's (the last uploaded or downloaded; null when it has none). */
+  ims: { action: string | null; on_portal: string | null; pending_upload?: boolean; pending_allowed?: boolean } | null;
+  status: string;
+  /** accepted, rejected, pending, not_decided; null when the document is not in IMS. */
+  ims_status?: string | null;
+  /** manual, exact, normalised_number, tolerance. */
+  match_rule?: string | null;
+  mismatch_fields?: string[] | null;
+  /** The IMS action the row should have: "Accepted" or "Pending" (never Rejected); null when none. */
+  suggested_ims?: string | null;
+  /** Books less portal, signed; null when one side is missing. */
+  gap: number | null;
+  tone: "ok" | "amber" | "red";
+  why: string | null;
+  /** Autopilot handled the row. */
+  auto: boolean;
+  /** Reversals: the rule, temporary (37, 37A: 4(B)(2)) or permanent (42 / 43, 17(5): 4(B)(1)), the period due,
+   * day 180 (Rule 37) and the journal entry. */
+  rule?: string | null;
+  type?: "temporary" | "permanent" | null;
+  table?: string | null;
+  period_due?: string | null;
+  day_180?: string | null;
+  journal_entry?: string | null;
+  /** Reversals, when the server sends them: due in this GSTR-3B, reversed so far, reclaimable. */
+  due_now?: number | null;
+  reversed?: number | null;
+  reclaimable?: number | null;
+  /** Sales: the e-invoice. */
+  einvoice?: { status: string | null; irn: string | null } | null;
+}
+
+export interface CompareCounts {
+  all: number;
+  matched: number;
+  gaps: number;
+  /** Rows per status, of every row the filters keep (matched ones too, also past the rows listed). */
+  by_status?: Record<string, number>;
+}
+
+export interface CompareResult {
+  kind?: CompareKind;
+  /** The return period compared ("MMYYYY"): the one asked for, else the open one. */
+  period?: string;
+  gstins?: string[];
+  rows: CompareRow[];
+  counts: CompareCounts;
+  /** More rows than the server lists: narrow the filters. */
+  truncated: boolean;
+  note?: string | null;
+}
+
+/** Compare grouped by supplier (group_by=supplier): one row per party. */
+export interface CompareSupplierRow {
+  key: string;
+  party: string | null;
+  party_gstin: string | null;
+  documents: number;
+  /** ITC in the books (tax for sales), in GSTR-2B with ITC available (GSTR-1 for sales), accepted in IMS. */
+  erp: number;
+  portal: number;
+  ims_accepted: number;
+  gap: number;
+  missing_in_2b: number;
+  missing_in_books: number;
+  mismatch: number;
+  probable: number;
+  /** IMS actions still open: pending or not decided. */
+  ims_pending: number;
+  tone: "ok" | "amber" | "red";
+  /** The supplier's latest GSTR-1 / GSTR-3B filing as GSTR-2B has it; null when not known. */
+  gstr1_filed: boolean | null;
+  gstr3b_filed: boolean | null;
+  last_followup: string | null;
+  /** erp, portal, ims: the documents behind each. */
+  drill?: Drill;
+  /** Compare's filters for this party's documents. */
+  filter?: Record<string, string | null>;
+}
+
+export interface CompareFilters {
+  supplier?: string;
+  /** A status, or an IMS filter (ims_accepted, ims_pending, ims_not_decided); comma-separated for several. */
+  status?: string;
+  head?: string;
+  min_gap?: string;
+  preset?: string;
+}
+
+export const getHome = (gstin?: string, period?: string) => call<Home>(m("home"), { gstin, period });
+export const getCompare = (kind: CompareKind, gstin: string | undefined, period: string | undefined, view: CompareView, filters: CompareFilters = {}) =>
+  call<CompareResult>(m("compare"), { kind, gstin, period, view, ...filters });
+export const getCompareBySupplier = (kind: CompareKind, gstin: string | undefined, period: string | undefined, view: CompareView, filters: CompareFilters = {}) =>
+  call<Omit<CompareResult, "rows"> & { rows: CompareSupplierRow[] }>(m("compare"), { kind, gstin, period, view, group_by: "supplier", ...filters });
+
+/** Email the supplier its bills missing in GSTR-2B of the period, at its primary contact (logged). */
+export const supplierFollowup = (gstin: string, supplierGstin: string, period: string) =>
+  call<{ sent_to?: string; documents?: number; supplier?: string; message?: string }>(m("supplier_followup"),
+    { gstin, supplier_gstin: supplierGstin, period }, true);
+
+/** A Needs-you action: only the app's GST methods are called; the arguments go as the server gave them. */
+export function runHomeAction(action: HomeAction) {
+  const method = action.method.replace(/^accounts_intelligence\./, "");
+  if (!/^gst\.[a-z_.]+$/.test(method)) return Promise.reject(new Error(`Not an action this page can run: ${action.method}`));
+  const args: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(action.args ?? {})) {
+    args[key] = value == null ? undefined : typeof value === "string" ? value : JSON.stringify(value);
+  }
+  return call<unknown>(method, args, true);
+}
 
 // Group server -----------------------------------------------------------------------------------------------
 export type CellStatus = "ok" | "red" | "amber" | "missing" | "none";

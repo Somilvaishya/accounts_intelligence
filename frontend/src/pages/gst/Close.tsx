@@ -12,7 +12,7 @@ import {
 } from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  HELP, PAGE_LABEL, count, humanize, isPeriod, periodKey, periodLabel, quarter, statusUnknownStep, stepBadge,
+  DROPPED_PAGES, HELP, PAGE_LABEL, count, humanize, isPeriod, periodKey, periodLabel, quarter, statusUnknownStep, stepBadge,
 } from "../../gst/format";
 import { useGstLoad } from "../../gst/fresh";
 import { useGst, type GstShell } from "../../gst/GstLayout";
@@ -222,7 +222,10 @@ const PERIOD_PAGES = new Set<string>(["reversals", "jobwork", "isd", "tdstcs", "
 /** Steps whose title is a word of the section's own, with a line of help. */
 const STEP_HELP: Record<string, string> = { tieout: HELP["Tie-out"] };
 
-function Stepper({ steps, shell, quarterly }: { steps: CloseStep[]; shell: GstShell; quarterly: boolean }) {
+function Stepper({ steps: all, shell, quarterly }: { steps: CloseStep[]; shell: GstShell; quarterly: boolean }) {
+  // TDS / TCS is no longer part of the GST section: no step leads to it.
+  const steps = all.filter((s) => !DROPPED_PAGES.has(s.key) && !(s.link && DROPPED_PAGES.has(s.link.page)))
+    .map((s) => ({ ...s, links: s.links?.filter((l) => !DROPPED_PAGES.has(l.page)) }));
   const next = steps.find((s) => s.state !== "done" && s.state !== "na");
   const to = (l: PageLink) => shell.to(quarterly && l.params.period && PERIOD_PAGES.has(l.page) ? { ...l, params: { ...l.params, quarter: "1" } } : l);
   if (!steps.length) return <Message>No step applies to this period yet.</Message>;

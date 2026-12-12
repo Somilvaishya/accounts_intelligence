@@ -50,7 +50,7 @@ export interface GstShell {
   refresh: () => void;
   notify: (notice: Notice) => void;
   openBill: (bill: BillRef) => void;
-  /** Where the overview is: /gst on a company site, /gst/overview on the group server. */
+  /** Where Home is: /gst on a company site, /gst/home on the group server. */
   home: string;
 }
 
@@ -139,7 +139,7 @@ export default function GstLayout() {
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
   // A load that sees the version move asks the server to work its answer out again (after a write).
   registry.current.version = version;
-  const home = IS_SERVER ? "/gst/overview" : "/gst";
+  const home = IS_SERVER ? "/gst/home" : "/gst";
   const to = (target: PageLink) => {
     const q = new URLSearchParams();
     const own = Object.fromEntries(Object.entries(target.params ?? {}).filter(([, v]) => v)) as Record<string, string>;
@@ -292,33 +292,16 @@ function Sidebar({ boot, query, home, open, onClose }: { boot?: Boot; query: str
               {nav("/gst/group/chain", "pair", "Inter-company GST")}
             </>
           )}
+          {/* Three screens; every other page is reached from their links. */}
           {companyPages && (
             <>
-              {group("Close", IS_SERVER ? "This site · close" : undefined)}
-              {nav(home, "grid", "Overview", true)}
-              {nav("/gst/close", "steps", "Month close")}
-              {nav("/gst/issues", "alert", "Issues")}
-              {group("Purchases")}
-              {nav("/gst/ims", "inbox", "IMS & matching")}
-              {nav("/gst/claims", "receipt", "Claims")}
-              {nav("/gst/reversals", "undo", "Reversals")}
-              {nav("/gst/suppliers", "users", "Suppliers")}
-              {group("Sales")}
-              {nav("/gst/gstr1", "upload", "GSTR-1")}
-              {nav("/gst/sales", "truck", "Invoices & HSN")}
-              {group("Returns")}
-              {nav("/gst/gstr3b", "calendar", "GSTR-3B")}
-              {nav("/gst/ledger", "wallet", "Credit ledger")}
-              {nav("/gst/annual", "book", "Annual (GSTR-9 / 9C)")}
-              {group("More")}
-              {nav("/gst/jobwork", "wrench", "Job work (ITC-04)")}
-              {nav("/gst/isd", "share", "ISD")}
-              {nav("/gst/tdstcs", "percent", "TDS / TCS credits")}
-              <div className="mt-3" />
-              {nav("/gst/portal", "cloud", "Portal data")}
+              {IS_SERVER && group("This site")}
+              {nav(home, "home", "Home", true)}
+              {nav("/gst/compare", "columns", "Compare")}
+              {nav("/gst/returns", "calendar", "Returns")}
             </>
           )}
-          <div className="mt-3" />
+          <div className="mt-auto" />
           {boot?.server_url && external(boot.server_url, "pair", "Group dashboard", true)}
           {external(settingsRoute(boot), "settings", "Settings")}
         </nav>

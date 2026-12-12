@@ -8,7 +8,7 @@ import { ago, short } from "../../format";
 import { Message } from "../../Layout";
 import { getGrid, type CellStatus, type GridCell, type GridCompany } from "../../gst/api";
 import { useGstLoad } from "../../gst/fresh";
-import { AREAS, AREA_LABEL, BADGE, GSTR1_TONE, GSTR3B_TONE, count, periodLabel, rupees, taxOf } from "../../gst/format";
+import { AREAS, AREA_LABEL, BADGE, DROPPED_AREAS, GSTR1_TONE, GSTR3B_TONE, count, periodLabel, rupees, taxOf } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
 import { PageHead } from "../../gst/ui";
 
@@ -160,7 +160,7 @@ function CellChip({ cell, href, strong, returns }: { cell: GridCell | null; href
   ) : null;
   if (!cell || cell.status === "none") return <><span className="block h-7 rounded border border-dashed border-line/70" />{bars}</>;
   const areaLines = Object.entries(cell.areas ?? {})
-    .filter(([, n]) => n.red || n.amber || n.explained)
+    .filter(([a, n]) => !DROPPED_AREAS.has(a) && (n.red || n.amber || n.explained))
     .map(([a, n]) => `${AREA_LABEL[a] ?? a}: red ${n.red} · amber ${n.amber}${n.explained ? ` · explained ${n.explained}` : ""}`);
   const title = [
     `${periodLabel(cell.period)}: ${LABEL[cell.status] ?? cell.status}`,

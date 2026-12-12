@@ -1,5 +1,6 @@
 // Small building blocks of the GST pages: badges, dialogs, tiles and the period and GSTIN pickers.
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
 import type { Boot, DrillRef, ReadyBoot, Tile } from "./api";
@@ -515,5 +516,155 @@ export function GstinChooser({ boot, title, onPick, note, noIsd = false }: {
         ))}
       </div>
     </section>
+  );
+}
+
+// More menu: the secondary actions of a card or a row ---------------------------------------------------------------
+export interface MoreItem {
+  key: string;
+  label: ReactNode;
+  /** A page of the section. */
+  to?: string;
+  /** Elsewhere, such as a document in Desk: opens in a new tab. */
+  href?: string;
+  onSelect?: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+  title?: string;
+}
+
+/** "More": a button that opens a short list of links and actions under it (above it near the bottom of the
+ * screen). Escape, a click elsewhere, a scroll or a resize closes it; arrows move between its items. Nothing shows
+ * when no item is given. */
+export function MoreMenu({ items, label = "More", iconOnly = false, className = "" }: {
+  items: (MoreItem | null | false | undefined | "" | 0)[]; label?: string; iconOnly?: boolean; className?: string;
+}) {
+  const list = items.filter(Boolean) as MoreItem[];
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<{ top?: number; bottom?: number; right: number } | null>(null);
+  const id = useId();
+
+  useLayoutEffect(() => {
+    if (!open || !button.current) return;
+    const r = button.current.getBoundingClientRect();
+    const right = Math.max(8, window.innerWidth - r.right);
+    const below = window.innerHeight - r.bottom;
+    setPlace(below < 240 && r.top > below ? { bottom: window.innerHeight - r.top + 4, right } : { top: r.bottom + 4, right });
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    menu.current?.querySelector<HTMLElement>("[role=menuitem]:not([aria-disabled=true])")?.focus();
+    const close = () => setOpen(false);
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!menu.current?.contains(t) && !button.current?.contains(t)) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        close();
+        button.current?.focus();
+      }
+    };
+    const onScroll = (e: Event) => {
+      if (!menu.current?.contains(e.target as Node)) close();
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [open]);
+  if (!list.length) return null;
+
+  const onMenuKey = (e: ReactKeyboardEvent) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const nodes = [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]:not([aria-disabled=true])") ?? [])];
+    const at = nodes.indexOf(document.activeElement as HTMLElement);
+    nodes[(at + (e.key === "ArrowDown" ? 1 : nodes.length - 1)) % nodes.length]?.focus();
+  };
+  const itemClass = (item: MoreItem) => `flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors ${
+    item.disabled ? "cursor-not-allowed text-ink-3" : item.danger ? "text-rose-700 hover:bg-rose-50 focus:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-500/10 dark:focus:bg-rose-500/10"
+      : "text-ink hover:bg-sunken focus:bg-sunken"} focus:outline-none`;
+  const done = () => setOpen(false);
+
+  return (
+    <>
+      <button ref={button} type="button" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
+        onClick={(e) => { e.stopPropagation(); setOpen(!open); }} title={label}
+        className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-ink-2 hover:bg-sunken hover:text-ink ${open ? "bg-sunken text-ink" : ""} ${className}`}>
+        <Icon name="more" className="h-4 w-4" />
+        {iconOnly ? <span className="sr-only">{label}</span> : <span>{label}</span>}
+      </button>
+      {open && place && createPortal(
+        <div ref={menu} id={id} role="menu" aria-label={label} onKeyDown={onMenuKey} onClick={(e) => e.stopPropagation()}
+          style={{ position: "fixed", top: place.top, bottom: place.bottom, right: place.right }}
+          className="z-[70] w-max min-w-[12rem] max-w-[calc(100vw-16px)] rounded-lg border border-line bg-surface p-1 shadow-pop">
+          {list.map((item) => {
+            if (item.disabled) {
+              return <span key={item.key} role="menuitem" aria-disabled="true" tabIndex={-1} title={item.title} className={itemClass(item)}>{item.label}</span>;
+            }
+            if (item.to) {
+              return <Link key={item.key} role="menuitem" to={item.to} title={item.title} className={itemClass(item)} onClick={done}>{item.label}</Link>;
+            }
+            if (item.href) {
+              return (
+                <a key={item.key} role="menuitem" href={item.href} target="_blank" rel="noreferrer" title={item.title} className={itemClass(item)} onClick={done}>
+                  {item.label}<Icon name="external" className="ml-auto h-3.5 w-3.5 text-ink-3" />
+                </a>
+              );
+            }
+            return (
+              <button key={item.key} type="button" role="menuitem" title={item.title} className={itemClass(item)}
+                onClick={() => { done(); item.onSelect?.(); }}>
+                {item.label}
+              </button>
+            );
+          })}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+}
+
+// Count chips: counts that filter in one click ------------------------------------------------------------------
+export interface CountChip<T extends string> {
+  key: T;
+  label: string;
+  /** Undefined while it loads; null for none shown. */
+  count?: number | null;
+  /** Colours the count when it is not zero. */
+  tone?: Tone;
+  title?: string;
+}
+
+/** "Missing in portal 9": each chip a filter, one click on, one click off. The same style on every page. */
+export function CountChips<T extends string>({ chips, value, onChange, label }: {
+  chips: CountChip<T>[]; value: T | ""; onChange: (key: T | "") => void; label: string;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={label}>
+      {chips.map((c) => {
+        const active = c.key === value;
+        const toned = !active && c.tone && c.count ? BADGE[c.tone] : "";
+        return (
+          <button key={c.key} type="button" aria-pressed={active} title={c.title} onClick={() => onChange(active ? "" : c.key)}
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-inset transition-colors ${
+              active ? "bg-accent text-white ring-accent" : toned || "bg-surface text-ink-2 ring-line hover:bg-sunken hover:text-ink"}`}>
+            {c.label}
+            {c.count !== null && <span className="tabular-nums opacity-90">{c.count === undefined ? "…" : count(c.count)}</span>}
+          </button>
+        );
+      })}
+    </div>
   );
 }
