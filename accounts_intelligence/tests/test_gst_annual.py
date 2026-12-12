@@ -18,7 +18,7 @@ FY = "2026-2027"
 TODAY = "2026-12-12"
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 LINE_KEYS = {"key", "label", "taxable", "igst", "cgst", "sgst", "cess", "source", "manual"}
-RESULT_KEYS = {"gstin", "fy", "computed_on", "tables", "gstr9c", "checks", "complete", "missing", "tolerance"}
+RESULT_KEYS = {"gstin", "fy", "computed_on", "tables", "gstr9c", "checks", "check_states", "complete", "missing", "tolerance"}
 
 
 def fixture(*path):
@@ -694,6 +694,26 @@ class TestChecksAndAPI(SalesCreditCase):
 		self.assertIn("5R", self.checks(result))  # turnover does not come from the register
 		self.assertTrue(any("before the start period" in m for m in result["missing"]))
 		self.assertEqual(result["tolerance"], 1)
+
+	def test_every_check_has_a_state_and_one_not_made_is_not_known(self):
+		"""Round 3, B11: a check that could not be made is "not known" with why, never counted as fine (no issue is not
+		"ok"); the March close step is not done while one is not known."""
+		frappe.db.set_single_value(gst.SETTINGS, "gst_start_period", "102026")
+		self.file_year()
+		result = self.compute(today="2027-12-31")
+		states = {c["check"]: c for c in result["check_states"]}
+		self.assertEqual(set(states), {"6J", "4N-9", "8D", "9", "5R", "12F"})
+		for check in ("6J", "12F"):
+			self.assertEqual(states[check]["state"], "not known")
+			self.assertIn("start period", states[check]["why"])
+		self.assertEqual(states["8D"]["state"], "not known")  # GSTR-2B of the year not downloaded
+		self.assertIn("GSTR-2B", states["8D"]["why"])
+		self.assertEqual((states["4N-9"]["state"], states["4N-9"]["why"]), ("differs", None))
+		self.assertTrue(all(c["code"] in ("Y1", "Y2") for c in states.values()))
+		from accounts_intelligence.gst.annual import year
+
+		state = year.state(COMPANY_GSTIN, 2026)
+		self.assertEqual({c["check"] for c in state["not_known"]}, {"6J", "8D", "12F"})
 
 	def test_no_y1_while_a_return_is_missing(self):
 		self.gstr3b("112026")

@@ -100,6 +100,22 @@ class TestSuppliersRound3(SupplierCase):
 		self.assertEqual(row["supplier_name"], "Portal Only Traders")
 
 
+	def test_a_supplier_period_not_judged_is_not_known_never_ok(self):
+		"""Round 3, B11: a supplier whose GSTR-3B for a period could not be judged yet (GSTR-2A not downloaded late
+		enough) reads "unknown", never "ok"."""
+		self.from_2a(gstr_3b_filled=0, sup_return_period="052026")
+		self.log("052026", "2026-07-20 10:00:00")  # before 24 July: cannot be told
+		_data, row = self.row()
+		self.assertEqual((row["gstr3b_not_filed"], row["gstr3b_not_known"], row["state"]), (0, 1, "unknown"))
+		frappe.db.set_value("GSTR Import Log", {"gstin": COMPANY_GSTIN, "return_period": "052026"},
+							"last_updated_on", "2026-07-25 10:00:00")  # fmt: skip
+		_data, row = self.row()
+		self.assertEqual((row["gstr3b_not_filed"], row["gstr3b_not_known"], row["state"]), (1, 0, "amber"))
+		frappe.db.set_single_value(gst.SETTINGS, "gst_download_2a", 0)
+		data, row = self.row()
+		self.assertIsNone(row["gstr3b_not_known"] if row else None)
+
+
 class TestSuppliers(SupplierCase):
 	def test_a1_gstin_cancelled_on_or_before_the_invoice_date(self):
 		bill = self.bill()

@@ -89,6 +89,7 @@ def _view(gstin: str, year: int, doc) -> dict:
 		"tables": {},
 		"gstr9c": {},
 		"checks": [],
+		"check_states": [],
 		"complete": False,
 		"missing": [NEVER],
 		"tolerance": gst.tolerance(),  # what the checks and the page take as a difference
@@ -97,26 +98,28 @@ def _view(gstin: str, year: int, doc) -> dict:
 		return result
 	from accounts_intelligence.gst import issues as registry
 
-	tables, gstr9c_tables, found = _assembled(gstin, year, doc)
+	tables, gstr9c_tables, found, states = _assembled(gstin, year, doc, with_states=True)
 	result.update(
 		computed_on=str(doc.computed_on),
 		tables=tables,
 		gstr9c=gstr9c_tables,
 		checks=registry.with_reviews([registry.normalise(item) for item in found]),
+		check_states=states,
 		complete=bool(doc.complete),
 		missing=_json(doc.missing) or [],
 	)
 	return result
 
 
-def _assembled(gstin: str, year: int, doc) -> tuple[dict, dict, list[dict]]:
-	"""(GSTR-9 tables, GSTR-9C tables, the year's checks) of a stored year."""
+def _assembled(gstin: str, year: int, doc, with_states: bool = False) -> tuple:
+	"""(GSTR-9 tables, GSTR-9C tables, the year's checks[, every check's state]) of a stored year."""
 	stored = _json(doc.tables) or {}
 	manual = _json(doc.manual) or {}
 	tables, values = gstr9.assemble(stored.get("gstr9"), manual)
 	gstr9c_tables = gstr9c.assemble(stored.get("gstr9c"), values, manual)
 	facts = (stored.get("gstr9") or {}).get("facts") or {}
-	return tables, gstr9c_tables, checks(gstin, year, doc.name, values, gstr9c_tables, facts)
+	found, states = judge(gstin, year, doc.name, values, gstr9c_tables, facts)
+	return (tables, gstr9c_tables, found, states) if with_states else (tables, gstr9c_tables, found)
 
 
 # ── checks Y1, Y2 ───────────────────────────────────────────────────────────
@@ -143,7 +146,42 @@ def _known(values: dict | None, columns=HEADS) -> bool:
 	return bool(values) and all(values.get(c) is not None for c in columns)
 
 
+# Why a check could not be made, by the fact it needs (round 3, B11: not known, never fine).
+NEEDS = {
+	"register": "the claim and reversal registers start after April of the year (the GST start period)",
+	"3b:4": "a GSTR-3B Table 4 of the year is not here",
+	"3b:6.1": "a GSTR-3B Table 6.1 of the year is not here",
+	"3b:3.1d": "a GSTR-3B Table 3.1(d) of the year is not here",
+	"gstr1": "a GSTR-1 of the year is not here with its figures",
+	"2b": "a month's GSTR-2B of the year is not downloaded",
+	"over": "the year is not over",
+}
+CHECKS = (("Y1", "6J", ("register", "3b:4")), ("Y1", "4N-9", ("gstr1", "3b:6.1", "3b:3.1d")), ("Y1", "8D", ("2b", "3b:4")),
+		  ("Y1", "9", ("3b:6.1",)), ("Y2", "5R", ("over", "gstr1", "3b:3.1d")), ("Y2", "12F", ("register", "over", "3b:4")))  # fmt: skip
+
+
+def check_states(found: list[dict], facts: dict, unknown: set) -> list[dict]:
+	"""Every check of the year, {code, check, state, why}: "differs" (an issue is raised), "ok", or "not known" with why
+	(a fact it needs is missing, or a line it reads could not be worked out)."""
+	raised = {i["document"] for i in found}
+	out = []
+	for code, check, needs in CHECKS:
+		lacking = [NEEDS[n] for n in needs if not facts.get(n)]
+		if check in raised:
+			out.append({"code": code, "check": check, "state": "differs", "why": None})
+		elif lacking or check in unknown:
+			why = "; ".join(lacking) or "a line it compares could not be worked out"
+			out.append({"code": code, "check": check, "state": "not known", "why": why[0].upper() + why[1:] + "."})
+		else:
+			out.append({"code": code, "check": check, "state": "ok", "why": None})
+	return out
+
+
 def checks(gstin: str, year: int, name: str, values: dict, gstr9c_tables: dict, facts: dict) -> list[dict]:
+	return judge(gstin, year, name, values, gstr9c_tables, facts)[0]
+
+
+def judge(gstin: str, year: int, name: str, values: dict, gstr9c_tables: dict, facts: dict) -> tuple[list, list]:
 	"""Y1: GSTR-9 tables that disagree with the year's returns (6J; 4N against Table 9's tax payable; 8D below nil;
 	Table 9 payable not paid) and Y2: GSTR-9C unreconciled turnover (5R) or ITC (12F), each judged only when every
 	return its figures come from is here (else the year's missing list says what is not); 6J and 12F also only when
@@ -155,18 +193,22 @@ def checks(gstin: str, year: int, name: str, values: dict, gstr9c_tables: dict, 
 	section = "earlier" if periods.today() > due_date(year) else "current"
 	common = {"section": section, "reference_doctype": DOCTYPE, "reference_name": name}
 	period = f"03{year + 1}"
-	found = []
+	found, unknown = [], set()
 
 	def add(code, key, message, action, amounts):
 		found.append(issue(code, gstin, period, message, action, document=key, amounts=amounts, **common))
 
 	gap = values.get("6J")
+	if not _known(gap):
+		unknown.add("6J")
 	if facts.get("register") and facts.get("3b:4") and _known(gap) and _off(gap, tolerance):
 		add("Y1", "6J", f"{label}: 6J — the year's ITC by the register and 4(D)(1) (6I) differs from ITC availed in its "
 			f"GSTR-3B returns (6A2): {_heads_text(gap)}.",
 			"Find the periods whose claims differ (the GSTR-3B tie-out), and items blocked under 17(5) filed net in 4(A); "
 			"report the figures the returns show, or explain.", gap)  # fmt: skip
 	outward, payable = values.get("4N"), values.get("9-payable")
+	if not (_known(outward) and _known(payable)):
+		unknown.add("4N-9")
 	if facts.get("gstr1") and facts.get("3b:6.1") and facts.get("3b:3.1d") and _known(outward) and _known(payable):
 		diff = _minus(outward, payable)
 		if _off(diff, tolerance):
@@ -175,6 +217,8 @@ def checks(gstin: str, year: int, name: str, values: dict, gstr9c_tables: dict, 
 				"Pay tax declared in GSTR-1 above GSTR-3B through DRC-03 (with interest), or explain the difference.",
 				diff)  # fmt: skip
 	short = values.get("8D")
+	if not _known(short):
+		unknown.add("8D")
 	if facts.get("2b") and facts.get("3b:4") and _known(short):
 		over = {h: min(flt(short.get(h)), 0.0) for h in HEADS}
 		if _off(over, tolerance):
@@ -182,17 +226,23 @@ def checks(gstin: str, year: int, name: str, values: dict, gstr9c_tables: dict, 
 				"Check each claim against GSTR-2B: reverse credit with no supplier document (DRC-03), or explain.",
 				over)  # fmt: skip
 	unpaid = values.get("9-unpaid")
+	if not _known(unpaid):
+		unknown.add("9")
 	if facts.get("3b:6.1") and _known(unpaid) and _off(unpaid, tolerance):
 		add("Y1", "9", f"{label}: Table 9 tax payable differs from what was paid in cash and through ITC, payable − paid: "
 			f"{_heads_text(unpaid)}.",
 			"Pay what is short through DRC-03 (with interest), or explain.", unpaid)  # fmt: skip
 	turnover_side = facts.get("over") and facts.get("gstr1") and facts.get("3b:3.1d")
 	five = {line["key"]: line for line in gstr9c_tables.get("5") or []}.get("5R")
+	if not five or five["taxable"] is None:
+		unknown.add("5R")
 	if turnover_side and five and five["taxable"] is not None and abs(flt(five["taxable"])) >= tolerance:
 		add("Y2", "5R", f"GSTR-9C {fy} of {gstin}: turnover per books after adjustments (5P) differs from GSTR-9 (5Q) by "
 			f"{gst.money(flt(five['taxable']))} (5R).",
 			"Type the adjustments that explain it (5B–5O), or explain the rest.", {})  # fmt: skip
 	twelve = {line["key"]: line for line in gstr9c_tables.get("12") or []}.get("12F")
+	if not _known(twelve):
+		unknown.add("12F")
 	if (
 		facts.get("register")
 		and facts.get("over")
@@ -203,7 +253,7 @@ def checks(gstin: str, year: int, name: str, values: dict, gstr9c_tables: dict, 
 		add("Y2", "12F", f"GSTR-9C {fy} of {gstin}: ITC per books (12D) differs from ITC claimed in GSTR-9 (12E): "
 			f"{_heads_text(twelve)} (12F).",
 			"Type ITC booked in other years (12B, 12C), or explain the rest.", {h: twelve[h] for h in HEADS})  # fmt: skip
-	return found
+	return found, check_states(found, facts, unknown)
 
 
 def issues(gstin: str | None = None) -> list[dict]:
@@ -237,13 +287,14 @@ def state(gstin: str, year: int) -> dict:
 	name = name_of(gstin, year)
 	doc = frappe.get_doc(DOCTYPE, name) if frappe.db.exists(DOCTYPE, name) else None
 	result = {"fy": fy_label(year), "due": due_date(year), "computed": False, "complete": False, "missing": [],
-			  "open": []}  # fmt: skip
+			  "open": [], "not_known": []}  # fmt: skip
 	if not doc or not doc.computed_on:
 		return result
-	found = registry.with_reviews([registry.normalise(i) for i in _assembled(gstin, year, doc)[2]])
+	_tables, _9c, found, states = _assembled(gstin, year, doc, with_states=True)
+	found = registry.with_reviews([registry.normalise(i) for i in found])
 	result.update(
 		computed=True, complete=bool(doc.complete), missing=_json(doc.missing) or [],
-		open=[i for i in found if not i["explained"]],
+		open=[i for i in found if not i["explained"]], not_known=[c for c in states if c["state"] == "not known"],
 	)  # fmt: skip
 	return result
 

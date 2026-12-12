@@ -465,7 +465,12 @@ def annual_step(ctx):
 	if not state["complete"]:
 		first = state["missing"][0] if state["missing"] else ""
 		return _step(ctx, "annual", 9, title, NA, 0, f"{head} Not final yet: {first}", "annual", fy=fy)
-	return _step(ctx, "annual", 9, title, DONE, 0, f"{head} Complete, no check open.", "annual", fy=fy)
+	if state.get("not_known"):
+		# a check that could not be made is not known, never fine (round 3, B11)
+		names = "; ".join(f"{c['check']}: {c['why'].rstrip('.')}" for c in state["not_known"])
+		return _step(ctx, "annual", 9, title, NA, 0, f"{head} Complete, no check open; not known: {names}.", "annual",
+					 fy=fy)  # fmt: skip
+	return _step(ctx, "annual", 9, title, DONE, 0, f"{head} Complete, every check made, none open.", "annual", fy=fy)
 
 
 STEPS = [portal_step, matched_step, ims_step, claims_step, others_step, filed_step, tieout_step, sales_step, gstr1_step,

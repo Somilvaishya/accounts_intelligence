@@ -102,10 +102,10 @@ def _documents(gstins, supplier_gstins) -> tuple[set, set]:
 	return linked, keys
 
 
-def _not_filed(gstins, got) -> tuple[list, int]:
-	"""(supplier periods GSTR-2A shows not filed, judged from a late enough download; how many could not be judged)."""
+def _not_filed(gstins, got) -> tuple[list, list]:
+	"""(supplier periods GSTR-2A shows not filed, judged from a late enough download; those that could not be judged)."""
 	start = periods.key(gst.start_period())
-	found, unknown = [], 0
+	found, unknown = [], []
 	for row in frappe.db.sql(
 		"""
 		select company_gstin, supplier_gstin, sup_return_period, max(ifnull(gstr_3b_filled, 0)) as filed,
@@ -127,7 +127,7 @@ def _not_filed(gstins, got) -> tuple[list, int]:
 			row.downloaded_on = got[(row.company_gstin, period)]
 			found.append(row)
 		else:
-			unknown += 1
+			unknown.append(row)
 	return found, unknown
 
 
@@ -142,14 +142,15 @@ def work_out(gstins, today=None) -> frappe._dict:
 	today = _today(today)
 	gstins = list(gstins)
 	on = gstr2a.switched_on()
-	result = frappe._dict(on=on, bills=[], not_filed=[], unknown_periods=0, cancellations={})
+	result = frappe._dict(on=on, bills=[], not_filed=[], not_judged=[], unknown_periods=0, cancellations={})
 	if not gstins:
 		return result
 	with periods.cached():
 		loaded = _bills(gstins)
 		got = gstr2a.downloads(gstins) if on else {}
 		if on:
-			result.not_filed, result.unknown_periods = _not_filed(gstins, got)
+			result.not_filed, result.not_judged = _not_filed(gstins, got)
+			result.unknown_periods = len(result.not_judged)
 		suppliers = {b.supplier_gstin for b in loaded.values()} | {r.supplier_gstin for r in result.not_filed}
 		result.cancellations = _cancellations(suppliers)
 		linked, keys = _documents(gstins, suppliers) if on else (set(), set())
@@ -274,6 +275,7 @@ def view(gstin: str | None = None, today=None) -> dict:
 				"supplier_gstin": supplier_gstin, "supplier": supplier, "supplier_name": None, "bills": 0, "claimed_tax": 0.0,
 				"cancelled_on": str(cancelled_on) if cancelled_on else None, "a1": 0, "a1_unknown": 0, "a1_explained": 0,
 				"not_in_gstr1": 0 if on else None, "gstr3b_not_filed": 0 if on else None, "not_known": 0 if on else None,
+				"gstr3b_not_known": 0 if on else None,
 				"periods": set(), "bills_by_period": {}, "open_by_period": {},
 			}  # fmt: skip
 		row = rows[supplier_gstin]
@@ -302,6 +304,8 @@ def view(gstin: str | None = None, today=None) -> dict:
 				row["not_known"] += 1
 	for period in found.not_filed:
 		row_of(period.supplier_gstin, supplier_name=period.supplier_name)["gstr3b_not_filed"] += 1
+	for period in found.not_judged:  # GSTR-2A not downloaded late enough to tell: not known, never fine
+		row_of(period.supplier_gstin, supplier_name=period.supplier_name)["gstr3b_not_known"] += 1
 	# the Supplier's own name where a bill did not carry it
 	unnamed = {r["supplier"] for r in rows.values() if r["supplier"] and not r["supplier_name"]}
 	names = dict(
@@ -322,7 +326,7 @@ def _state(row, on) -> str:
 		return "cancelled"
 	if row["a1_unknown"] or (on and (row["not_in_gstr1"] or row["gstr3b_not_filed"])):
 		return "amber"
-	if not on or row["not_known"]:
+	if not on or row["not_known"] or row["gstr3b_not_known"]:
 		return "unknown"
 	return "ok"
 
