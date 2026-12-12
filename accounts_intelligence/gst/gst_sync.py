@@ -14,6 +14,7 @@ The server replaces the company's rows with each send, and refuses rows for any 
 
 import hashlib
 import json
+import re
 from datetime import date
 
 import frappe
@@ -35,6 +36,7 @@ MAX_SUMMARY = 60 * MONTHS
 MAX_BYTES = 900_000
 HEADS = bills.HEADS
 TIE = {None, "Awaiting filed data", "Unreadable", "Gap", "Tied", "Explained", "Reopened"}
+MISSING_CODE = re.compile(r"D[1-9][0-9]?")
 # Issue areas, in the Issues page's order; "data" is missing data (D-codes), counted apart from the rest.
 AREAS = ("itc", "reversal", "suppliers", "sales", "liability", "jobwork", "isd", "tdstcs", "annual", "data")
 GSTR1_STATUSES = {None, *gstr1.UNFILED, gstr1.FILED_NO_DATA, gstr1.TIES, gstr1.DIFFERS, gstr1.NOT_COMPUTED}
@@ -287,7 +289,8 @@ def _summary_row(entity, row, received) -> dict:
 	if gstin[2:12] != entity:
 		raise ValueError(f"GSTIN {gstin} is not of this company's PAN")
 	period = _period(row["period"])
-	codes = [c for c in row.get("missing") or [] if isinstance(c, str) and len(c) == 2 and c[0] == "D"]
+	# every missing-data code, D1 to D13 today (round 3, R6: two characters dropped D10–D13); a newer site's too
+	codes = [c for c in row.get("missing") or [] if isinstance(c, str) and MISSING_CODE.fullmatch(c)]
 	if row.get("tie") not in TIE:
 		raise ValueError("tie-out status is not allowed")
 	data = {

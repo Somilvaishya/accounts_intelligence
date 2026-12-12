@@ -356,6 +356,11 @@ class TestStore(ServerCase):
 		self.assertEqual((data["gstr1"], data["gstr3b"], data["reversals_due"]), (None, None, None))
 		self.assertEqual((data["red"], data["missing"]), (1, ["D1"]))
 
+	def test_every_missing_data_code_is_kept(self):
+		"""Round 3, R6: D10–D13 are missing-data codes as D1–D9 are; anything not D and a number is dropped."""
+		data = self._stored(missing=["D1", "D10", "D13", "D9", "X1", "D", "Dx", "D1a", "D123", "D1\n", 5, None, "D10"])
+		self.assertEqual(data["missing"], ["D1", "D10", "D13", "D9"])
+
 	def test_bad_area_counts_and_statuses_are_refused(self):
 		"""M12 Task 2: never trust the client: a count that is negative, not a whole number, text or a flag; areas
 		or an area that is not a mapping; a status outside the GSTR-1 / GSTR-3B lists."""
