@@ -290,6 +290,8 @@ scheduler_events = {
 		"*/10 * * * *": ["accounts_intelligence.gst.coupling.scheduled_sweep"],
 		# Follow asked-for GSTR-2B regenerations and download when ready (gst/pull.py).
 		"*/2 * * * *": ["accounts_intelligence.gst.pull.poll_regenerations"],
+		# The GST pages' answers due to be worked out again once their 120 s debounce is up (gst/fresh.py).
+		"* * * * *": ["accounts_intelligence.gst.fresh.sweep"],
 	},
 	# GST portal pulls through India Compliance, when "Pull from GST Portal" is on (gst/pull.py).
 	"hourly_long": ["accounts_intelligence.gst.pull.scheduled_pull"],
@@ -393,8 +395,10 @@ doc_events = {
 	},
 	# India Compliance's filing status of a return.
 	"GST Return Log": {"on_update": _GST_CACHE, "on_trash": _GST_CACHE},
-	# Accounts Intelligence's own GST records and settings.
+	# Accounts Intelligence's own GST records and settings; India Compliance's GST Settings (its accounts feed the
+	# credit ledger and the books' tax heads): a save makes every GST page's stored answer one of the past.
 	"Accounts Intelligence Settings": {"on_update": "accounts_intelligence.gst.cache.on_settings_change"},
+	"GST Settings": {"on_update": "accounts_intelligence.gst.cache.on_settings_change"},
 	"Accounts Intelligence GST Period": _GST_CACHE_RECORD_EVENTS,
 	"Accounts Intelligence GST Return": _GST_CACHE_RECORD_EVENTS,
 	"Accounts Intelligence GST Annual": _GST_CACHE_RECORD_EVENTS,

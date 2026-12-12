@@ -7,7 +7,11 @@ register correction          both of the above (apply_fix)
 
 Every GET a GST page loads is served cache-first (gst/fresh.py, @fresh.cached: its check runs before the cache is
 read; refresh=1 works it out now), but bill_detail, match_candidates and fix_suggestion (one record or period, read
-just before a write), dashboard_boot (the user's own rights) and the CSV downloads, which are worked out live.
+just before a write), dashboard_boot (the user's own rights) and the CSV downloads, which are worked out live. A cached
+answer whose figures a confirmation shows right before a write takes live=1 (@fresh.cached(live=True): worked out in
+the request, never stored): table4 (Claim all ready), ims_rows (the IMS upload's waiting count), reversals and rule42
+(a reversal's or a reclaim's amount), gstr3b_periods (the open periods a reversal may be posted in) and credit_ledger
+(the opening its form starts from).
 """
 
 import re
@@ -329,7 +333,7 @@ def bill_detail(doctype: str, name: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
-@fresh.cached(_view_own)
+@fresh.cached(_view_own, live=True)
 def table4(gstin: str, period: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
@@ -481,7 +485,7 @@ def _inward_gstin(inward: str) -> str:
 
 
 @frappe.whitelist(methods=["GET"])
-@fresh.cached(_view_own)
+@fresh.cached(_view_own, live=True)
 def ims_rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
@@ -631,7 +635,7 @@ def sales_checks(gstin: str | None = None, code: str | None = None) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
-@fresh.cached(_view_any)
+@fresh.cached(_view_any, live=True)
 def gstr3b_periods(gstin: str | None = None) -> list:
 	"""Every GSTR-3B period from the start period, newest first: status, due date, days late, every table's books
 	against filed, interest and late fee due against paid."""
@@ -657,7 +661,7 @@ def gstr3b_prepare(gstin: str, period: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
-@fresh.cached(_view_own)
+@fresh.cached(_view_own, live=True)
 def credit_ledger(gstin: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
@@ -724,7 +728,7 @@ def set_filed_tables(gstin: str, period: str, tables: str | dict) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
-@fresh.cached(_view_own)
+@fresh.cached(_view_own, live=True)
 def rule42(gstin: str, fy: str) -> dict:
 	"""Rules 42 / 43 for one GSTIN and financial year ("2026-2027"): every period's common credit, exempt and total
 	turnover, ratio, required, booked and difference, the annual true-up, and whether the rules apply."""
@@ -737,7 +741,7 @@ def rule42(gstin: str, fy: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
-@fresh.cached(_view_any)
+@fresh.cached(_view_any, live=True)
 def reversals(gstin: str | None = None, rule: str | None = None, state: str | None = "all") -> dict:
 	"""Every reversal due, booked, reclaim due or reclaimed (Rules 37, 37A, 42 / 43) and the 17(5) credit India Compliance
 	books itself: {"rows", "counts", "notes"}."""
