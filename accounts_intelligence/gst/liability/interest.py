@@ -44,6 +44,13 @@ BAND_FREE_DAYS = min(CAPS.values()) // PER_DAY
 OK, SHORT, CANNOT, NA = "ok", "short", "cannot compute", "na"
 NO_BAND = "The aggregate turnover band is not set (Accounts Intelligence Settings): the late fee cap depends on it."
 CRORE = 10_000_000
+# round 3, R10: a quarterly filer (QRMP) pays months 1 and 2 by PMT-06 deposits by the 25th of the next month; the app
+# does not see them. Tax deposited before the return's due date and debited at filing owes no interest (rule 88B(1)),
+# so the interest on the whole cash tax from the due date is the most the late return can cost.
+QRMP_NOTE = (
+	"A quarterly filer's monthly deposits (PMT-06) by the 25th are not known here: this is the most the late return can "
+	"cost in interest; what was deposited before the due date owes none."
+)
 
 
 def band_of(turnover: float) -> str:
@@ -337,6 +344,8 @@ def dues(gstin: str, period: str, filed: dict | None, due_on, filed_on, day=None
 	interest = interest_of(filed, days)
 	if interest["state"] in (OK, SHORT):
 		interest = _settle(gstin, period, interest)
+	if days and periods.is_quarterly(gstin, period):
+		interest["note"] = QRMP_NOTE
 	late_fee = late_fee_of(gstin, period, filed, days)
 	gstr1 = gstr1_late_fee(gstin, period, filed)
 	if gstr1:
@@ -369,6 +378,8 @@ def issues_of(gstin: str, period: str, row: dict, reference: tuple[str, str]) ->
 		if code == "L3":
 			where = f" (in GSTR-3B {', '.join(value['settled_in'])})" if value.get("settled_in") else ""
 			paid_text = f"paid against it {gst.money(sum(paid.values()))}{where}"
+			if value.get("note"):
+				severity = "amber"  # R10: a quarterly filer's interest is the most it can be, not known short
 			if not value.get("later_filed"):
 				# the portal puts the interest of a late return in the next return's 5.1: none is filed yet
 				severity = "amber"
@@ -382,7 +393,8 @@ def issues_of(gstin: str, period: str, row: dict, reference: tuple[str, str]) ->
 			issue(
 				code, gstin, period,
 				f"GSTR-3B {period} of {gstin} was filed {row['days_late']} days late: {LABELS[code].lower()} due "
-				f"{gst.money(sum(value['due'].values()))}, {paid_text} (short {gst.money(total)}).",
+				f"{gst.money(sum(value['due'].values()))}, {paid_text} (short {gst.money(total)})."
+				+ (f" {value['note']}" if code == "L3" and value.get("note") else ""),
 				action, severity=severity, section="earlier", reference_doctype=reference[0],
 				reference_name=reference[1], amounts=short, due=value["due"], paid=paid,
 			)

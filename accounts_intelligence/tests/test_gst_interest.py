@@ -185,6 +185,7 @@ class TestLateFeeAndInterest(LiabilityCase):
 		self.late_nov_then_dec(dec_interest={"cgst": 1000, "sgst": 1479.45})
 		value = gstr3b.row_of(COMPANY_GSTIN, PERIOD)["interest"]
 		self.assertEqual((value["state"], value["settled"]), ("short", heads(0, 1000, 1479.45)))
+		self.assertIsNone(value.get("note"))  # a monthly filer: no PMT-06 note (R10)
 		[item] = self.found("L3")
 		self.assertEqual((item["severity"], item["amounts"]), ("red", heads(0, 479.45, 0)))
 		self.assertIn("paid against it ₹2,479.45 (in GSTR-3B 122026)", item["message"])
@@ -203,3 +204,23 @@ class TestLateFeeAndInterest(LiabilityCase):
 		self.assertIn("GSTR-3B 122026", value["why"])
 		self.assertEqual(value["due"], heads(0, 1479.45, 1479.45))  # what is due is still shown
 		self.assertEqual(self.found("L3"), [])
+
+	# round 3, R10: a quarterly filer (QRMP) ---------------------------------------------------------
+	def test_quarterly_filer_interest_is_the_most_it_can_be_and_amber(self):
+		"""Monthly deposits (PMT-06) by the 25th of months 1 and 2 are not known here: the interest shown is the most the
+		late return can cost, and L3 is amber, never red."""
+		quarter, next_quarter = "122026", "032027"
+		self.sale(posting_date="2026-11-10")
+		self.file_3b(quarter, filing_date="2027-02-26", preference="Quarterly")  # due 24 Jan 2027: 33 days late
+		data = self.filed_from_books(quarter, late_fee={"cgst": 825, "sgst": 825})
+		data["tx_pmt"]["pdcash"][0].update(cpd=100000, spd=100000)
+		self.store(data, quarter)
+		self.file_3b(next_quarter, filing_date="2027-04-20", preference="Quarterly")
+		self.store(self.filed_from_books(next_quarter), next_quarter)  # nothing paid for it later either
+		value = gstr3b.row_of(COMPANY_GSTIN, quarter)["interest"]
+		self.assertEqual(value["state"], "short")
+		self.assertIn("PMT-06", value["note"])
+		self.assertIn("the most", value["note"])
+		[item] = self.found("L3", quarter)
+		self.assertEqual(item["severity"], "amber")
+		self.assertIn("PMT-06", item["message"])
