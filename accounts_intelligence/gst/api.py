@@ -752,9 +752,10 @@ def suppliers(gstin: str | None = None) -> dict:
 	GSTR-2A is off."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.other import suppliers as view
 
-	return view.view(gstin or None)
+	return breakup.mark_suppliers(view.view(gstin or None), gstin)
 
 
 @frappe.whitelist(methods=["GET"])
@@ -763,9 +764,10 @@ def tdstcs(gstin: str | None = None) -> list:
 	operators e-commerce sales went through."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.other import tdstcs as credits
 
-	return credits.rows(gstin or None)
+	return breakup.mark_tdstcs(credits.rows(gstin or None))
 
 
 @frappe.whitelist(methods=["GET"])
@@ -774,9 +776,10 @@ def isd(gstin: str | None = None) -> dict:
 	GSTR-2B against ISD Recipient Invoices booked)."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.other import isd as distribution
 
-	return distribution.view(gstin or None)
+	return breakup.mark_isd(distribution.view(gstin or None))
 
 
 @frappe.whitelist(methods=["GET"])
@@ -785,9 +788,10 @@ def jobwork(gstin: str | None = None) -> dict:
 	periods with movements and whether each is marked filed."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.other import itc04
 
-	return itc04.view(gstin or None)
+	return breakup.mark_jobwork(itc04.view(gstin or None))
 
 
 @frappe.whitelist(methods=["POST"])

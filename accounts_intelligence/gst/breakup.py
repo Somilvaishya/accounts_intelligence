@@ -1512,3 +1512,290 @@ def mark_rule42(result: dict, gstin: str, fy: str) -> dict:
 		annual["drill"] = {f: drill("rule42.annual", gstin, "", field=f, fy=fy)
 						   for f in ("common", "required") if annual.get(f) is not None}  # fmt: skip
 	return result
+
+
+# ── TDS / TCS, ISD, ITC-04, suppliers (gst/other/) ──────────────────────────
+
+
+def _tdstcs_row(ask, kind):
+	from accounts_intelligence.gst.other import tdstcs
+
+	if kind not in tdstcs.KINDS:
+		frappe.throw(_("{0} is not TDS or TCS.").format(kind))
+	found = next((r for r in tdstcs.work_out([ask.gstin]) if r["period"] == ask.period and r["kind"] == kind), None)
+	if not found:
+		frappe.throw(_("No {0} of {1} in {2}.").format(kind, ask.gstin, ask.period))
+	return found
+
+
+def inward_rows(gstin, filters: dict, note, signed=None) -> list:
+	"""GST Inward Supply documents of the GSTIN (portal data) matching filters, with their heads (signed(doc) -> sign)."""
+	docs = frappe.get_all(
+		"GST Inward Supply", filters={"company_gstin": gstin, **filters},
+		fields=["name", "bill_no", "bill_date", "supplier_name", "supplier_gstin", "doc_type", "igst", "cgst", "sgst", "cess"],
+		order_by="bill_date, name",
+	)  # fmt: skip
+	return [row("GST Inward Supply", d.name, d.bill_date, {h: abs(flt(d[h])) if signed else d[h] for h in HEADS}, note,
+				signed(d) if signed else 1, party=d.supplier_name, party_gstin=d.supplier_gstin, document_no=d.bill_no)
+			for d in docs]  # fmt: skip
+
+
+@figure("tdstcs.portal", "TDS / TCS credit on the portal", PORTAL, gstins="any", period="month")
+def tdstcs_portal(ask):
+	"""The period's TDS / TCS credit in GSTR-2A (kind in extra): each deductor's / operator's document."""
+	kind = ask.args.get("kind")
+	found = _tdstcs_row(ask, kind)
+	total = heads_of(_need(found["portal"], f"{kind} on the portal (GSTR-2A of {ask.period})"))
+	rows = inward_rows(ask.gstin, {"classification": kind, "is_downloaded_from_2a": 1, "sup_return_period": ask.period},
+					   f"{kind} credit in GSTR-2A {ask.period}")  # fmt: skip
+	return {"total": total, "rows": rows}
+
+
+@figure("tdstcs.books", "TDS / TCS receivable in the books", BOOKS, gstins="any", period="month")
+def tdstcs_books(ask):
+	"""Debits in the month to the kind's receivable accounts (Accounts Intelligence Settings), voucher by voucher: per
+	head when every account names its head, else the amount alone (in the value column)."""
+	from accounts_intelligence.gst.other import tdstcs
+
+	kind = ask.args.get("kind")
+	found = _tdstcs_row(ask, kind)
+	own = tdstcs.accounts().get(kind) or {}
+	if not own:
+		frappe.throw(_("No {0} receivable account is set in Accounts Intelligence Settings.").format(kind))
+	by_head = all(own.values())
+	accounts = own if by_head else dict.fromkeys(own)
+	start, end = periods.to_date(ask.period), getdate(get_last_day(periods.to_date(ask.period)))
+	rows = gl_rows(gst.site_company(), ask.gstin, accounts, start, end, f"{kind} receivable debited", field="debit")
+	total = heads_of(found["books"]) if by_head else {"taxable": flt(found["total"]["books"], 2)}
+	return {"total": total, "rows": rows}
+
+
+@figure("tdstcs.operator", "Sales through an e-commerce operator", BOOKS, gstins="any", period="month")
+def tdstcs_operator(ask):
+	"""An operator's line (etin, field in extra): the period's sales through it (sales_value) or its TCS credit on the
+	portal (credit)."""
+	found = _tdstcs_row(ask, "TCS")
+	etin, field = ask.args.get("etin"), ask.args.get("field")
+	operator = next((o for o in found["operators"] if o["etin"] == etin), None)
+	if not operator or field not in ("sales_value", "credit"):
+		frappe.throw(_("{0} is not an operator line of {1}.").format(etin, ask.period))
+	if field == "credit":
+		_need(operator["credit"], "The operator's TCS credit (GSTR-2A)")
+		rows = inward_rows(ask.gstin, {"classification": "TCS", "is_downloaded_from_2a": 1, "sup_return_period": ask.period,
+									   "supplier_gstin": etin}, f"TCS credit of {etin}")  # fmt: skip
+		return {"total": total_of(rows, HEADS), "rows": rows, "source": PORTAL}
+	start, end = periods.to_date(ask.period), getdate(get_last_day(periods.to_date(ask.period)))
+	values = frappe.get_all(
+		"Sales Invoice",
+		filters={"company": gst.site_company(), "company_gstin": ask.gstin, "docstatus": 1, "ecommerce_gstin": etin,
+				 "is_reverse_charge": 0, "posting_date": ["between", [start, end]]},
+		fields=["name", "posting_date", "customer_name", "billing_address_gstin", "base_net_total"],
+		order_by="posting_date, name",
+	)  # fmt: skip
+	rows = [row("Sales Invoice", v.name, v.posting_date, {"taxable": v.base_net_total}, f"Sold through {etin}",
+				party=v.customer_name, party_gstin=v.billing_address_gstin) for v in values]  # fmt: skip
+	return {"total": {"taxable": flt(operator["sales_value"], 2)}, "rows": rows}
+
+
+def _isd_distributor(ask) -> dict:
+	from accounts_intelligence.gst.other import isd
+
+	found = next((r for r in isd.distributor([ask.gstin]) if r["period"] == ask.period), None)
+	if not found:
+		frappe.throw(_("Nothing received or distributed by {0} in {1}.").format(ask.gstin, ask.period))
+	return found
+
+
+@figure("isd.received", "ISD credit received", BOOKS, gstins="isd", period="month")
+def isd_received(ask):
+	"""The tax on the ISD registration's Purchase Invoices posted in the month (all of it)."""
+	found = _isd_distributor(ask)
+	start, end = periods.to_date(ask.period), getdate(get_last_day(periods.to_date(ask.period)))
+	values = frappe.db.sql(
+		"""
+		select pi.name, pi.posting_date, sum(item.taxable_value) as taxable, sum(item.igst_amount) as igst,
+			sum(item.cgst_amount) as cgst, sum(item.sgst_amount) as sgst,
+			sum(ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0)) as cess
+		from `tabPurchase Invoice` pi
+		join `tabPurchase Invoice Item` item on item.parent = pi.name and item.parenttype = 'Purchase Invoice'
+		where pi.company = %(company)s and pi.company_gstin = %(gstin)s and pi.docstatus = 1
+			and pi.posting_date between %(start)s and %(end)s
+		group by pi.name, pi.posting_date order by pi.posting_date, pi.name
+		""",
+		{"company": gst.site_company(), "gstin": ask.gstin, "start": start, "end": end},
+		as_dict=True,
+	)
+	rows = [row("Purchase Invoice", v.name, v.posting_date, v, "Received by the ISD") for v in values]
+	return {"total": heads_of(found["received"]), "rows": rows}
+
+
+@figure("isd.distributed", "ISD credit distributed", BOOKS, gstins="isd", period="month")
+def isd_distributed(ask):
+	"""The ISD Distribution Invoices posted in the month (credit notes take away)."""
+	found = _isd_distributor(ask)
+	start, end = periods.to_date(ask.period), getdate(get_last_day(periods.to_date(ask.period)))
+	values = frappe.db.sql(
+		"""
+		select inv.name, inv.posting_date, inv.is_credit_note, sum(src.distributed_igst) as igst,
+			sum(src.distributed_cgst) as cgst, sum(src.distributed_sgst) as sgst,
+			sum(ifnull(src.distributed_cess, 0) + ifnull(src.distributed_cess_non_advol, 0)) as cess
+		from `tabISD Distribution Invoice` inv
+		join `tabISD Source Item` src on src.parent = inv.name and src.parenttype = 'ISD Distribution Invoice'
+		where inv.company = %(company)s and inv.company_gstin = %(gstin)s and inv.docstatus = 1
+			and inv.posting_date between %(start)s and %(end)s
+		group by inv.name, inv.posting_date, inv.is_credit_note order by inv.posting_date, inv.name
+		""",
+		{"company": gst.site_company(), "gstin": ask.gstin, "start": start, "end": end},
+		as_dict=True,
+	)
+	rows = [row("ISD Distribution Invoice", v.name, v.posting_date, {h: abs(flt(v[h])) for h in HEADS},
+				"ISD credit note" if v.is_credit_note else "Distributed", -1 if v.is_credit_note else 1) for v in values]  # fmt: skip
+	return {"total": heads_of(found["distributed"]), "rows": rows}
+
+
+def _isd_recipient(ask) -> dict:
+	from accounts_intelligence.gst.other import isd
+
+	found = next((r for r in isd.recipient([ask.gstin]) if r["period"] == ask.period), None)
+	if not found:
+		frappe.throw(_("No ISD credit of {0} in GSTR-2B {1}.").format(ask.gstin, ask.period))
+	return found
+
+
+@figure("isd.in_2b", "ISD credit in GSTR-2B", PORTAL, gstins="any", period="month")
+def isd_in_2b(ask):
+	"""ISD documents in the period's GSTR-2B (credit notes take away)."""
+	from accounts_intelligence.gst.other import isd
+
+	found = _isd_recipient(ask)
+	rows = inward_rows(ask.gstin, {"classification": ["in", list(isd.CLASSIFICATIONS)], "is_downloaded_from_2b": 1,
+								   "return_period_2b": ask.period}, f"ISD credit in GSTR-2B {ask.period}",
+					   signed=lambda d: -1 if d.doc_type == isd.CREDIT_NOTE else 1)  # fmt: skip
+	return {"total": heads_of(found["in_2b"]), "rows": rows}
+
+
+@figure("isd.booked", "ISD credit booked", BOOKS, gstins="any", period="month")
+def isd_booked(ask):
+	"""The submitted ISD Recipient Invoices linked to the period's GSTR-2B ISD documents (credit notes take away)."""
+	from accounts_intelligence.gst.other import isd
+
+	found = _isd_recipient(ask)
+	linked = frappe.get_all(
+		"GST Inward Supply",
+		filters={"company_gstin": ask.gstin, "classification": ["in", list(isd.CLASSIFICATIONS)], "is_downloaded_from_2b": 1,
+				 "return_period_2b": ask.period, "link_doctype": "ISD Recipient Invoice"},
+		pluck="link_name",
+	)  # fmt: skip
+	rows = []
+	if linked:
+		for v in frappe.db.sql(
+			"""
+			select inv.name, inv.posting_date, inv.is_credit_note, inv.party, inv.party_gstin, tax.gst_tax_type,
+				sum(tax.tax_amount) as amount
+			from `tabISD Recipient Invoice` inv
+			join `tabISD Tax Item` tax on tax.parent = inv.name and tax.parenttype = 'ISD Recipient Invoice'
+			where inv.name in %(names)s and inv.docstatus = 1
+			group by inv.name, inv.posting_date, inv.is_credit_note, inv.party, inv.party_gstin, tax.gst_tax_type
+			""",
+			{"names": list(set(linked))},
+			as_dict=True,
+		):
+			head = "cess" if v.gst_tax_type in ("cess", "cess_non_advol") else v.gst_tax_type
+			if head not in HEADS:
+				continue
+			amount = -abs(flt(v.amount)) if v.is_credit_note else flt(v.amount)
+			existing = next((r for r in rows if r["name"] == v.name), None)
+			if not existing:
+				existing = row("ISD Recipient Invoice", v.name, v.posting_date, {}, "Booked against GSTR-2B ISD credit",
+							   party=v.party, party_gstin=v.party_gstin)  # fmt: skip
+				rows.append(existing)
+			existing[head] = flt(existing[head] + amount, 2)
+	return {"total": heads_of(found["booked"]), "rows": rows}
+
+
+@figure("itc04.movements", "ITC-04 movements", BOOKS, gstins="any", period="text")
+def itc04_movements(ask):
+	"""The documents of an ITC-04 period (period: "H1 2026-27" or "2026-27"): goods sent to job workers (Table 4) and
+	received back (Table 5A), as India Compliance's ITC-04 queries select them."""
+	from accounts_intelligence.gst.other import itc04
+
+	if not itc04.parse(ask.period):
+		frappe.throw(_("{0} is not an ITC-04 period.").format(ask.period))
+	sent, received = itc04.movements()
+	start = periods.to_date(periods.fy_periods(gst.start_period())[0])
+	documents = [(r.invoice_type, r.invoice_no, r.company_gstin, getdate(r.posting_date), "Sent (Table 4)") for r in sent]
+	documents += [(d, n, g, on, "Received (Table 5A)") for d, n, g, on in received]
+	found = {}
+	for doctype, name, gstin, on, note in documents:
+		if gstin == ask.gstin and on >= start and itc04.period_of(gstin, on) == ask.period:
+			found.setdefault((doctype, name), (on, note))
+	rows = [row(doctype, name, on, {}, note) for (doctype, name), (on, note) in sorted(found.items(), key=lambda i: (i[1][0], i[0][1]))]
+	return {"total": {}, "rows": rows, "count": len(rows)}
+
+
+def _supplier_bills(ask) -> list:
+	from accounts_intelligence.gst.other import suppliers
+
+	supplier = ask.args.get("supplier")
+	if not supplier:
+		frappe.throw(_("Name the supplier GSTIN."))
+	found = suppliers._bills(ask.gstins)
+	return sorted((b for b in found.values() if b.supplier_gstin == supplier), key=lambda b: (b.posting_date, b.name))
+
+
+@figure("suppliers.claimed_tax", "Tax claimed on a supplier's bills", REGISTER, gstins="any", company=True, period="none")
+def suppliers_claimed(ask):
+	"""The supplier's bills claimed in the register (the Suppliers page's claimed tax): their ITC."""
+	found = [b for b in _supplier_bills(ask) if b.ai_itc_status == gst.STATUS_CLAIMED]
+	rows = bill_rows("Purchase Invoice", [b.name for b in found], note=lambda b: f"Claimed in {b.ai_itc_claimed_in}")
+	return {"total": total_of(rows, HEADS), "rows": rows}
+
+
+@figure("suppliers.bills", "A supplier's bills", REGISTER, gstins="any", company=True, period="none")
+def suppliers_bills(ask):
+	"""Every bill of the supplier the Suppliers page counts (claimed or not), with its ITC."""
+	found = _supplier_bills(ask)
+	rows = bill_rows("Purchase Invoice", [b.name for b in found],
+					 note=lambda b: f"Claimed in {b.ai_itc_claimed_in}" if b.ai_itc_status == gst.STATUS_CLAIMED else "Unclaimed")  # fmt: skip
+	return {"total": total_of(rows, HEADS), "rows": rows, "count": len(rows)}
+
+
+def mark_tdstcs(rows: list) -> list:
+	"""api.tdstcs: rows[].drill {portal, books} (each when known; the totals columns open the same), operators[].drill
+	{sales_value, credit}."""
+	for r in rows:
+		r["drill"] = {}
+		if r.get("portal") is not None:
+			r["drill"]["portal"] = drill("tdstcs.portal", r["gstin"], r["period"], kind=r["kind"])
+		if r.get("accounts_set") and (r.get("books") is not None or (r.get("total") or {}).get("books") is not None):
+			r["drill"]["books"] = drill("tdstcs.books", r["gstin"], r["period"], kind=r["kind"])
+		for operator in r.get("operators") or []:
+			operator["drill"] = {"sales_value": drill("tdstcs.operator", r["gstin"], r["period"], etin=operator["etin"],
+													  field="sales_value")}  # fmt: skip
+			if operator.get("credit") is not None:
+				operator["drill"]["credit"] = drill("tdstcs.operator", r["gstin"], r["period"], etin=operator["etin"],
+													field="credit")  # fmt: skip
+	return rows
+
+
+def mark_isd(result: dict) -> dict:
+	"""api.isd: distributor[].drill {received, distributed}, recipient[].drill {in_2b, booked}."""
+	for r in result.get("distributor") or []:
+		r["drill"] = {f: drill(f"isd.{f}", r["gstin"], r["period"]) for f in ("received", "distributed")}
+	for r in result.get("recipient") or []:
+		r["drill"] = {f: drill(f"isd.{f}", r["gstin"], r["period"]) for f in ("in_2b", "booked")}
+	return result
+
+
+def mark_jobwork(result: dict) -> dict:
+	"""api.jobwork: itc04[].drill {movements}."""
+	for r in result.get("itc04") or []:
+		r["drill"] = {"movements": drill("itc04.movements", r["gstin"], r["period"])}
+	return result
+
+
+def mark_suppliers(result: dict, gstin: str | None) -> dict:
+	"""api.suppliers: rows[].drill {claimed_tax, bills}."""
+	for r in result.get("rows") or []:
+		r["drill"] = {f: drill(f"suppliers.{f}", gstin or "", "", supplier=r["supplier_gstin"]) for f in ("claimed_tax", "bills")}
+	return result

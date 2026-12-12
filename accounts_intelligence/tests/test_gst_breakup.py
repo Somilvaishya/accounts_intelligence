@@ -15,6 +15,9 @@ from accounts_intelligence.tests.test_gst_ledger import filed
 from accounts_intelligence.tests.test_gst_retsum import heads
 from accounts_intelligence.tests.test_gst_rule37 import Rule37Case
 from accounts_intelligence.tests.test_gst_rule42 import Rule42Case
+from accounts_intelligence.tests.test_gst_jobwork import JobworkCase
+from accounts_intelligence.tests.test_gst_suppliers import SupplierCase
+from accounts_intelligence.tests.test_gst_tdstcs import OPERATOR, TdsTcsCase
 
 OCT, NOV = "102026", "112026"
 
@@ -376,3 +379,98 @@ class TestRule37Breakup(Checks, Rule37Case):
 		whole = open_drill(total["drill"]["amounts"])
 		self.assertEqual((whole["total"]["cgst"], whole["count"]), (total["cgst"], total["count"]))
 		self.assertIn(bill.name, [r["name"] for r in whole["rows"]])
+
+
+class TestTdsTcsBreakup(Checks, TdsTcsCase):
+	def test_portal_books_and_operator_figures_add_up(self):
+		from india_compliance.gst_india.utils.tests import create_sales_invoice
+
+		self.set_account("TDS", "GST TDS CGST Receivable", "CGST")
+		self.set_account("TDS", "GST TDS SGST Receivable", "SGST")
+		self.set_account("TCS", "GST TCS Receivable")  # no head: compared on the total
+		self.credit()
+		self.credit(kind="TCS", party=OPERATOR, cgst=1, sgst=1)
+		self.log("052026", "2026-06-20 10:00:00")
+		self.book({"GST TDS CGST Receivable": 100, "GST TDS SGST Receivable": 60, "GST TCS Receivable": 2})
+		with patch("frappe.enqueue"):
+			sale = create_sales_invoice(posting_date="2026-05-10", set_posting_time=1, is_in_state=1)
+		frappe.db.set_value("Sales Invoice", sale.name, "ecommerce_gstin", OPERATOR)
+		rows = api.tdstcs(COMPANY_GSTIN)
+		tds = next(r for r in rows if r["kind"] == "TDS" and r["period"] == "052026")
+		self.adds_up(open_drill(tds["drill"]["portal"]), tds["portal"])
+		books = self.adds_up(open_drill(tds["drill"]["books"]), tds["books"])
+		self.assertEqual(books["rows"][0]["doctype"], "Journal Entry")
+		tcs = next(r for r in rows if r["kind"] == "TCS" and r["period"] == "052026")
+		total = self.adds_up(open_drill(tcs["drill"]["books"]), {"taxable": tcs["total"]["books"]})
+		self.assertEqual(total["total"], {"taxable": 2})
+		[operator] = tcs["operators"]
+		self.adds_up(open_drill(operator["drill"]["sales_value"]), {"taxable": operator["sales_value"]})
+		credit = self.adds_up(open_drill(operator["drill"]["credit"]))
+		self.assertEqual(flt(sum(credit["total"].values()), 2), operator["credit"])
+
+
+class TestSuppliersBreakup(Checks, SupplierCase):
+	def test_claimed_tax_and_bills_open_the_bills(self):
+		claimed = self.bill()
+		self.bill(status="Unclaimed", claimed_in=None)
+		result = api.suppliers(COMPANY_GSTIN)
+		row = next(r for r in result["rows"] if r["supplier_gstin"] == claimed.supplier_gstin)
+		found = self.adds_up(open_drill(row["drill"]["claimed_tax"]))
+		self.assertEqual(flt(sum(found["total"].values()), 2), row["claimed_tax"])
+		self.assertEqual([r["name"] for r in found["rows"]], [claimed.name])
+		self.assertEqual(open_drill(row["drill"]["bills"])["count"], row["bills"])
+
+
+ISD_GSTIN, ISD_ADDRESS = "24AAQCA8719H2ZB", "_Test ISD Distribution-Billing"
+
+
+class TestIsdBreakup(BreakupCase):
+	def test_received_distributed_in_2b_and_booked_add_up(self):
+		frappe.db.set_value("Address", ISD_ADDRESS, "disabled", 0)
+		frappe.db.sql("update `tabPurchase Invoice` set company_gstin = %s where company_gstin = %s", (COMPANY_GSTIN, ISD_GSTIN))
+		frappe.db.delete("GST Inward Supply", {"company_gstin": COMPANY_GSTIN})
+		frappe.db.delete("ISD Distribution Invoice")
+		bill = self.make_pi(posting_date="2026-05-10", set_posting_time=1)
+		frappe.db.set_value("Purchase Invoice", bill.name, "company_gstin", ISD_GSTIN)
+		for cgst, note in ((5, 0), (1, 1)):
+			doc = frappe.get_doc({"doctype": "ISD Distribution Invoice", "company": COMPANY, "company_gstin": ISD_GSTIN,
+								  "party_gstin": COMPANY_GSTIN, "purchase_invoice": bill.name, "posting_date": "2026-05-25",
+								  "is_credit_note": note, "docstatus": 1, "name": frappe.generate_hash(length=10)})  # fmt: skip
+			doc.db_insert()
+			frappe.get_doc({"doctype": "ISD Source Item", "parent": doc.name, "parenttype": "ISD Distribution Invoice",
+							"parentfield": "source_items", "distributed_cgst": cgst, "distributed_sgst": cgst, "idx": 1}).db_insert()  # fmt: skip
+		booked = frappe.get_doc({"doctype": "ISD Recipient Invoice", "company": COMPANY, "company_gstin": COMPANY_GSTIN,
+								 "posting_date": "2026-05-20", "docstatus": 1, "name": frappe.generate_hash(length=10)})  # fmt: skip
+		booked.db_insert()
+		frappe.get_doc({"doctype": "ISD Tax Item", "parent": booked.name, "parenttype": "ISD Recipient Invoice",
+						"parentfield": "taxes", "gst_tax_type": "cgst", "tax_amount": 9, "idx": 1}).db_insert()  # fmt: skip
+		for suffix, link in (("1", None), ("2", booked.name)):
+			frappe.get_doc({"doctype": "GST Inward Supply", "company": COMPANY, "company_gstin": COMPANY_GSTIN,
+							"classification": "ISD", "doc_type": "ISD Invoice", "supplier_gstin": "24AAQCA8719H3Z9",
+							"bill_no": f"ISD-{suffix}", "bill_date": "2026-05-20", "is_downloaded_from_2b": 1,
+							"return_period_2b": "052026", "cgst": 9, "sgst": 9, "igst": 0, "cess": 0,
+							"link_doctype": "ISD Recipient Invoice" if link else None, "link_name": link}).insert(ignore_permissions=True)  # fmt: skip
+		mine = api.isd(ISD_GSTIN)
+		[row] = mine["distributor"]
+		for field in ("received", "distributed"):
+			self.adds_up(open_drill(row["drill"][field]), row[field])
+		self.assertEqual(row["distributed"]["cgst"], 4)  # 5 less a credit note of 1
+		[got] = api.isd(COMPANY_GSTIN)["recipient"]
+		for field in ("in_2b", "booked"):
+			self.adds_up(open_drill(got["drill"][field]), got[field])
+		with self.assertRaises(frappe.ValidationError):  # the distributor side is an ISD registration's
+			breakup.breakup("isd.received", COMPANY_GSTIN, "052026")
+
+
+class TestJobworkBreakup(Checks, JobworkCase):
+	def test_movements_open_the_documents(self):
+		first = self.challan("2026-05-10")
+		self.returned("2026-06-10", [first])
+		self.challan("2026-11-10")
+		result = api.jobwork(COMPANY_GSTIN)
+		self.assertTrue(result["itc04"])
+		for r in result["itc04"]:
+			found = open_drill(r["drill"]["movements"])
+			self.assertEqual(found["count"], r["movements"], r["period"])
+		h1 = next(r for r in result["itc04"] if r["period"].startswith("H1"))
+		self.assertIn(first.name, [x["name"] for x in open_drill(h1["drill"]["movements"])["rows"]])
