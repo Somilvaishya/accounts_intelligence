@@ -265,9 +265,9 @@ class TestAccept(AutopilotCase):
 		actions = []
 		real = ims.act
 
-		def spy(gstin, names, action):
+		def spy(gstin, names, action, **kwargs):
 			actions.append(action)
-			return real(gstin, names, action)
+			return real(gstin, names, action, **kwargs)
 
 		self.doc(self.make_pi())
 		self.doc(self.make_pi(), items=[{"taxable_value": 100, "rate": 18, "cgst": 20, "sgst": 20}])
@@ -289,12 +289,12 @@ class TestUpload(AutopilotCase):
 		session()
 		doc = self.doc(self.make_pi())
 		save_patch, reset_patch = self.portal()
-		with save_patch as save, reset_patch as reset:
-			result = self.run_it()
+		with save_patch as save, reset_patch as reset, patch("frappe.db.commit"):
+			result = self.run_it(commit=True)
 			self.assertEqual((result["accepted"], result["uploaded"]), (1, 1))
 			save.assert_called_once_with(COMPANY_GSTIN)
 			reset.assert_not_called()
-			again = self.run_it()
+			again = self.run_it(commit=True)
 			self.assertEqual(save.call_count, 1)  # nothing new: no second upload
 		self.assertEqual(again["uploaded"], 0)
 		row = rows("upload")[0]
@@ -303,8 +303,8 @@ class TestUpload(AutopilotCase):
 	def test_no_session_no_portal_call_and_otp_needed(self):
 		doc = self.doc(self.make_pi())
 		save_patch, reset_patch = self.portal()
-		with save_patch as save, reset_patch as reset:
-			result = self.run_it()
+		with save_patch as save, reset_patch as reset, patch("frappe.db.commit"):
+			result = self.run_it(commit=True)
 		save.assert_not_called()
 		reset.assert_not_called()
 		self.assertEqual((self.action(doc), result["uploaded"], result["session"]), ("Accepted", 0, False))
@@ -316,8 +316,8 @@ class TestUpload(AutopilotCase):
 		frappe.db.set_single_value(gst.SETTINGS, "gst_pull_enabled", 0)
 		self.doc(self.make_pi())
 		save_patch, reset_patch = self.portal()
-		with save_patch as save, reset_patch:
-			self.run_it()
+		with save_patch as save, reset_patch, patch("frappe.db.commit"):
+			self.assertEqual(self.run_it(commit=True)["upload"], "pulls off")
 		save.assert_not_called()
 		self.assertEqual(autopilot.status(COMPANY_GSTIN)["otp_needed"], [])
 
@@ -326,8 +326,8 @@ class TestUpload(AutopilotCase):
 		self.doc(self.make_pi())
 		self.doc(self.make_pi(), ims_action="Rejected", previous="No Action")  # a person's, not uploaded yet
 		save_patch, reset_patch = self.portal()
-		with save_patch as save, reset_patch:
-			result = self.run_it()
+		with save_patch as save, reset_patch, patch("frappe.db.commit"):
+			result = self.run_it(commit=True)
 		save.assert_not_called()
 		self.assertEqual((result["accepted"], result["uploaded"]), (1, 0))
 		self.assertTrue(any("by hand" in note for note in autopilot.status(COMPANY_GSTIN)["notes"]))
@@ -421,8 +421,9 @@ class TestUndo(AutopilotCase):
 		session()
 		doc = self.doc(self.make_pi())
 		frappe.flags.ai_gst_autopilot_portal_in_test = True
-		with patch(f"{IC_IMS}.save_ims_invoices"), patch(f"{IC_IMS}.reset_ims_invoices"):
-			self.run_it()
+		with patch(f"{IC_IMS}.save_ims_invoices"), patch(f"{IC_IMS}.reset_ims_invoices"), patch("frappe.db.commit"):
+			self.run_it(commit=True)
+		frappe.db.set_value(INWARD, doc.name, "previous_ims_action", "Accepted")  # India Compliance processed it
 		for kind in ("accept", "upload"):
 			with self.assertRaisesRegex(frappe.ValidationError, "already on the portal: change it in Compare"):
 				api.autopilot_undo(rows(kind)[0].name)
@@ -464,10 +465,14 @@ class TestStatusAndIdempotence(AutopilotCase):
 		bill = self.make_pi()
 		self.doc(bill, linked=False, return_period_2b=this_period(), is_downloaded_from_2b=1)
 		self.ready_doc(self.make_pi())
-		with patch(f"{IC_IMS}.save_ims_invoices") as save, patch(f"{IC_IMS}.reset_ims_invoices"):
-			first = self.run_it()
+		with (
+			patch(f"{IC_IMS}.save_ims_invoices") as save,
+			patch(f"{IC_IMS}.reset_ims_invoices"),
+			patch("frappe.db.commit"),
+		):
+			first = self.run_it(commit=True)
 			count = frappe.db.count(LOG)
-			second = self.run_it()
+			second = self.run_it(commit=True)
 		self.assertEqual(
 			{k: first[k] for k in autopilot.DID.values()},
 			{"linked": 1, "accepted": 1, "uploaded": 1, "claimed": 2, "drafts": 0},
@@ -535,7 +540,9 @@ class TestStatusAndIdempotence(AutopilotCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "is not a GSTIN of this company"):
 			api.autopilot_run(OTHER_SUPPLIER_GSTIN)
 		self.ready_doc(self.make_pi())
-		self.assertEqual(api.autopilot_run(COMPANY_GSTIN)["gstins"][COMPANY_GSTIN]["claimed"], 1)
+		with patch("frappe.db.commit") as commit:
+			self.assertEqual(api.autopilot_run(COMPANY_GSTIN)["gstins"][COMPANY_GSTIN]["claimed"], 1)
+		self.assertTrue(commit.called)
 
 	def test_dry_run_reports_and_keeps_nothing(self):
 		bill = self.make_pi()
@@ -558,10 +565,10 @@ class TestDownloadPaths(AutopilotCase):
 		with (
 			patch.object(pull, "_download_ims"),
 			patch.object(pull, "_reconcile_ims"),
-			patch.object(autopilot, "run") as run,
+			patch.object(autopilot, "after_download") as after,
 		):
 			ims.download(COMPANY_GSTIN)
-		run.assert_called_once_with(COMPANY_GSTIN)
+		after.assert_called_once_with(COMPANY_GSTIN)
 
 	def test_a_pull_that_downloaded_runs_the_autopilot(self):
 		session()
@@ -572,15 +579,15 @@ class TestDownloadPaths(AutopilotCase):
 			patch.object(pull, "_reconcile_2b"),
 			patch.object(pull, "_returns_status"),
 			patch.object(pull, "_filed_to_fetch", return_value=[]),
-			patch.object(autopilot, "run") as run,
+			patch.object(autopilot, "after_download") as after,
 		):
 			pull.pull(COMPANY_GSTIN, force=True)
-		run.assert_called_once_with(COMPANY_GSTIN)
+		after.assert_called_once_with(COMPANY_GSTIN)
 
 	def test_a_pull_without_a_session_does_not(self):
-		with patch.object(pull, "_returns_status"), patch.object(autopilot, "run") as run:
+		with patch.object(pull, "_returns_status"), patch.object(autopilot, "after_download") as after:
 			pull.pull(COMPANY_GSTIN)
-		run.assert_not_called()
+		after.assert_not_called()
 
 
 class TestRule37Drafts(Rule37Case):

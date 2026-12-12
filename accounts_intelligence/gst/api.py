@@ -587,12 +587,13 @@ def autopilot_undo(log_name: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def autopilot_run(gstin: str | None = None) -> dict:
-	"""Run the autopilot now, in the request (every own GSTIN, or one)."""
+	"""Run the autopilot now, in the request (every own GSTIN, or one): each GSTIN its own transaction, committed inside
+	its lock, the upload last (autopilot._run_one)."""
 	require(ACT_ROLES)
 	_gstin_arg(gstin)
 	from accounts_intelligence.gst import autopilot
 
-	return autopilot.run(gstin or None)
+	return autopilot.run(gstin or None, commit=True)
 
 
 # ── month close (gst/close.py) ──────────────────────────────────────────────

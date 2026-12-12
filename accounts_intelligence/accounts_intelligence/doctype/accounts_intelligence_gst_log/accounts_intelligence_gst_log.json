@@ -14,6 +14,7 @@
   "document_count",
   "source",
   "undone",
+  "document",
   "details_section",
   "documents",
   "message",
@@ -109,6 +110,14 @@
    "read_only": 1
   },
   {
+   "description": "The one document an autopilot row is about (link / accept: the supplier document; claim: the bill; draft: the journal entry).",
+   "fieldname": "document",
+   "fieldtype": "Data",
+   "label": "Document",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
    "description": "What the autopilot needs to undo the action (JSON).",
    "fieldname": "details",
    "fieldtype": "Long Text",
@@ -119,7 +128,7 @@
  ],
  "in_create": 1,
  "links": [],
- "modified": "2026-12-12 21:00:00.000000",
+ "modified": "2026-12-12 23:30:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence GST Log",

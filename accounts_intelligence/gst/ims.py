@@ -146,9 +146,12 @@ def _refusals(gstin: str, rows, action: str) -> dict[str, str]:
 	return refusals
 
 
-def act(gstin: str, names, action: str) -> dict:
+def act(gstin: str, names, action: str, expect: dict | None = None) -> dict:
 	"""Set the IMS action on the GSTIN's documents. Documents the guards refuse are listed and left as they are;
-	the rest go through India Compliance's update_action. Returns {"done": [names], "refused": {name: reason}}."""
+	the rest go through India Compliance's update_action. Returns {"done": [names], "refused": {name: reason}}.
+	expect {"ims_action", "previous_ims_action"}: a conditional write — only documents whose actions are still these
+	(read with a lock, a blank previous action reading No Action) are changed; one changed meanwhile is refused and
+	left as it is, so "done" is what was written."""
 	if action not in ACTIONS:
 		frappe.throw(_("{0} is not an IMS action.").format(action))
 	names = list(dict.fromkeys(names or []))
@@ -185,12 +188,39 @@ def act(gstin: str, names, action: str) -> dict:
 			allowed.append(name)
 	refused.update(_refusals(gstin, [found[name] for name in allowed], action))
 	allowed = [name for name in allowed if name not in refused]
+	if allowed and expect:
+		still = _still(allowed, expect)
+		for name in allowed:
+			if name not in still:
+				refused[name] = _("{0} changed in IMS since it was checked: left as it is.").format(_doc(found[name]))
+		allowed = [name for name in allowed if name in still]
 	if allowed:
 		tool = frappe.get_doc("GST Invoice Management System")
 		tool.company, tool.company_gstin, tool.period = gst.site_company(), gstin, None
-		tool.update_action(allowed, action)
+		before = getattr(frappe.local, "ai_gst_ims_act", False)
+		frappe.local.ai_gst_ims_act = True  # logged below: the guard does not log India Compliance's page action
+		try:
+			tool.update_action(allowed, action)
+		finally:
+			frappe.local.ai_gst_ims_act = before
 	register.log("IMS", INWARD, allowed, refused=refused, message=_("IMS action {0}").format(action))
 	return {"done": allowed, "refused": refused}
+
+
+def _still(names, expect: dict) -> set[str]:
+	"""The documents among names whose IMS actions are still what expect says, locked (FOR UPDATE: the latest committed
+	values, held until the transaction ends), so the write that follows changes exactly these."""
+	conditions = []
+	for field in expect:
+		if field not in ("ims_action", "previous_ims_action"):
+			frappe.throw(_("{0} cannot be expected of an IMS document.").format(field))
+		conditions.append(f"ifnull(nullif(`{field}`, ''), 'No Action') = %({field})s")
+	return set(
+		frappe.db.sql_list(
+			f"select name from `tab{INWARD}` where name in %(names)s and {' and '.join(conditions)} for update",
+			{"names": list(names), **expect},
+		)
+	)
 
 
 def _session(gstin: str):
@@ -221,8 +251,7 @@ def upload(gstin: str) -> dict:
 		_portal_error(gstin, ims_guard.save_invoices(gstin))
 	if resets:
 		_portal_error(gstin, ims_guard.reset_invoices(gstin))
-	count = len(saves) + len(resets)
-	register.log("IMS", INWARD, [], message=f"{gstin}: {count} IMS action(s) uploaded")
+	count = len(saves) + len(resets)  # each call the portal took is logged by the guard, naming what it sent
 	return {
 		"message": _(
 			"{0} IMS action(s) of {1} sent to the portal. Download IMS in a few minutes to confirm, then "

@@ -167,9 +167,9 @@ def by_autopilot() -> bool:
 	return bool(getattr(frappe.local, "ai_gst_autopilot", False))
 
 
-def log(action, doctype, names, period=None, refused=None, message=None, result=None):
-	"""One GST Log row: which bills an action changed, and why the others were refused. For the autopilot (as_autopilot)
-	none but a Blocked row: it writes its own."""
+def log(action, doctype, names, period=None, refused=None, message=None, result=None, details=None):
+	"""One GST Log row: which bills an action changed, and why the others were refused (details: a dict kept as JSON).
+	For the autopilot (as_autopilot) none but a Blocked row: it writes its own."""
 	if by_autopilot() and action != "Blocked":
 		from accounts_intelligence.gst import cache
 
@@ -194,6 +194,7 @@ def log(action, doctype, names, period=None, refused=None, message=None, result=
 			"documents": json.dumps(list(names)),
 			"document_count": len(names),
 			"message": "\n".join(lines) or None,
+			**({"details": json.dumps(details, default=str)} if details else {}),
 		}
 	).insert(ignore_permissions=True)
 
