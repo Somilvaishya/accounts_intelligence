@@ -78,6 +78,9 @@ class TestHSN(SalesCase):
 		self.assertEqual(len(found), 1)
 		self.assertEqual(found[0]["period"], "112026")
 		self.assertIn("2 rows", found[0]["message"])
+		# owner 2026-12-13: one HSN can be in both the B2B and the B2C table; each row says which, with unit and rate
+		self.assertIn("6114 (B2B, NOS, 18%)", found[0]["message"])
+		self.assertIn("6115 (B2C, NOS, 18%)", found[0]["message"])
 		self.assertEqual(found[0]["amounts"]["cgst"], 2)  # +1 and -1: gross, signs never net a gap away
 		self.assertNotIn("S1", [i["code"] for i in gstr1.issues(COMPANY_GSTIN)])  # HSN rows are not S1
 

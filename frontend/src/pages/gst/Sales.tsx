@@ -9,7 +9,7 @@ import { SALES_CODES, getSalesChecks, reopenReview, type SalesCode, type SalesIs
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
 import { useGstLoad } from "../../gst/fresh";
-import { RULES, amount, deskUrl, humanize, periodLabel, taxOf } from "../../gst/format";
+import { RULES, amount, deskUrl, humanize, ownPage, periodLabel, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { Badge, FilterChip, GstinPicker, PageHead, Tabs, usePeriodFilter, periodChip } from "../../gst/ui";
 
@@ -59,7 +59,7 @@ export default function Sales() {
   const tab: SalesCode = (SALES_CODES as readonly string[]).includes(asked) ? (asked as SalesCode)
     : SALES_CODES.find((c) => (counts?.[c] ?? 0) > 0) ?? "E1";
   const rows = useMemo(() => all.filter((r) => r.code === tab), [all, tab]);
-  const columns = useMemo(() => salesColumns(), []);
+  const columns = useMemo(() => salesColumns(shell), [shell]);
   const search = useCallback((r: SalesIssue) => [r.reference_name, r.customer_name, r.customer, humanize(r.message), r.gstin].join(" "), []);
   const [dialog, setDialog] = useState<{ kind: "explain" | "reopen"; item: SalesIssue } | null>(null);
 
@@ -128,7 +128,7 @@ function IssuesLink({ shell, gstin }: { shell: GstShell; gstin: string }) {
   );
 }
 
-function salesColumns(): Column<SalesIssue>[] {
+function salesColumns(shell: GstShell): Column<SalesIssue>[] {
   return [
     {
       key: "severity", label: "", value: (r) => (r.explained ? "explained" : r.severity), csv: (r) => (r.explained ? "explained" : r.severity),
@@ -139,10 +139,19 @@ function salesColumns(): Column<SalesIssue>[] {
       key: "doc", label: "Document", value: (r) => r.reference_name, className: "whitespace-nowrap",
       render: (r) => (
         <>
-          <a className="inline-flex items-center gap-1 font-medium text-accent hover:underline" href={deskUrl(r.reference_doctype, r.reference_name)} target="_blank" rel="noreferrer">
-            {r.reference_name}<Icon name="external" className="h-3 w-3" />
-          </a>
-          {r.reference_doctype !== "Sales Invoice" && <div className="text-xs text-ink-3">{r.reference_doctype}</div>}
+          {(() => {
+            const own = ownPage(r.reference_doctype, r.reference_name);
+            return own ? (
+              <Link className="font-medium text-accent hover:underline" to={shell.link(own.path, own.params)}>{own.label} →</Link>
+            ) : (
+              <>
+                <a className="inline-flex items-center gap-1 font-medium text-accent hover:underline" href={deskUrl(r.reference_doctype, r.reference_name)} target="_blank" rel="noreferrer">
+                  {r.reference_name}<Icon name="external" className="h-3 w-3" />
+                </a>
+                {r.reference_doctype !== "Sales Invoice" && <div className="text-xs text-ink-3">{r.reference_doctype}</div>}
+              </>
+            );
+          })()}
         </>
       ),
     },

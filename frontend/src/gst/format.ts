@@ -110,6 +110,31 @@ export function parseJson<T>(text: string | null | undefined): T | null {
 export const deskUrl = (doctype: string | null | undefined, name: string | null | undefined) =>
   `/app/${(doctype ?? "").toLowerCase().replace(/ /g, "-")}/${encodeURIComponent(name ?? "")}`;
 
+/** The GST section's own records open on their page here, never in Desk (owner 2026-12-13): a GSTR-1 / GSTR-3B record
+ * on its return page for that GSTIN and period, ITC-04 on Job work, a GST Period on the GSTR-3B tie-out, a GST Annual on
+ * Annual. Null for any other doctype (an ERPNext document: Desk). */
+export function ownPage(doctype: string | null | undefined, name: string | null | undefined):
+  { path: string; params: Record<string, string>; label: string } | null {
+  if (!doctype || !name) return null;
+  if (doctype === "Accounts Intelligence GST Return") {
+    const m = /^(GSTR-1|GSTR-3B|ITC-04)-([0-9A-Z]{15})-(\d{6})$/.exec(name);
+    if (!m) return null;
+    const [, type, gstin, period] = m;
+    if (type === "ITC-04") return { path: "/gst/jobwork", params: { gstin }, label: `ITC-04 · ${gstin}` };
+    return { path: type === "GSTR-1" ? "/gst/gstr1" : "/gst/gstr3b", params: { gstin, period }, label: `${type} ${periodLabel(period)}` };
+  }
+  if (doctype === "Accounts Intelligence GST Period") {
+    const m = /^([0-9A-Z]{15})-(\d{6})$/.exec(name);
+    return m ? { path: "/gst/gstr3b", params: { gstin: m[1], period: m[2], tab: "4" }, label: `GSTR-3B ${periodLabel(m[2])} · Table 4` } : null;
+  }
+  if (doctype === "Accounts Intelligence GST Annual") {
+    const m = /^([0-9A-Z]{15})-(.+)$/.exec(name);
+    return m ? { path: "/gst/annual", params: { gstin: m[1], fy: m[2] }, label: `GSTR-9 ${m[2]}` } : null;
+  }
+  if (doctype === "Accounts Intelligence GST Reversal") return { path: "/gst/reversals", params: {}, label: "Reversal register" };
+  return null;
+}
+
 /** Where each page of the GST section lives. The overview is `home` (it differs on the group server). */
 export function pagePath(page: PageName, home: string) {
   if (page === "overview" || page === "home") return home;
