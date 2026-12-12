@@ -4,7 +4,10 @@ say why not, in this order, each only when it has something:
 	returns overdue        red    GSTR-1 / GSTR-3B known not filed after their due date (gst/filing.py)
 	status not known       amber  returns past their due date whose filing status was not checked since
 	red issues             red    unexplained red issues of every area but missing data (the Issues page's count)
-	ITC lost or expiring   red / amber  R15: unclaimed bills past (red) or near (amber) their Section 16(4) limit
+	ITC lost or expiring   red / amber  R15: unclaimed bills past (red) or near (amber) their Section 16(4) limit, posted
+	                                    from the start period on
+	before the start       amber  R15 of bills posted before the start period: claimed in a return before it or not is
+	                              not known
 	reversals to book      red / amber  V1, V3 not reclaimed, V4 short, and Rules 42 / 43 rows left in draft
 	data missing           red / amber  D-items (D8, another PAN's GSTIN, is setup: not counted)
 In order only when no line is red and no return's status is unknown: amber lines are to watch, not wrong. Read from
@@ -104,17 +107,29 @@ def work_out(gstin: str | None = None) -> dict:
 		line(RED, f"{_plural(len(red), 'red issue')} not explained.", len(red), None, {"page": "issues", "params": own},
 			 _plural(len(red), "red issue"))  # fmt: skip
 	r15 = [i for i in found if i["code"] == "R15" and not i["explained"]]
+	# Round 3, R0: a bill posted before the start period may have been claimed in a return before it (not known): it is
+	# not counted as lost or expiring, but on a line of its own
+	before = [i for i in r15 if i.get("before_start")]
+	r15 = [i for i in r15 if not i.get("before_start")]
 	if r15:
 		lost = [i for i in r15 if i["severity"] == RED]
 		amount = _total(r15)
-		before = sum(1 for i in r15 if i.get("before_start"))
 		line(
 			RED if lost else AMBER,
 			f"ITC lost or expiring under Section 16(4): {gst.money(amount)} on {_plural(len(r15), 'bill')} unclaimed "
-			f"({len(lost)} past the limit, {len(r15) - len(lost)} near it"
-			+ (f"; {before} posted before the GST start period, not on the Claims page" if before else "") + ").",
+			f"({len(lost)} past the limit, {len(r15) - len(lost)} near it).",
 			len(r15), amount, {"page": "issues", "params": {**own, "code": "R15"}},
 			f"ITC {gst.money(amount)} lost or expiring (Section 16(4))",
+		)  # fmt: skip
+	if before:
+		amount = _total(before)
+		line(
+			AMBER,
+			f"{_plural(len(before), 'bill')} before the start period: claimed or not is not known ({gst.money(amount)} "
+			"ITC, India Compliance shows it deferred). Confirm each was claimed in a return before the start period, or "
+			"record it as lost.",
+			len(before), amount, {"page": "issues", "params": {**own, "code": "R15"}},
+			f"{_plural(len(before), 'bill')} before the start period not known",
 		)  # fmt: skip
 	due = [i for i in found if i["area"] == "reversal" and i.get("reversal_due")]
 	drafts = _draft_reversals(gstins)

@@ -20,7 +20,8 @@ Every item carries area "itc" (missing-data items carry "data").
 	R10 claimed while GSTR-2B says ITC not available
 	R11 supplier credit note accepted with a declared ITC reduction that does not fit the claim
 	R12 claimed bill cancelled
-	R15 unclaimed bill past its Section 16(4) date (amber in the days before it)
+	R15 unclaimed bill past its Section 16(4) date (amber in the days before it); amber for a bill posted before the
+	    start period, whose claim in a return before it is not known
 	R16 bill in a locked period whose ITC Claim Period differs from the register
 """
 
@@ -306,7 +307,27 @@ def _section_16_4(ctx, doctype, name, row) -> list[dict]:
 	deadline = periods.deadline_16_4(invoice_date)
 	last = periods.last_claim_period_16_4(invoice_date)
 	when = deadline.strftime("%d %b %Y")
-	if ctx.today > deadline:
+	past = ctx.today > deadline
+	if not past and ctx.today < add_days(deadline, -ctx.amber_days):
+		return []
+	# R15 judges every unclaimed bill; the Claims page (and the Overview's tiles) lists those posted from the start period
+	before_start = periods.key(periods.period_of(row.posting_date)) < ctx.start_key
+	if before_start:
+		# Round 3, R0: Unclaimed because India Compliance's ITC Claim Period was Deferred at the opening; the app kept no
+		# register before the start period, so whether a return before it claimed the bill is not known: never "lost".
+		start = gst.start_period()
+		severity = "amber"
+		message = (
+			f"{name} was posted before the GST start period and India Compliance shows its ITC deferred: whether it was "
+			f"claimed in a return before {calendar.month_abbr[int(start[:2])]} {start[2:]} is not known. "
+		)
+		if past:
+			message += f"Its Section 16(4) limit was {when}."
+			action = "Confirm it was claimed (explain this issue with the return), or record it as lost."
+		else:
+			message += f"Its Section 16(4) limit is {when} (GSTR-3B {last} at the latest)."
+			action = f"Confirm it was claimed (explain this issue with the return), or claim it in GSTR-3B {last} filed by {when}."
+	elif past:
 		severity = "red"
 		message = f"{name} is unclaimed and past its Section 16(4) limit ({when}): its ITC is lost."
 		# never a claim deadline in the past: the claim cannot be made any more
@@ -315,19 +336,9 @@ def _section_16_4(ctx, doctype, name, row) -> list[dict]:
 			"lost."
 		)
 	else:
-		if ctx.today < add_days(deadline, -ctx.amber_days):
-			return []
 		severity = "amber"
 		message = f"{name} is unclaimed; its Section 16(4) limit is {when} (GSTR-3B {last} at the latest)."
 		action = f"Claim {name} in GSTR-3B {last} filed by {when}, or record why not."
-	# R15 judges every unclaimed bill; the Claims page (and the Overview's tiles) lists those posted from the start period
-	before_start = periods.key(periods.period_of(row.posting_date)) < ctx.start_key
-	if before_start:
-		start = gst.start_period()
-		message += (
-			f" It was posted before the GST start period ({calendar.month_abbr[int(start[:2])]} {start[2:]}): the Claims "
-			"page does not list it."
-		)
 	item = _item(
 		ctx, "R15", row.company_gstin, last, doctype, name, message, action, bill=name, amounts=row.itc,
 		severity=severity,

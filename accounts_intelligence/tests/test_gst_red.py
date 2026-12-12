@@ -215,9 +215,37 @@ class TestRed(GSTTestCase):
 		before = self.make_pi(posting_date="2026-03-10", set_posting_time=1, bill_date="2025-04-10")
 		item = self.one("R15", before.name, today="2026-12-11")
 		self.assertTrue(item["before_start"])
-		self.assertIn("posted before the GST start period (Apr 2026): the Claims page does not list it", item["message"])
 		after = self.make_pi(bill_date="2025-04-10")
 		self.assertFalse(self.one("R15", after.name, today="2026-12-11")["before_start"])
+
+	def test_r15_before_the_start_period_is_amber_claimed_or_not_not_known(self):
+		"""Round 3, R0 (GGIL: 311 bills Apr 2025 - Mar 2026, ITC Claim Period Deferred at the opening): whether a bill
+		posted before the start period was claimed in a return before it is not known (no register then): never
+		"its ITC is lost"."""
+		before = self.make_pi(posting_date="2026-03-10", set_posting_time=1, bill_date="2025-04-10")
+		item = self.one("R15", before.name, today="2026-12-11")
+		self.assertEqual((item["severity"], item["area"]), ("amber", "itc"))
+		self.assertEqual(
+			item["message"],
+			f"{before.name} was posted before the GST start period and India Compliance shows its ITC deferred: "
+			"whether it was claimed in a return before Apr 2026 is not known. Its Section 16(4) limit was 30 Nov 2026.",
+		)
+		self.assertEqual(
+			item["action"], "Confirm it was claimed (explain this issue with the return), or record it as lost."
+		)
+		# near its limit: still claimable here (from the start period on), so the claim is the other way out
+		near_bill = self.make_pi(posting_date="2026-03-10", set_posting_time=1, bill_date="2026-03-01")
+		near = self.one("R15", near_bill.name, today="2026-11-15")
+		self.assertEqual(near["severity"], "amber")
+		self.assertIn("is not known. Its Section 16(4) limit is 30 Nov 2026 (GSTR-3B 102026 at the latest).", near["message"])
+		self.assertEqual(
+			near["action"],
+			"Confirm it was claimed (explain this issue with the return), or claim it in GSTR-3B 102026 filed by "
+			"30 Nov 2026.",
+		)
+		# from the start period on the register knows: past the limit its ITC is lost
+		after = self.make_pi(bill_date="2025-04-10")
+		self.assertEqual(self.one("R15", after.name, today="2026-12-11")["severity"], "red")
 
 	def test_r15_past_section_16_4_and_amber_before_it(self):
 		old = self.make_pi(

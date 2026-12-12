@@ -109,11 +109,31 @@ class TestVerdict(GSTTestCase):
 			"1 data item missing",
 		)
 
-	def test_r15_line_says_how_many_bills_the_claims_page_does_not_list(self):
+	def test_r15_before_the_start_period_is_its_own_amber_line_not_itc_lost(self):
+		"""Round 3, R0: a bill posted before the start period may have been claimed in a return before it (not known):
+		the 16(4) line counts bills from the start period on; the others are one amber line of their own."""
 		self.file_every_return()
-		result = self.run_with([_item("R15", before_start=True), _item("R15", before_start=False)])
-		line = next(l for l in result["lines"] if "16(4)" in l["text"])
-		self.assertIn("1 posted before the GST start period, not on the Claims page", line["text"])
+		money = {"igst": 0, "cgst": 500, "sgst": 500, "cess": 0}
+		result = self.run_with([
+			_item("R15", severity="amber", before_start=True, amounts=money),
+			_item("R15", severity="amber", before_start=True, amounts=money),
+			_item("R15", before_start=False, amounts=money),
+		])  # fmt: skip
+		lost = next(l for l in result["lines"] if "16(4)" in l["text"])
+		self.assertEqual((lost["tone"], lost["count"], lost["amount"]), ("red", 1, 1000.0))
+		self.assertNotIn("before the GST start period", lost["text"])
+		before = next(l for l in result["lines"] if "before the start period" in l["text"])
+		self.assertEqual((before["tone"], before["count"], before["amount"]), ("amber", 2, 2000.0))
+		self.assertTrue(before["text"].startswith("2 bills before the start period: claimed or not is not known"))
+		self.assertIn("₹2,000.00", before["text"])
+		self.assertEqual(before["link"], {"page": "issues", "params": {"gstin": COMPANY_GSTIN, "code": "R15"}})
+		texts = [l["text"] for l in result["lines"]]
+		self.assertEqual(texts.index(before["text"]), texts.index(lost["text"]) + 1)
+		# only bills before the start period: no "ITC lost" line, and in order (amber is to watch)
+		only = self.run_with([_item("R15", severity="amber", before_start=True, amounts=money)])
+		self.assertFalse(any("16(4)" in l["text"] and "lost" in l["text"] for l in only["lines"]))
+		self.assertTrue(only["in_order"])
+		self.assertIn("1 bill before the start period", only["summary"])
 
 	def test_endpoint(self):
 		self.assertEqual(set(api.verdict()), {"in_order", "summary", "lines"})
