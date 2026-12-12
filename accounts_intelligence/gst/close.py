@@ -20,8 +20,9 @@ theirs (reversals in 6; every 3B table in 7). A step that returns None is not li
 	7 GSTR-3B                        done once India Compliance shows it filed (with how late), else its due date and
 	                                 the figures to file (tax payable, credit to use, cash to pay)
 	8 Tie-out                        every table of the filed return: Table 4 tied / explained and every other table
-	                                 tying, interest and late fee paid in full, done; a gap or a differing table or a
-	                                 short payment blocked; filed figures or a table that cannot be read missing
+	                                 tying or explained (L1), interest and late fee paid in full or explained (L3 / L4),
+	                                 done; a gap or a differing table or a short payment not explained blocked; filed
+	                                 figures or a table that cannot be read missing
 Steps are numbered by position: with "Other returns" listed, GSTR-3B is 8 and the tie-out 9. A quarterly filer's
 periods are quarter ends only: a mid-quarter month means its quarter. Every step has links:
 more pages its work is on, each {label, page, params}, next to its main link. A link to a Claims tab carries the
@@ -311,6 +312,7 @@ def filed_step(ctx):
 	return _step(ctx, "filed", 7, title, TODO, 1, detail, "gstr3b")
 
 
+DUE_CODE = {"interest": "L3", "late_fee": "L4"}
 TAB_OF = {"4C": "4", "3.1a": "3.1", "3.1b": "3.1", "3.1c": "3.1", "3.1d": "3.1", "3.1e": "3.1", "3.1.1": "3.1",
 		  "3.2": "3.1", "5": "5", "5.1": "5.1", "6.1": "6.1"}  # fmt: skip
 
@@ -365,17 +367,37 @@ def tieout_step(ctx):
 		t for t in gstr3b.TABLES if t != "4C" and row["tables"].get(t, {}).get("state") == gstr3b.T_UNREADABLE
 	]
 	short = [key for key in ("interest", "late_fee") if (row.get(key) or {}).get("state") == "short"]
+	# round 3, R3 (spec: every table ties or is explained): an explained L1 / L3 / L4 of the period does not block
+	explained = {
+		(i["code"], i.get("table"))
+		for i in ctx.get("liability") or []
+		if i["explained"] and i["gstin"] == ctx.gstin and i["period"] == ctx.period
+	}
+	explained_codes = {code for code, _table in explained}
+	tables_explained = [t for t in differing if ("L1", t) in explained]
+	differing = [t for t in differing if t not in tables_explained]
+	dues_explained = [k for k in short if DUE_CODE[k] in explained_codes]
+	short = [k for k in short if k not in dues_explained]
 	if differing:
 		parts.append(f"{', '.join(differing)} differ{'s' if len(differing) == 1 else ''} from the books.")
 		problems += [(t, BLOCKED) for t in differing]
+	if tables_explained:
+		parts.append(
+			f"{', '.join(tables_explained)} differ{'s' if len(tables_explained) == 1 else ''} from the books, explained."
+		)
 	if short:
 		parts.append(f"{' and '.join(k.replace('_', ' ') for k in short).capitalize()} paid short.")
 		problems += [("5.1", BLOCKED) for _k in short]
+	if dues_explained:
+		parts.append(f"{' and '.join(k.replace('_', ' ') for k in dues_explained).capitalize()} paid short, explained.")
 	if unreadable:
 		parts.append(f"{', '.join(unreadable)} could not be read from the filed return.")
 		problems += [(t, MISSING) for t in unreadable]
 	if not problems:
-		step = _step(ctx, "tieout", 8, title, DONE, 0, "Every table ties with the books; locked.", "gstr3b")
+		done = "Every table ties with the books; locked."
+		if tables_explained or dues_explained:
+			done = " ".join([*parts, "Every other table ties with the books."])
+		step = _step(ctx, "tieout", 8, title, DONE, 0, done, "gstr3b")
 	else:
 		states = {s for _t, s in problems}
 		worst = BLOCKED if BLOCKED in states else (MISSING if MISSING in states else TODO)
@@ -573,6 +595,8 @@ def _data(gstin: str, found: list[dict] | None = None):
 		suppliers=[i for i in found if i["code"] == "A1"],
 		other=_other(gstin),
 		sales=[i for i in found if i["code"] in CHECK_CODES],
+		# L1 / L3 / L4, explanations marked: an explained one does not block the tie-out (step 8)
+		liability=[i for i in found if i["code"] in ("L1", "L3", "L4")],
 		gstr1={row["period"]: row for row in gstr1.periods_list(gstin)},
 		missing=[i for i in found if i["area"] == "data" and i["gstin"] == gstin],
 		unclaimed=cache.claims("Unclaimed", gstin)["rows"],

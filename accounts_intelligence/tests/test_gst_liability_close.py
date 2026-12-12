@@ -139,6 +139,30 @@ class TestCloseSteps(LiabilityCase):
 		self.assertEqual((step["state"], step["link"]["params"]["tab"]), ("blocked", "3.1"))
 		self.assertIn("3.1a", step["detail"])
 
+	def test_step_8_an_explained_differing_table_or_short_interest_does_not_block(self):
+		"""Round 3, R3 (spec: every table ties or is explained): an explained L1 / L3 / L4 is not blocking."""
+		from accounts_intelligence.gst import issues, red
+
+		self.addCleanup(frappe.db.delete, red.REVIEW, {"rule": ["in", ["L1", "L3"]]})  # rows roll back at class end
+		self.sale(posting_date=NOV)
+		self.file_3b(filing_date="2027-01-19")  # 30 days late
+		data = self.filed_from_books(late_fee={"cgst": 750, "sgst": 750})
+		data["sup_details"]["osup_det"]["camt"] += 50
+		data["tx_pmt"]["pdcash"][0].update(cpd=100000, spd=100000)  # cash tax: interest due, none paid
+		self.store(data)
+		step = self.step(PERIOD, "tieout")
+		self.assertEqual(step["state"], "blocked")
+		self.assertIn("Interest paid short", step["detail"])
+		found = {i["code"]: i for i in issues.items(COMPANY_GSTIN) if i["period"] == PERIOD}
+		api.explain("L1", found["L1"]["reference_doctype"], found["L1"]["reference_name"], "Other", "In December's return")
+		step = self.step(PERIOD, "tieout")
+		self.assertEqual(step["state"], "blocked")  # interest still short, not explained
+		self.assertIn("3.1a differs from the books, explained.", step["detail"])
+		api.explain("L3", found["L3"]["reference_doctype"], found["L3"]["reference_name"], "Other", "Paid by challan")
+		step = self.step(PERIOD, "tieout")
+		self.assertEqual((step["state"], step["count"]), ("done", 0))
+		self.assertIn("Interest paid short, explained.", step["detail"])
+
 	def test_step_8_missing_for_an_unreadable_table(self):
 		self.sale(posting_date=NOV)
 		self.file_3b()
