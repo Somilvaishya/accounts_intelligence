@@ -57,6 +57,8 @@ export interface Tiles {
   unclaimed: Tile;
   not_claimable: Tile;
   portal_only: Tile;
+  /** Per tile (claimed, ready, missed, unclaimed, not_claimable, portal_only): the bills behind its tax. */
+  drill?: Drill;
 }
 
 export interface RedCounts {
@@ -225,6 +227,8 @@ export interface Table4 {
   books: { "4A": Record<Row4A, Heads>; "4B": Record<Row4B, Heads>; reclaim: Heads; "4C": Heads };
   ready: Record<Row4A, Heads>;
   record: PeriodRecord | null;
+  /** Keyed books.4A.OTH, books.4B.RUL, books.reclaim, books.4C, ready.OTH, filed.4A.OTH, filed.4C… */
+  drill?: Drill;
 }
 
 export interface FiledTable {
@@ -374,6 +378,8 @@ export interface VerdictLine {
   count: number | null;
   amount: number | null;
   link: PageLink | null;
+  /** amount: the documents behind it. */
+  drill?: Drill;
 }
 
 /** Whether GST is in order: in order only with no red line and no return whose status is not known. */
@@ -471,6 +477,8 @@ export interface Gstr1Period {
   /** Missing (as zeros) until the period is worked out. */
   counts?: { mismatch?: number; missing_in_gstr1?: number; missing_in_books?: number } | null;
   checked_on: string | null;
+  /** books, filed (when worked out): the documents behind each total. */
+  drill?: Drill;
 }
 
 /** A row of India Compliance's GSTR-1 summary: a section (indent 0) or one of its parts (indent 1). */
@@ -483,6 +491,8 @@ export interface Gstr1SummaryRow {
   total_cgst_amount?: number;
   total_sgst_amount?: number;
   total_cess_amount?: number;
+  /** amounts: the section's documents. */
+  drill?: Drill;
 }
 
 export interface Gstr1Row {
@@ -541,6 +551,8 @@ export interface Gstr3bTableRow {
   filed: TaxableHeads | null;
   difference: (Heads & { taxable?: number }) | null;
   state: TableState;
+  /** books, filed: the documents behind each side. */
+  drill?: Drill;
 }
 
 /** Interest or late fee: what is due for the period against what was paid, per head. "na": not late; "cannot
@@ -559,6 +571,8 @@ export interface DueVsPaid {
   later_filed?: boolean;
   /** Interest: such as a quarterly filer's PMT-06 deposits not being known. */
   note?: string | null;
+  /** due, paid: the returns and documents behind each. */
+  drill?: Drill;
   /** Late fee only: the GSTR-1 of the period filed late (levied with the next GSTR-3B). */
   gstr1?: { source: string; period: string; filing_date: string; due_date: string; days_late: number; due: Heads | null; why: string | null; note: string } | null;
 }
@@ -614,6 +628,8 @@ export interface Gstr3bPrepare {
   notes: string[];
   /** What to do before filing: reversals to book, bills ready and not claimed, missed bills to claim late in it. */
   warnings?: Warning[];
+  /** Keyed by the line's path: 3.1.a, 3.1.1.ii, 3.2.unreg.<pos>, 4.A.OTH, 4.C, 4.D.RUL, 5.gst, 6.1.itc_use.igst… */
+  drill?: Drill;
 }
 
 /** A period of the credit ledger. A figure that cannot be read from the filed return is null, never zero. */
@@ -627,6 +643,8 @@ export interface LedgerRow {
   state: "ties" | "differs" | "unreadable" | "na" | string;
   /** Why a row is not compared, such as "filed late; compared at the next period filed on time". */
   why?: string | null;
+  /** itc_in, itc_used, books_input, closing: the documents behind each. */
+  drill?: Drill;
 }
 
 export interface CreditLedger {
@@ -687,6 +705,16 @@ export interface ReversalRow extends Heads {
   supplier_filed?: boolean | null;
   /** 17(5): what the filed GSTR-3B shows in 4B(1); null when not filed. */
   filed_4b1?: Heads | null;
+  /** amounts: the documents behind the reversal. */
+  drill?: Drill;
+}
+
+/** The reversals listed, per rule and state, with the documents behind each total. */
+export interface ReversalTotal extends Heads {
+  rule: string;
+  state: string;
+  count: number;
+  drill?: Drill;
 }
 
 /** A bill the rules cannot judge yet, such as one with no payment ledger entry. */
@@ -704,6 +732,7 @@ export interface Reversals {
   /** Every row whatever the state asked: due, booked, reclaim due, reclaimed, and per rule. */
   counts: Record<string, number> & { rules?: Record<string, number> };
   notes: ReversalNote[];
+  totals?: ReversalTotal[];
 }
 
 export interface Rule42Month {
@@ -722,6 +751,8 @@ export interface Rule42Month {
   difference: Heads | null;
   /** na, unreadable, due, over, no common credit, booked, ties. */
   state: string;
+  /** common, required, booked, difference, exempt_turnover, total_turnover: the documents behind each. */
+  drill?: Drill;
 }
 
 export interface Rule42 {
@@ -753,6 +784,8 @@ export interface Itc04Period {
   /** "H1 2026-27" (half-yearly) or "2026-27" (annual). */
   period: string;
   movements: number;
+  /** movements: the challans behind the count. */
+  drill?: Drill;
   filed: boolean;
   due_date: string | null;
   gstin?: string;
@@ -771,6 +804,8 @@ export interface IsdDistributor {
   received: Heads;
   distributed: Heads;
   difference: Heads;
+  /** received, distributed. */
+  drill?: Drill;
 }
 
 export interface IsdRecipient {
@@ -780,6 +815,8 @@ export interface IsdRecipient {
   booked: Heads;
   /** GST Inward Supply documents with no ISD Recipient Invoice. */
   missing: string[];
+  /** in_2b, booked. */
+  drill?: Drill;
 }
 
 export interface Isd {
@@ -799,7 +836,10 @@ export interface TdsTcsRow {
   total: { portal: number | null; books: number | null; difference: number | null };
   compared: "heads" | "total";
   accounts_set: boolean;
-  operators: { etin: string; sales_value: number; credit: number | null }[];
+  /** drill: sales_value, credit. */
+  operators: { etin: string; sales_value: number; credit: number | null; drill?: Drill }[];
+  /** portal, books (the totals columns open the same). */
+  drill?: Drill;
 }
 
 export interface SupplierRow {
@@ -830,6 +870,8 @@ export interface SupplierRow {
   bills_by_period?: Record<string, number>;
   /** Those of them not explained, per period: what Month close counts for the period. */
   open_by_period?: Record<string, number>;
+  /** claimed_tax, bills. */
+  drill?: Drill;
 }
 
 export interface Suppliers {
@@ -853,6 +895,8 @@ export interface AnnualLine {
   source: string | null;
   /** Typed by hand (a line the returns cannot give). */
   manual: boolean;
+  /** amounts: the documents or returns the line is built from. */
+  drill?: Drill;
 }
 
 export interface Annual {
@@ -915,7 +959,69 @@ export const DEFER_REASONS = [
 
 export const EXPLAIN_REASONS = ["Timing difference", "Supplier to correct", "Accepted risk", "Wrong match", "Other"];
 
+// Drill-down: the documents behind a figure -------------------------------------------------------------------
+/** What api.breakup needs to list the documents behind one figure. */
+export interface DrillRef {
+  figure: string;
+  gstin: string;
+  period: string;
+  head?: string | null;
+  extra?: string | null;
+}
+
+/** On an object or row that holds figures summing documents: per field (or column), how to open its documents. A
+ * server without drill-down sends none, and the figures stay plain numbers. */
+export type Drill = Partial<Record<string, DrillRef>>;
+
+export interface BreakupRow {
+  doctype: string;
+  name: string;
+  date: string | null;
+  party: string | null;
+  party_gstin: string | null;
+  document_no: string | null;
+  taxable: number;
+  igst: number;
+  cgst: number;
+  sgst: number;
+  cess: number;
+  note: string | null;
+}
+
+export type BreakupHeads = Heads & { taxable?: number };
+
+/** The documents behind a figure: rows (at most 2,000) whose total plus the reconcile lines (opening carried,
+ * journal entries, a filed figure with no document list…) is the figure shown. */
+export interface Breakup {
+  title: string;
+  figure: string;
+  gstin: string;
+  period: string;
+  head: string | null;
+  /** Where the figure comes from: "books", "filed", "register" or "portal". */
+  source: string;
+  total: BreakupHeads;
+  rows: BreakupRow[];
+  /** Every document behind the figure, also those past the 2,000 rows listed. */
+  count: number;
+  truncated: boolean;
+  rows_total: BreakupHeads;
+  reconcile: { label: string; heads: BreakupHeads }[];
+}
+
+const drillParams = (d: DrillRef) => ({
+  figure: d.figure, gstin: d.gstin, period: d.period, head: d.head ?? undefined, extra: d.extra ?? undefined,
+});
+
 const m = (name: string) => `gst.api.${name}`;
+
+export const getBreakup = (d: DrillRef) => call<Breakup>(m("breakup"), drillParams(d));
+/** Every document behind the figure as CSV: a file download, not JSON. */
+export const breakupCsvUrl = (d: DrillRef) => {
+  const q = new URLSearchParams();
+  for (const [key, value] of Object.entries(drillParams(d))) if (value) q.set(key, value);
+  return `/api/method/accounts_intelligence.gst.api.breakup_csv?${q}`;
+};
 
 export const getBoot = () => call<Boot>(m("dashboard_boot"), {});
 export const getOverview = (gstin: string, from?: string, to?: string) =>

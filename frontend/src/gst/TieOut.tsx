@@ -2,17 +2,18 @@
 // actions on it: fix the register (the suggested claims and unclaims that close a gap), explain a gap, reopen, lock
 // again, or enter the filed Table 4 by hand. The GSTR-3B page shows it as the period's "Table 4 (ITC)" tab.
 import { useState } from "react";
-import { useLoad } from "../api";
 import Icon from "../components/Icon";
 import { ago, date } from "../format";
 import {
   HEADS, ROWS_4A, ROWS_4B, applyFix, explainPeriod, getFixSuggestion, getTable4, lockPeriod, reopenPeriod,
-  setFiledFigures, type FiledPeriod, type FiledTable, type FixRow, type Heads, type Row4A, type Row4B, type Table4,
+  setFiledFigures, type Drill, type FiledPeriod, type FiledTable, type FixRow, type Heads, type Row4A, type Row4B, type Table4,
 } from "./api";
+import { drillOf } from "./Breakup";
 import { ConfirmDialog, readyBoot } from "./actions";
 import {
   HEAD_LABEL, PERIOD_TONE, periodStatusLabel, addHeads, amount, bills, count, humanize, parseJson, periodLabel, rupees, taxOf, zeroHeads,
 } from "./format";
+import { useGstLoad } from "./fresh";
 import type { GstShell } from "./GstLayout";
 import { HeadsTable, LABEL_4A, LABEL_4B, type Line } from "./Table4";
 import { Badge, Dialog, ErrorText } from "./ui";
@@ -86,36 +87,37 @@ export default function TieOut({ period: p, shell }: { period: FiledPeriod; shel
 
 type View = "filed" | "books" | "difference";
 
-function filedLines(filed: FiledTable): Line[] {
+/** Filed lines open the filed figure's breakup (`drill` of the period's Table 4) when the server sends one. */
+function filedLines(filed: FiledTable, drill?: Drill): Line[] {
   return [
-    ...ROWS_4A.map((r) => ({ key: `4A-${r}`, label: LABEL_4A[r], heads: filed["4A"]?.[r] ?? zeroHeads() })),
-    ...ROWS_4B.map((r) => ({ key: `4B-${r}`, label: LABEL_4B[r], heads: filed["4B"]?.[r] ?? zeroHeads() })),
-    { key: "4C", label: "4C Net ITC available", heads: filed["4C"] ?? zeroHeads(), strong: true },
+    ...ROWS_4A.map((r) => ({ key: `4A-${r}`, label: LABEL_4A[r], heads: filed["4A"]?.[r] ?? zeroHeads(), drill: drillOf(drill, `filed.4A.${r}`) })),
+    ...ROWS_4B.map((r) => ({ key: `4B-${r}`, label: LABEL_4B[r], heads: filed["4B"]?.[r] ?? zeroHeads(), drill: drillOf(drill, `filed.4B.${r}`) })),
+    { key: "4C", label: "4C Net ITC available", heads: filed["4C"] ?? zeroHeads(), strong: true, drill: drillOf(drill, "filed.4C") },
   ];
 }
 
 function booksLines(t: Table4): Line[] {
   return [
-    ...ROWS_4A.map((r) => ({ key: `4A-${r}`, label: LABEL_4A[r], heads: t.books["4A"][r] })),
-    ...ROWS_4B.map((r) => ({ key: `4B-${r}`, label: LABEL_4B[r], heads: t.books["4B"][r] })),
-    { key: "reclaim", label: "Reclaimed reversals", heads: t.books.reclaim },
-    { key: "4C", label: "4C Net ITC available", heads: t.books["4C"], strong: true },
+    ...ROWS_4A.map((r) => ({ key: `4A-${r}`, label: LABEL_4A[r], heads: t.books["4A"][r], drill: drillOf(t.drill, `books.4A.${r}`) })),
+    ...ROWS_4B.map((r) => ({ key: `4B-${r}`, label: LABEL_4B[r], heads: t.books["4B"][r], drill: drillOf(t.drill, `books.4B.${r}`) })),
+    { key: "reclaim", label: "Reclaimed reversals", heads: t.books.reclaim, drill: drillOf(t.drill, "books.reclaim") },
+    { key: "4C", label: "4C Net ITC available", heads: t.books["4C"], strong: true, drill: drillOf(t.drill, "books.4C") },
   ];
 }
 
 function differenceLines(filed: FiledTable, t: Table4): Line[] {
   const books = new Map(booksLines(t).map((l) => [l.key, l.heads]));
-  return filedLines(filed).map((l) => ({ ...l, heads: addHeads(addHeads(zeroHeads(), l.heads), books.get(l.key), -1) }));
+  return filedLines(filed).map((l) => ({ ...l, heads: addHeads(addHeads(zeroHeads(), l.heads), books.get(l.key), -1), drill: undefined }));
 }
 
 function PeriodDetail({ period: p, shell, onDialog }: { period: FiledPeriod; shell: GstShell; onDialog: (d: Dialogs) => void }) {
   const boot = readyBoot(shell)!;
-  const loaded = useLoad(() => getTable4(p.gstin, p.period), `${p.name}|${shell.version}`);
+  const loaded = useGstLoad(() => getTable4(p.gstin, p.period), `${p.name}|${shell.version}`);
   const [view, setView] = useState<View>("filed");
   const t = loaded.data;
   const filed = parseJson<FiledTable>(t?.record?.filed);
   const shownView: View = filed ? view : "books";
-  const lines = !t ? [] : shownView === "books" ? booksLines(t) : shownView === "filed" && filed ? filedLines(filed) : filed ? differenceLines(filed, t) : [];
+  const lines = !t ? [] : shownView === "books" ? booksLines(t) : shownView === "filed" && filed ? filedLines(filed, t.drill) : filed ? differenceLines(filed, t) : [];
 
   return (
     <div className="space-y-3 p-4" onClick={(e) => e.stopPropagation()}>
@@ -165,7 +167,7 @@ const fixKey = (r: FixRow) => `${r.doctype}|${r.name}`;
 /** Fix register: the claims and unclaims that bring the register to what the filed return carried, each with
  * why, ticked by default; the gap left after the ticked ones; and Apply. Nothing goes to the portal. */
 function FixPanel({ period: p, shell, onDialog }: { period: FiledPeriod; shell: GstShell; onDialog: (d: Dialogs) => void }) {
-  const loaded = useLoad(() => getFixSuggestion(p.gstin, p.period), `${p.name}|${shell.version}`);
+  const loaded = useGstLoad(() => getFixSuggestion(p.gstin, p.period), `${p.name}|${shell.version}`);
   const [off, setOff] = useState<Set<string>>(new Set());
   const s = loaded.data;
   const label = periodLabel(p.period);

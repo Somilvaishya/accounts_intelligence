@@ -4,7 +4,6 @@
 // table of the bills with a filter under every column.
 import { useCallback, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message } from "../../Layout";
@@ -20,11 +19,13 @@ import {
   HEAD_LABEL, STEP_LABEL, addHeads, amount, bills, byPeriod, count, deskUrl, humanize, imsTone, periodKey, periodLabel,
   rupees, taxOf, zeroHeads,
 } from "../../gst/format";
+import { useGstLoad } from "../../gst/fresh";
 import { useGst, type BillRef, type GstShell } from "../../gst/GstLayout";
 import { Help } from "../../gst/hints";
 import Table4Panel from "../../gst/Table4";
-import { Badge, FilterChip, GstinPicker, PageHead, PeriodPicker, Tabs, rangeLabel, type TabItem } from "../../gst/ui";
+import { Badge, GstinPicker, PageHead, PeriodPicker, Tabs, rangeLabel, type TabItem } from "../../gst/ui";
 import { unclaimedParts } from "./Overview";
+import { Figure, drillOf } from "../../gst/Breakup";
 
 type ClaimTab = "ready" | "missed" | "stuck" | "claimed" | "not_claimable" | "portal_only";
 
@@ -109,12 +110,12 @@ export default function Claims() {
   // Month close's "GSTR-2B documents not in IMS": Portal only documents that came with GSTR-2B alone.
   const notims = tab === "portal_only" && params.get("notims") === "1";
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const loaded = useLoad(
+  const loaded = useGstLoad(
     () => whenBoot(shell, () => getClaims(serverTab, gstin, range.from, range.to).then((data) => ({ serverTab, data }))),
     `${serverTab}|${gstin}|${range.from}|${range.to}|${shell.version}|${!!boot}`,
   );
   // The tab counts: the overview's tiles, the one count every page shows.
-  const tiles = useLoad(
+  const tiles = useGstLoad(
     () => whenBoot(shell, () => getOverview(gstin, range.from, range.to)),
     `${gstin}|${range.from}|${range.to}|${shell.version}|${!!boot}`,
   );
@@ -140,6 +141,7 @@ export default function Claims() {
   const rows = useMemo(() => all.filter((r) => inTab(r, tab) && inPeriod(r, tab, period) && (!nodoc || r.no_document === true)
     && (!notims || r.in_ims === false)), [all, tab, period, nodoc, notims]);
   const shown = useMemo(() => rows.filter((r) => inGroup(r, group)), [rows, group]);
+  const inTabAll = useMemo(() => all.filter((r) => inTab(r, tab)), [all, tab]);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
   const fresh = !!data && !loaded.loading;
@@ -148,28 +150,22 @@ export default function Claims() {
 
   return (
     <div className="space-y-5">
-      <PageHead title="Claims" caption={<>{tabCaption(tab)} · {rangeLabel(boot, range)}</>}>
+      <PageHead title="Claims" caption={<>{tabCaption(tab)} · {rangeLabel(boot, range)}</>} range
+        shown={data && (period || notims || nodoc || group) ? [shown.length, inTabAll.length] : null}
+        filters={[
+          !!period && { key: "period", label: <>{tab === "ready" ? "Ready for" : "To claim late in"} GSTR-3B {periodLabel(period)}</>,
+            params: ["period", "quarter"], title: `Every ${TAB_LABEL[tab].toLowerCase()} bill` },
+          notims && { key: "notims", label: "Not in IMS", params: ["notims"], title: "Every Portal only document" },
+          nodoc && { key: "nodoc", label: "No supplier document", params: ["nodoc"], title: "Every bill of the tab" },
+          !!group && { key: "group", label: groupLabel(group), params: ["group", "step"], title: "Every stuck bill" },
+        ]}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
         <PeriodPicker boot={boot} value={range} onChange={shell.setRange} />
-        {period && (
-          <FilterChip onClear={() => set({ period: "" })} title={`Show every ${TAB_LABEL[tab].toLowerCase()} bill`}>
-            {tab === "ready" ? "Ready for" : "To claim late in"} GSTR-3B {periodLabel(period)}
-          </FilterChip>
-        )}
-        {notims && (
-          <FilterChip onClear={() => set({ notims: "" })} title="Show every Portal only document">
-            Not in IMS{data ? `: ${count(rows.length)}` : ""}
-          </FilterChip>
-        )}
-        {nodoc && (
-          <FilterChip onClear={() => set({ nodoc: "" })} title="Show every bill of the tab">
-            No supplier document{data ? `: ${count(rows.length)}` : ""}
-          </FilterChip>
-        )}
       </PageHead>
 
       <Tabs label="Bills by claim state" value={tab} onChange={(t) => set({ tab: t, group: "", step: "", period: "", nodoc: "", notims: "" })}
         tabs={tabItems(scope, serverTab === "Unclaimed" ? all : null)} />
+      {scope && <TabTotal tiles={scope} tab={tab} />}
 
       {loaded.error && <Message tone="error">{loaded.error}</Message>}
       {!loaded.error && !data && <Message>Loading…</Message>}
@@ -185,12 +181,6 @@ export default function Claims() {
           {(tab === "claimed" || tab === "ready") && <Table4Panel shell={shell} boot={boot} initial={period || undefined} />}
 
           <section className="card overflow-hidden">
-            {group && (
-              <div className="flex flex-wrap items-center gap-2 border-b border-line bg-accent-soft/50 px-4 py-2 text-sm">
-                <span>Showing <b>{groupLabel(group)}</b></span>
-                <button className="text-xs text-accent hover:underline" onClick={() => set({ group: "", step: "" })}>Show every stuck bill</button>
-              </div>
-            )}
             <DataTable
               rows={shown}
               columns={columns}
@@ -201,6 +191,7 @@ export default function Claims() {
               onRowClick={(r) => openBill({ doctype: r.doctype, name: r.name, row: r })}
               actions={(r) => <RowActions row={r} tab={tab} shell={shell} canAct={canAct} onDialog={setDialog} />}
               resetKey={`${tab}|${nodoc}|${notims}`}
+              searchParam="q"
               empty={nodoc ? "No bill here lacks its supplier document." : notims ? "No document here came with GSTR-2B alone." : emptyText(tab)}
               minWidth={tab === "portal_only" ? "1150px" : "1350px"}
             />
@@ -210,6 +201,23 @@ export default function Claims() {
 
       {dialog && <Dialogs dialog={dialog} shell={shell} onClose={() => setDialog(null)} />}
     </div>
+  );
+}
+
+const TILE_OF: Record<ClaimTab, keyof Omit<Tiles, "drill">> = {
+  ready: "ready", missed: "missed", stuck: "unclaimed", claimed: "claimed", not_claimable: "not_claimable", portal_only: "portal_only",
+};
+
+/** The tab's tile, as the overview shows it: its bills and their tax, which opens the documents behind it. */
+function TabTotal({ tiles, tab }: { tiles: Tiles; tab: ClaimTab }) {
+  const tile = tiles[TILE_OF[tab]];
+  if (!tile) return null;
+  const d = taxOf(tile) ? drillOf(tiles.drill, TILE_OF[tab]) : undefined;
+  return (
+    <p className="-mt-2 text-sm text-ink-2">
+      {bills(tile.count)} · <b className="tabular-nums">{d ? <Figure drill={d} label={`${TAB_LABEL[tab]}: tax`}>{rupees(taxOf(tile))}</Figure> : rupees(taxOf(tile))}</b> tax
+      <span className="text-ink-3"> in this tab (the overview's tile)</span>
+    </p>
   );
 }
 
@@ -260,7 +268,7 @@ function Dialogs({ dialog, shell, onClose }: { dialog: Dialog; shell: GstShell; 
 /** "Claim all ready": the server claims every bill of the GSTIN ready for the period, whatever range is shown, so
  * the totals come from the register's Table 4 for that GSTIN and period, not from the rows on screen. */
 function ClaimReadyDialog({ shell, gstin, period, onClose }: { shell: GstShell; gstin: string; period: string; onClose: () => void }) {
-  const table = useLoad(() => getTable4(gstin, period), `${gstin}|${period}`);
+  const table = useGstLoad(() => getTable4(gstin, period), `${gstin}|${period}`, { track: false });
   const state = shell.boot?.gstins.find((g) => g.gstin === gstin)?.state;
   const total = table.data ? ROWS_4A.reduce((t, r) => t + taxOf(table.data!.ready[r]), 0) : null;
   const label = periodLabel(period);

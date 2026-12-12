@@ -1,16 +1,17 @@
 // Whether GST is in order, first on the overview: one sentence, then each reason it is not (returns overdue, statuses
 // not known, red issues, ITC lost, reversals to book, data missing), each with the screen that deals with it.
 import { Link } from "react-router-dom";
-import { useLoad } from "../api";
 import Icon from "../components/Icon";
 import { getVerdict, type VerdictLine } from "./api";
 import { whenBoot } from "./actions";
+import { useGstLoad } from "./fresh";
 import { PAGE_LABEL, count, rupees } from "./format";
 import type { GstShell } from "./GstLayout";
 import { CodedText } from "./hints";
+import { Figure, drillOf } from "./Breakup";
 
 export default function Verdict({ shell, gstin }: { shell: GstShell; gstin: string }) {
-  const loaded = useLoad(() => whenBoot(shell, () => getVerdict(gstin || undefined)), `${gstin}|${shell.version}`);
+  const loaded = useGstLoad(() => whenBoot(shell, () => getVerdict(gstin || undefined)), `${gstin}|${shell.version}`);
   const v = loaded.data;
   if (loaded.error) {
     return (
@@ -46,13 +47,19 @@ export default function Verdict({ shell, gstin }: { shell: GstShell; gstin: stri
 
 function Line({ line: l, shell }: { line: VerdictLine; shell: GstShell }) {
   const dot = l.tone === "red" ? "bg-rose-600 dark:bg-rose-500" : "bg-amber-500";
-  const figure = [l.count != null ? count(l.count) : null, l.amount != null ? rupees(l.amount) : null].filter(Boolean).join(" · ");
+  const amountDrill = drillOf(l.drill, "amount");
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5 text-sm">
       <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${dot}`} aria-hidden="true" />
       <span className="sr-only">{l.tone === "red" ? "Red:" : "Amber:"}</span>
       <span className="min-w-0 flex-1 basis-56"><CodedText text={l.text} /></span>
-      {figure && <span className="shrink-0 font-semibold tabular-nums">{figure}</span>}
+      {(l.count != null || l.amount != null) && (
+        <span className="shrink-0 font-semibold tabular-nums">
+          {l.count != null && count(l.count)}
+          {l.count != null && l.amount != null && " · "}
+          {l.amount != null && (amountDrill ? <Figure drill={amountDrill} label={l.text}>{rupees(l.amount)}</Figure> : rupees(l.amount))}
+        </span>
+      )}
       {l.link && (
         <Link className="btn h-7 shrink-0 px-2 text-xs" to={shell.to(l.link)}>
           Open {PAGE_LABEL[l.link.page] ?? l.link.page} <Icon name="arrowRight" className="h-3 w-3" />

@@ -3,11 +3,11 @@
 // counts; a GSTIN's cell also carries its GSTR-1 and GSTR-3B status. A company opens its own site in a new tab.
 import { Fragment } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { ago, short } from "../../format";
 import { Message } from "../../Layout";
 import { getGrid, type CellStatus, type GridCell, type GridCompany } from "../../gst/api";
+import { useGstLoad } from "../../gst/fresh";
 import { AREAS, AREA_LABEL, BADGE, GSTR1_TONE, GSTR3B_TONE, count, periodLabel, rupees, taxOf } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
 import { PageHead } from "../../gst/ui";
@@ -57,13 +57,14 @@ export default function GroupGrid() {
   const shell = useGst();
   const [params, setParams] = useSearchParams();
   const area = AREA_KEYS.includes(params.get("area") ?? "") ? params.get("area")! : "";
-  const loaded = useLoad(() => getGrid(area || undefined), `grid|${area}|${shell.version}`);
+  const loaded = useGstLoad(() => getGrid(area || undefined), `grid|${area}|${shell.version}`);
   const data = loaded.data;
   const months = data?.months ?? [];
 
   return (
     <div className="space-y-5">
-      <PageHead title="Group GST" caption="Each company's GSTINs over the last 12 months: the worst status of the month, with its red count. Open a company to work on its site." />
+      <PageHead title="Group GST" caption="Each company's GSTINs over the last 12 months: the worst status of the month, with its red count. Open a company to work on its site."
+        filters={[!!area && { key: "area", label: <>Area: {AREAS.find(([k]) => k === area)?.[1] ?? area}</>, params: ["area"], title: "Every area" }]} />
 
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Area">
         <span className="caps mr-1">Area</span>

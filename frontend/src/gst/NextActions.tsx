@@ -4,10 +4,10 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { date } from "../format";
-import { useLoad } from "../api";
 import Icon from "../components/Icon";
 import { STATUS_UNKNOWN, getNextActions, type NextAction, type ReadyBoot } from "./api";
 import { whenBoot } from "./actions";
+import { useGstLoad } from "./fresh";
 import { HELP, PAGE_LABEL, count, humanize, periodKey, periodLabel, statusUnknownStep, stepBadge } from "./format";
 import type { GstShell } from "./GstLayout";
 import { CodedText } from "./hints";
@@ -57,7 +57,7 @@ function grouped(list: NextAction[]): Group[] {
 const groupLabel = (g: Group) => (!g.period ? "Not of one period" : g.several ? `From ${periodLabel(g.period)}, several periods` : periodLabel(g.period));
 
 export default function NextActions({ shell, boot, gstin }: { shell: GstShell; boot: ReadyBoot; gstin: string }) {
-  const loaded = useLoad(() => whenBoot(shell, () => getNextActions(gstin || undefined)), `${gstin}|${shell.version}`);
+  const loaded = useGstLoad(() => whenBoot(shell, () => getNextActions(gstin || undefined)), `${gstin}|${shell.version}`);
   const [all, setAll] = useState(false);
   const list = loaded.data ?? [];
   const groups = grouped(list);

@@ -2,11 +2,11 @@
 // the buyer's claim: matched, IMS action, in GSTR-2B, claimed. Rows with a failing step are red and come first.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import { acronym, date, knowCompanies, short } from "../../format";
 import { Message } from "../../Layout";
 import { HEADS, getChain, type ChainRow } from "../../gst/api";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
+import { useGstLoad } from "../../gst/fresh";
 import { HEAD_LABEL, STEP_LABEL, count, imsTone, periodKey, periodLabel, taxOf } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
 import { Badge, PageHead } from "../../gst/ui";
@@ -16,7 +16,7 @@ export default function GroupChain() {
   const [params, setParams] = useSearchParams();
   const a = params.get("a") || undefined;
   const b = params.get("b") || undefined;
-  const loaded = useLoad(() => getChain(a && b ? a : undefined, a && b ? b : undefined), `${a && b ? `${a}|${b}` : ""}|${shell.version}`);
+  const loaded = useGstLoad(() => getChain(a && b ? a : undefined, a && b ? b : undefined), `${a && b ? `${a}|${b}` : ""}|${shell.version}`);
   const [companies, setCompanies] = useState<Map<string, string>>(new Map());
 
   // Remember every company seen, so the pair filter keeps its choices when the list narrows.
@@ -55,7 +55,12 @@ export default function GroupChain() {
 
   return (
     <div className="space-y-5">
-      <PageHead title="Inter-company GST" caption="A group company's sales invoice to another's purchase bill: matched, IMS action, in GSTR-2B, claimed">
+      <PageHead title="Inter-company GST" caption="A group company's sales invoice to another's purchase bill: matched, IMS action, in GSTR-2B, claimed"
+        shown={loaded.data && (a || b) && !(a && b) ? [rows.length, loaded.data.rows.length] : null}
+        filters={[
+          !!a && { key: "a", label: <>Company: {short(companies.get(a) ?? a)}</>, params: ["a"], title: "Every company" },
+          !!b && { key: "b", label: <>With: {short(companies.get(b) ?? b)}</>, params: ["b"], title: "Every other company" },
+        ]}>
         <select className="field max-w-[45vw]" value={a ?? ""} onChange={(e) => choose("a", e.target.value)} aria-label="Company">
           <option value="">Every company</option>
           {options.map(([pan, name]) => <option key={pan} value={pan}>{short(name)}</option>)}
@@ -98,7 +103,7 @@ export default function GroupChain() {
             </p>
           )}
           <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
-            <DataTable
+            <DataTable searchParam="q"
               rows={rows}
               columns={COLUMNS}
               rowKey={(r) => `${r.buyer.pan}|${r.bill}`}

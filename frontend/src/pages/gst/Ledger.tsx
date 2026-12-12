@@ -3,13 +3,14 @@
 // tax balance of the books at each period end: judged only when the books record the GST set-off.
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { useLoad } from "../../api";
 import { Message } from "../../Layout";
 import { HEADS, getCreditLedger, setLedgerOpening, type CreditLedger, type Heads, type LedgerRow } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
+import { Figure, drillOf } from "../../gst/Breakup";
 import { HEAD_LABEL, TABLE_STATE_LABEL, TABLE_TONE, amount, humanize, periodLabel, byPeriod, rupees, taxOf } from "../../gst/format";
+import { useGstLoad } from "../../gst/fresh";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, ErrorText, GstinChooser, OneGstinPicker, PageHead, oneGstin } from "../../gst/ui";
+import { Badge, ErrorText, GstinChooser, OneGstinPicker, PageHead, PeriodPicker, oneGstin, periodChip, usePeriodFilter } from "../../gst/ui";
 
 type Show = "total" | (typeof HEADS)[number];
 
@@ -19,7 +20,8 @@ export default function Ledger() {
   const gstin = boot ? oneGstin(boot, shell.gstin) : "";
   const [show, setShow] = useState<Show>("total");
   const [editing, setEditing] = useState(false);
-  const loaded = useLoad(
+  const only = usePeriodFilter();
+  const loaded = useGstLoad(
     () => (gstin ? whenBoot(shell, () => getCreditLedger(gstin)) : new Promise<CreditLedger>(() => {})),
     `${gstin}|${shell.version}|${!!boot}`,
   );
@@ -30,11 +32,15 @@ export default function Ledger() {
   const opened = !!data && (data.opening_set ?? !!data.opening);
   // A figure that cannot be read is null: shown as "—", never as zero.
   const pick = (h: Heads | null | undefined) => (!h ? null : show === "total" ? taxOf(h) : h[show] ?? 0);
+  // The period and range narrow the rows shown; each closing still carries forward from every period before it.
+  const rows = data ? data.rows.filter((r) => only.has(r.period)) : [];
 
   return (
     <div className="space-y-5">
-      <PageHead title="Credit ledger" caption="The electronic credit ledger rebuilt from the filed GSTR-3B returns, against the input tax balance in the books.">
+      <PageHead title="Credit ledger" caption="The electronic credit ledger rebuilt from the filed GSTR-3B returns, against the input tax balance in the books."
+        range filters={[periodChip(only)]} shown={data && only.active ? [rows.length, data.rows.length] : null}>
         <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
+        <PeriodPicker boot={boot} value={shell.range} onChange={shell.setRange} />
       </PageHead>
 
       {!gstin && <GstinChooser boot={boot} noIsd title="Pick a GSTIN: the credit ledger is kept per GSTIN" onPick={shell.setGstin} />}
@@ -85,7 +91,7 @@ export default function Ledger() {
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
               <p className="min-w-0 text-xs text-ink-3">
                 In: filed Table 4C. Used: credit used in filed 6.1. Closing: the period before, plus in, less used. Books: the
-                input tax accounts' balance at the period's end.
+                input tax accounts' balance at the period's end. An underlined figure opens the documents behind it.
               </p>
               <div className="flex rounded-lg bg-sunken p-0.5 text-xs" role="group" aria-label="Head">
                 {(["total", ...HEADS] as Show[]).map((h) => (
@@ -106,10 +112,12 @@ export default function Ledger() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
-                  {[...data.rows].sort((a, b) => byPeriod(b.period, a.period)).map((r) => (
+                  {[...rows].sort((a, b) => byPeriod(b.period, a.period)).map((r) => (
                     <Row key={r.period} row={opened ? r : { ...r, closing: null, difference: null }} pick={pick} judged={data.setoff_in_books && opened} shell={shell} gstin={gstin} />
                   ))}
-                  {!data.rows.length && <tr><td colSpan={7} className="px-4 py-8 text-center text-ink-3">No filed period yet.</td></tr>}
+                  {!rows.length && (
+                    <tr><td colSpan={7} className="px-4 py-8 text-center text-ink-3">{data.rows.length ? "No filed period in the period chosen." : "No filed period yet."}</td></tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -126,18 +134,21 @@ function Row({ row: r, pick, judged, shell, gstin }: { row: LedgerRow; pick: (h:
   const diff = pick(r.difference);
   const off = diff != null && Math.abs(diff) >= 1;
   const heads = (h: Heads | null | undefined) => (h ? HEADS.map((x) => `${HEAD_LABEL[x]} ${amount(h[x])}`).join(" · ") : "");
-  const cell = (h: Heads | null | undefined, extra = "") => (
-    <td className={`whitespace-nowrap px-3 py-2.5 text-right tabular-nums ${h ? extra : "text-ink-3"}`} title={h ? heads(h) : "Cannot be read from the filed return"}>{amount(pick(h))}</td>
+  // A figure the server can break up opens its documents; one that cannot be read is never a button.
+  const cell = (h: Heads | null | undefined, extra = "", field?: string, label?: string) => (
+    <td className={`whitespace-nowrap px-3 py-2.5 text-right tabular-nums ${h ? extra : "text-ink-3"}`} title={h ? heads(h) : "Cannot be read from the filed return"}>
+      {h && field ? <Figure drill={drillOf(r.drill, field)} label={`${label} ${periodLabel(r.period)}`}>{amount(pick(h))}</Figure> : amount(pick(h))}
+    </td>
   );
   return (
     <tr className="align-top hover:bg-sunken/40">
       <td className="whitespace-nowrap px-4 py-2.5 font-medium">
         <Link className="hover:text-accent" to={shell.link("/gst/gstr3b", { gstin, period: r.period, tab: "6.1" })}>{periodLabel(r.period)}</Link>
       </td>
-      {cell(r.itc_in)}
-      {cell(r.itc_used)}
-      {cell(r.closing, "font-semibold")}
-      {cell(r.books_input)}
+      {cell(r.itc_in, "", "itc_in", "ITC in")}
+      {cell(r.itc_used, "", "itc_used", "Credit used")}
+      {cell(r.closing, "font-semibold", "closing", "Closing")}
+      {cell(r.books_input, "", "books_input", "Books input")}
       {cell(r.difference, off ? (judged ? "font-semibold text-rose-700 dark:text-rose-400" : "text-amber-700 dark:text-amber-400") : "text-ink-3")}
       <td className="px-4 py-2.5">
         {r.state === "unreadable" ? <Badge tone="warn" title="The filed return's figures are not here, or could not be read: pull them on Portal data">filed figures missing</Badge>

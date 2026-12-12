@@ -4,13 +4,12 @@
 // "Reversal Of ITC" journal entry that someone checks and submits in Desk; reclaims likewise.
 import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message } from "../../Layout";
 import {
   HEADS, bookReclaim, bookReversal, getGstr3bPeriods, getReversals, getRule42, type Heads, type ReadyBoot, type ReversalRow,
-  type Rule42,
+  type DrillRef, type ReversalTotal, type Rule42,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
@@ -18,8 +17,10 @@ import {
   HEAD_LABEL, amount, count, deskUrl, financialYear, humanize, isBill, periodKey, periodLabel, periodsBetween, rupees, taxOf,
   type Tone,
 } from "../../gst/format";
+import { useGstLoad } from "../../gst/fresh";
+import { Figure, drillOf } from "../../gst/Breakup";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, GstinPicker, PageHead, PeriodChip, Tabs, oneGstin, usePeriodFilter } from "../../gst/ui";
+import { Badge, GstinPicker, PageHead, Tabs, oneGstin, usePeriodFilter, periodChip } from "../../gst/ui";
 
 type Tab = "due" | "booked" | "reclaim due" | "reclaimed" | "all";
 const TABS: [Tab, string, Tone | undefined][] = [
@@ -72,7 +73,7 @@ export default function Reversals() {
   const [made, setMade] = useState<{ je: string; what: string } | null>(null);
   // Opened from a month close step: the reversals of that GSTR-3B period only (the period each is due in).
   const only = usePeriodFilter();
-  const loaded = useLoad(() => whenBoot(shell, () => getReversals(gstin || undefined, undefined, "all")), `${gstin}|${shell.version}|${!!boot}`);
+  const loaded = useGstLoad(() => whenBoot(shell, () => getReversals(gstin || undefined, undefined, "all")), `${gstin}|${shell.version}|${!!boot}`);
   const all = useMemo(() => (loaded.data?.rows ?? []).filter((r) => only.has(r.period_due)), [loaded.data, only.has]);
   const inRule = useMemo(() => all.filter((r) => !rule || ruleKey(r.rule) === rule), [all, rule]);
   const rows = useMemo(() => inRule.filter((r) => tab === "all" || r.state === tab), [inRule, tab]);
@@ -97,12 +98,15 @@ export default function Reversals() {
   // Not bookable: 17(5) (India Compliance books it) and a due row that already has a draft journal entry.
   const bookable = new Set(rows.filter((r) => ruleKey(r.rule) !== "17(5)" && !(r.state === "due" && r.journal_entry)).map(rowKey));
   const selectable = !!boot.can_act && (tab === "due" || tab === "reclaim due");
+  // The notes of the rule shown: none, no box.
+  const notes = (loaded.data?.notes ?? []).filter((n) => !rule || ruleKey(n.rule) === rule);
 
   return (
     <div className="space-y-5">
-      <PageHead title="Reversals" caption="Every reversal of input tax credit the law requires, booked or not, and the credit that can come back.">
+      <PageHead title="Reversals" caption="Every reversal of input tax credit the law requires, booked or not, and the credit that can come back."
+        range shown={loaded.data && (only.active || rule) ? [inRule.length, loaded.data.rows.length] : null}
+        filters={[periodChip(only), !!rule && { key: "rule", label: <>Rule: {RULES.find(([k]) => k === rule)?.[1] ?? rule}</>, params: ["rule"], title: "Every rule" }]}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
-        <PeriodChip filter={only} />
       </PageHead>
 
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Rule">
@@ -133,9 +137,9 @@ export default function Reversals() {
         </div>
       )}
 
-      {!!loaded.data?.notes?.length && (
+      {notes.length > 0 && (
         <section className="space-y-1 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
-          {loaded.data.notes.filter((n) => !rule || ruleKey(n.rule) === rule).map((n, i) => (
+          {notes.map((n, i) => (
             <p key={i}>
               {humanize(n.message)}
               {n.bills.length > 0 && <span className="block text-xs opacity-80">{n.bills.slice(0, 8).join(", ")}{n.count > 8 ? ` and ${count(n.count - 8)} more` : ""}</span>}
@@ -143,6 +147,8 @@ export default function Reversals() {
           ))}
         </section>
       )}
+
+      {loaded.data && !only.active && <Totals totals={loaded.data.totals ?? []} tab={tab} rule={rule} />}
 
       {selectable && ticked.length > 0 && (
         <ActionBar tab={tab} rows={ticked} onClear={() => setSelected(new Set())} onDialog={setDialog} />
@@ -152,7 +158,7 @@ export default function Reversals() {
       {!loaded.error && !loaded.data && <Message>Loading…</Message>}
       {loaded.data && (
         <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`} role="tabpanel">
-          <DataTable rows={rows} columns={columns} rowKey={rowKey} search={search} searchPlaceholder="Bill, supplier, journal entry"
+          <DataTable searchParam="q" rows={rows} columns={columns} rowKey={rowKey} search={search} searchPlaceholder="Bill, supplier, journal entry"
             csvName={`gst-reversals-${tab.replace(/ /g, "-")}${gstin ? `-${gstin}` : ""}${only.period ? `-${only.period}` : ""}.csv`}
             resetKey={`${tab}|${rule}|${only.label}`}
             onRowClick={(r) => r.reference_doctype && r.reference_name && isBill(r.reference_doctype) && shell.openBill({ doctype: r.reference_doctype, name: r.reference_name })}
@@ -192,7 +198,7 @@ export default function Reversals() {
 function ReverseDialog({ shell, dialog: d, onClose, onMade }: {
   shell: GstShell; dialog: Extract<Dialog, { kind: "reverse" }>; onClose: () => void; onMade: (je: string, what: string) => void;
 }) {
-  const periods = useLoad(() => getGstr3bPeriods(d.gstin), d.gstin);
+  const periods = useGstLoad(() => getGstr3bPeriods(d.gstin), d.gstin, { track: false });
   const open = useMemo(() => (periods.data ?? []).filter((p) => p.gstin === d.gstin && !p.filed).map((p) => p.period)
     .sort((a, b) => periodKey(b).localeCompare(periodKey(a))), [periods.data, d.gstin]);
   const [chosen, setChosen] = useState("");
@@ -301,7 +307,13 @@ function reversalColumns(): Column<ReversalRow>[] {
     },
     { key: "unpaid_today", label: "Unpaid today", amount: true, value: (r) => r.unpaid_today ?? 0, hidden: true },
     ...HEADS.map((h): Column<ReversalRow> => ({ key: h, label: HEAD_LABEL[h], amount: true, value: (r) => r[h] })),
-    { key: "total", label: "Reversal", amount: true, value: (r) => taxOf(r), render: (r) => <b><Amount value={taxOf(r)} /></b> },
+    {
+      key: "total", label: "Reversal", amount: true, value: (r) => taxOf(r),
+      render: (r) => {
+        const d = taxOf(r) ? drillOf(r.drill, "amounts") : undefined;
+        return <b>{d ? <Figure drill={d} label={`${r.rule} reversal ${r.reference_name ?? periodLabel(r.period_due)}`}>{amount(taxOf(r))}</Figure> : <Amount value={taxOf(r)} />}</b>;
+      },
+    },
     { key: "period", label: "In GSTR-3B", value: (r) => r.period_due ?? "", csv: (r) => (r.period_due ? periodLabel(r.period_due) : ""), render: (r) => <span className="whitespace-nowrap">{periodLabel(r.period_due)}</span> },
     {
       key: "state", label: "State", value: (r) => (r.state === "due" && r.journal_entry ? "due (draft)" : r.state),
@@ -340,6 +352,26 @@ function reversalColumns(): Column<ReversalRow>[] {
   ];
 }
 
+/** The tab's reversals per rule: how many, and their tax, which opens the documents behind it. Shown for every
+ * period only (the totals are the server's, of every row). */
+function Totals({ totals, tab, rule }: { totals: ReversalTotal[]; tab: Tab; rule: RuleKey }) {
+  const list = totals.filter((t) => (tab === "all" || t.state === tab) && (!rule || ruleKey(t.rule) === rule) && t.count > 0);
+  if (!list.length) return null;
+  return (
+    <div className="flex flex-wrap gap-2" aria-label="Totals">
+      {list.map((t) => {
+        const d = taxOf(t) ? drillOf(t.drill, "amounts") : undefined;
+        return (
+          <div key={`${t.rule}|${t.state}`} className="rounded-lg border border-line bg-surface px-3 py-1.5 text-xs">
+            <span className="font-medium">{t.rule}</span> <span className="text-ink-3">· {t.state} · {count(t.count)}</span>{" "}
+            <b className="tabular-nums">{d ? <Figure drill={d} label={`${t.rule} ${t.state}: tax`}>{rupees(taxOf(t))}</Figure> : rupees(taxOf(t))}</b>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function JeLink({ name, label }: { name: string; label: string }) {
   return (
     <a className="flex items-center gap-1 text-accent hover:underline" href={deskUrl("Journal Entry", name)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
@@ -355,7 +387,7 @@ function Rule42Panel({ shell, boot, onBook }: { shell: GstShell; boot: ReadyBoot
   const years = [...new Map(periodsBetween(boot.start_period, boot.latest_period).map((p) => [financialYear(p).from, financialYear(p)])).values()].reverse();
   const [fy, setFy] = useState(years[0]?.from ?? "");
   const fyArg = fy ? `${fy.slice(2)}-${Number(fy.slice(2)) + 1}` : "";
-  const loaded = useLoad(
+  const loaded = useGstLoad(
     () => (gstin && fyArg ? getRule42(gstin, fyArg) : new Promise<Rule42>(() => {})),
     `${gstin}|${fyArg}|${shell.version}`,
   );
@@ -398,16 +430,17 @@ function Rule42Panel({ shell, boot, onBook }: { shell: GstShell; boot: ReadyBoot
                 return (
                   <tr key={m.period}>
                     <td className="whitespace-nowrap px-4 py-2 font-medium">{periodLabel(m.period)}</td>
-                    <HeadsCell h={m.common} />
-                    <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{amount(m.exempt_turnover)}</td>
-                    <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{amount(m.total_turnover)}</td>
+                    <HeadsCell h={m.common} drill={drillOf(m.drill, "common")} label={`Common credit ${periodLabel(m.period)}`} />
+                    <TurnoverCell value={m.exempt_turnover} drill={drillOf(m.drill, "exempt_turnover")} label={`Exempt turnover ${periodLabel(m.period)}`} />
+                    <TurnoverCell value={m.total_turnover} drill={drillOf(m.drill, "total_turnover")} label={`Total turnover ${periodLabel(m.period)}`} />
                     <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
                       {pct(m.ratio)}
                       {m.ratio_from && m.ratio_from !== m.period && <div className="text-[11px] text-ink-3">from {periodLabel(m.ratio_from)}</div>}
                     </td>
-                    <HeadsCell h={m.required} title={split} />
-                    <HeadsCell h={m.booked} />
-                    <HeadsCell h={m.difference} tone={off ? "font-semibold text-rose-700 dark:text-rose-400" : "text-ink-3"} />
+                    <HeadsCell h={m.required} title={split} drill={drillOf(m.drill, "required")} label={`Required ${periodLabel(m.period)}`} />
+                    <HeadsCell h={m.booked} drill={drillOf(m.drill, "booked")} label={`Booked ${periodLabel(m.period)}`} />
+                    <HeadsCell h={m.difference} tone={off ? "font-semibold text-rose-700 dark:text-rose-400" : "text-ink-3"}
+                      drill={drillOf(m.drill, "difference")} label={`Required − booked ${periodLabel(m.period)}`} />
                     <td className="px-3 py-2"><Badge tone={R42_TONE[m.state] ?? "muted"}>{m.state}</Badge></td>
                     <td className="whitespace-nowrap px-4 py-2 text-right">
                       {off && boot.can_act && diff > 0 && m.state === "due" && (
@@ -425,11 +458,11 @@ function Rule42Panel({ shell, boot, onBook }: { shell: GstShell; boot: ReadyBoot
               <tfoot className="border-t-2 border-line bg-sunken/40 font-semibold">
                 <tr>
                   <td className="whitespace-nowrap px-4 py-2">Year true-up</td>
-                  <HeadsCell h={d.annual.common} />
+                  <HeadsCell h={d.annual.common} drill={drillOf(d.annual.drill, "common")} label="Common credit of the year" />
                   <td className="px-3 py-2 text-right tabular-nums">{amount(d.annual.exempt_turnover)}</td>
                   <td className="px-3 py-2 text-right tabular-nums">{amount(d.annual.total_turnover)}</td>
                   <td className="px-3 py-2 text-right tabular-nums">{pct(d.annual.ratio)}</td>
-                  <HeadsCell h={d.annual.required} />
+                  <HeadsCell h={d.annual.required} drill={drillOf(d.annual.drill, "required")} label="Required over the year" />
                   <HeadsCell h={d.annual.booked} />
                   <HeadsCell h={d.annual.difference} />
                   <td />
@@ -449,11 +482,20 @@ const pct = (ratio: number | null | undefined) => (ratio == null ? "—" : `${(r
 
 const R42_TONE: Record<string, Tone> = { due: "bad", over: "warn", unreadable: "warn", booked: "good", ties: "good", na: "muted", "no common credit": "muted" };
 
-function HeadsCell({ h, tone = "", title }: { h: Heads | null | undefined; tone?: string; title?: string }) {
+function HeadsCell({ h, tone = "", title, drill, label = "" }: { h: Heads | null | undefined; tone?: string; title?: string; drill?: DrillRef; label?: string }) {
   return (
     <td className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${tone}`}
       title={title ?? (h ? HEADS.map((k) => `${HEAD_LABEL[k]} ${amount(h[k])}`).join(" · ") : undefined)}>
-      {h ? amount(taxOf(h)) : "—"}
+      {h ? (drill && taxOf(h) ? <Figure drill={drill} label={label}>{amount(taxOf(h))}</Figure> : amount(taxOf(h))) : "—"}
+    </td>
+  );
+}
+
+/** A turnover of a Rule 42 month, opening its invoices when the server can break it up. */
+function TurnoverCell({ value, drill, label }: { value: number | null | undefined; drill?: DrillRef; label: string }) {
+  return (
+    <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
+      {value != null && value !== 0 && drill ? <Figure drill={drill} label={label}>{amount(value)}</Figure> : amount(value)}
     </td>
   );
 }

@@ -3,7 +3,6 @@
 // summary for the books and for the filed return side by side, then the documents that differ.
 import { Fragment, useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { ago, date } from "../../format";
 import { Message } from "../../Layout";
@@ -13,10 +12,12 @@ import {
 } from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
+import { Figure, drillOf } from "../../gst/Breakup";
+import { useGstLoad } from "../../gst/fresh";
 import { GSTR1_TONE, HEAD_LABEL, HELP, amount, byPeriod, count, deskUrl, humanize, periodLabel, rupees, settingsRoute, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { StatusUnknownHint } from "../../gst/hints";
-import { Badge, GstinPicker, PageHead } from "../../gst/ui";
+import { Badge, GstinPicker, PageHead, PeriodPicker, inRange } from "../../gst/ui";
 
 const NO_DATA = "Filed – no data";
 
@@ -27,11 +28,13 @@ export default function Gstr1() {
   const [params] = useSearchParams();
   const wanted = params.get("period");
   const [openRow, setOpenRow] = useState<string | null>(null);
-  const loaded = useLoad(() => whenBoot(shell, () => getGstr1Periods(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
+  const loaded = useGstLoad(() => whenBoot(shell, () => getGstr1Periods(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
 
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
-  const list = loaded.data ?? [];
+  const every = loaded.data ?? [];
+  // The shared period range narrows the periods listed.
+  const list = every.filter((p) => inRange(shell.range, p.period));
   const byGstin = new Map<string, Gstr1Period[]>();
   for (const p of list) byGstin.set(p.gstin, [...(byGstin.get(p.gstin) ?? []), p]);
   const expanded = openRow ?? (wanted && gstin ? `${gstin}|${wanted}` : null);
@@ -39,8 +42,10 @@ export default function Gstr1() {
 
   return (
     <div className="space-y-5">
-      <PageHead title="GSTR-1" caption="Sales as filed against the books, period by period. Open a period to see India Compliance's summary of both and the documents that differ.">
+      <PageHead title="GSTR-1" caption="Sales as filed against the books, period by period. Open a period to see India Compliance's summary of both and the documents that differ."
+        range shown={loaded.data && (shell.range.from || shell.range.to) ? [list.length, every.length] : null}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
+        <PeriodPicker boot={boot} value={shell.range} onChange={shell.setRange} />
       </PageHead>
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
@@ -60,7 +65,9 @@ export default function Gstr1() {
 
       {loaded.error && <Message tone="error">{loaded.error}</Message>}
       {!loaded.error && !loaded.data && <Message>Loading…</Message>}
-      {loaded.data && list.length === 0 && <Message>No GSTR-1 period from {periodLabel(boot.start_period)} yet.</Message>}
+      {loaded.data && list.length === 0 && (
+        <Message>{every.length ? "No GSTR-1 period in the period chosen." : `No GSTR-1 period from ${periodLabel(boot.start_period)} yet.`}</Message>
+      )}
       {loaded.data && list.length > 0 && (
         <div className={`space-y-5 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
           {[...byGstin.entries()].map(([g, periods]) => (
@@ -140,12 +147,17 @@ function PeriodRow({ period: p, open, onToggle, portal }: { period: Gstr1Period;
         {p.status === STATUS_UNKNOWN && <StatusUnknownHint to={portal} />}
       </td>
       <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums" title={p.books ? `Taxable ${rupees(p.books.taxable)}` : "Not worked out yet"}>
-        {p.books ? <>{amount(taxOf(p.books))}<div className="text-[11px] text-ink-3">taxable {amount(p.books.taxable)}</div></> : <span className="text-ink-3">—</span>}
+        {p.books ? (
+          <>
+            {drillOf(p.drill, "books") ? <Figure drill={drillOf(p.drill, "books")} label={`GSTR-1 ${periodLabel(p.period)} books`}>{amount(taxOf(p.books))}</Figure> : amount(taxOf(p.books))}
+            <div className="text-[11px] text-ink-3">taxable {amount(p.books.taxable)}</div>
+          </>
+        ) : <span className="text-ink-3">—</span>}
       </td>
       <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums" title={p.filed ? `Taxable ${rupees(p.filed.taxable)}` : undefined}>
         {p.filed ? (
           <>
-            {amount(taxOf(p.filed))}
+            {drillOf(p.drill, "filed") ? <Figure drill={drillOf(p.drill, "filed")} label={`GSTR-1 ${periodLabel(p.period)} filed`}>{amount(taxOf(p.filed))}</Figure> : amount(taxOf(p.filed))}
             <div className="text-[11px] text-ink-3">taxable {amount(p.filed.taxable)}</div>
             {p.filed.amendments && (
               <div className="text-[11px] text-ink-3" title="Net liability from amendments of earlier periods: not in the filed total">
@@ -179,7 +191,7 @@ function PeriodRow({ period: p, open, onToggle, portal }: { period: Gstr1Period;
 
 /** One period: Recompute, the two summaries side by side, then the documents that differ. */
 function Detail({ period: p, shell }: { period: Gstr1Period; shell: GstShell }) {
-  const loaded = useLoad(() => getGstr1Detail(p.gstin, p.period), `${p.gstin}|${p.period}|${shell.version}`);
+  const loaded = useGstLoad(() => getGstr1Detail(p.gstin, p.period), `${p.gstin}|${p.period}|${shell.version}`);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const d = loaded.data;
@@ -290,7 +302,12 @@ function Summary({ title, rows, empty }: { title: string; rows: Gstr1SummaryRow[
                   </td>
                   {SUMMARY_HEADS.map(([key, label]) => {
                     const value = Number(r[key] ?? 0);
-                    return <td key={label} className={`whitespace-nowrap px-2 py-1.5 text-right tabular-nums ${value ? "" : "text-ink-3"}`}>{amount(value)}</td>;
+                    const d = value ? drillOf(r.drill, "amounts") : undefined;
+                    return (
+                      <td key={label} className={`whitespace-nowrap px-2 py-1.5 text-right tabular-nums ${value ? "" : "text-ink-3"}`}>
+                        {d ? <Figure drill={d} label={`${title}: ${r.description} ${label}`}>{amount(value)}</Figure> : amount(value)}
+                      </td>
+                    );
                   })}
                 </tr>
               );

@@ -4,25 +4,26 @@
 // period opens into the figures to file.
 import { Fragment, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { ago, date } from "../../format";
 import { Message } from "../../Layout";
 import {
   GSTR3B_STATUSES, GSTR3B_TABLES, HEADS, ROWS_4A, STATUS_UNKNOWN, ROWS_4B, getFiledPeriods, getGstr3bPeriods, getGstr3bPrepare, setDueDate,
   setFiledTables, type DueVsPaid, type FiledPeriod, type Gstr3bPeriod, type Gstr3bPrepare, type Gstr3bTable, type HandTables,
-  type Heads, type PosRow, type TaxableHeads, type Warning,
+  type Drill, type Heads, type PosRow, type TaxableHeads, type Warning,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
   BADGE, DUE_LABEL, DUE_TONE, GSTR3B_TONE, HEAD_LABEL, HELP, PAGE_LABEL, TABLE_LABEL, TABLE_STATE_LABEL, TABLE_TONE, amount, byPeriod, count,
   humanize, periodLabel, placeOfSupply, rupees, taxOf, zeroHeads, type Tone,
 } from "../../gst/format";
+import { useGstLoad } from "../../gst/fresh";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodedText, StatusUnknownHint } from "../../gst/hints";
 import { LABEL_4A, LABEL_4B } from "../../gst/Table4";
 import TieOut from "../../gst/TieOut";
-import { Badge, Dialog, ErrorText, GstinPicker, PageHead, Tabs } from "../../gst/ui";
+import { Figure, drillOf } from "../../gst/Breakup";
+import { Badge, Dialog, ErrorText, GstinPicker, PageHead, PeriodPicker, Tabs, inRange } from "../../gst/ui";
 
 type DetailTab = "4" | "3.1" | "5" | "5.1" | "6.1";
 const DETAIL_TABS: [DetailTab, string, Gstr3bTable[]][] = [
@@ -43,22 +44,26 @@ export default function Gstr3b() {
   const wanted = params.get("period");
   const [openRow, setOpenRow] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialogs | null>(null);
-  const loaded = useLoad(() => whenBoot(shell, () => getGstr3bPeriods(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
+  const loaded = useGstLoad(() => whenBoot(shell, () => getGstr3bPeriods(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
   // The Table 4 tie-out records (round 1): the Table 4 tab of a filed period.
-  const tieouts = useLoad(() => whenBoot(shell, () => getFiledPeriods(gstin)), `${gstin}|${shell.version}|${!!boot}`);
+  const tieouts = useGstLoad(() => whenBoot(shell, () => getFiledPeriods(gstin)), `${gstin}|${shell.version}|${!!boot}`);
   const byKey = useMemo(() => new Map((tieouts.data ?? []).map((t) => [`${t.gstin}|${t.period}`, t])), [tieouts.data]);
 
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
-  const list = loaded.data ?? [];
+  const every = loaded.data ?? [];
+  // The shared period range narrows the periods listed (each still judged on its own).
+  const list = every.filter((p) => inRange(shell.range, p.period));
   const byGstin = new Map<string, Gstr3bPeriod[]>();
   for (const p of list) byGstin.set(p.gstin, [...(byGstin.get(p.gstin) ?? []), p]);
   const expanded = openRow ?? (wanted && gstin ? `${gstin}|${wanted}` : null);
 
   return (
     <div className="space-y-5">
-      <PageHead title="GSTR-3B" caption="Every table of each GSTR-3B against the books, how late it was filed, and interest and late fee due against paid. Open a period for its tables, or for an open one, the figures to file.">
+      <PageHead title="GSTR-3B" caption="Every table of each GSTR-3B against the books, how late it was filed, and interest and late fee due against paid. Open a period for its tables, or for an open one, the figures to file."
+        range shown={loaded.data && (shell.range.from || shell.range.to) ? [list.length, every.length] : null}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
+        <PeriodPicker boot={boot} value={shell.range} onChange={shell.setRange} />
       </PageHead>
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
@@ -69,7 +74,9 @@ export default function Gstr3b() {
 
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
       {!loaded.error && !loaded.data && <Message>Loading…</Message>}
-      {loaded.data && list.length === 0 && <Message>No GSTR-3B period from {periodLabel(boot.start_period)} yet.</Message>}
+      {loaded.data && list.length === 0 && (
+        <Message>{every.length ? "No GSTR-3B period in the period chosen." : `No GSTR-3B period from ${periodLabel(boot.start_period)} yet.`}</Message>
+      )}
       {loaded.data && list.length > 0 && (
         <div className={`space-y-5 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
           {[...byGstin.entries()].map(([g, periods]) => (
@@ -166,7 +173,7 @@ function dueBadge(v: DueVsPaid): [Tone, string] {
   return [DUE_TONE[v.state] ?? "muted", DUE_LABEL[v.state] ?? v.state];
 }
 
-function DueCell({ value, filed }: { value: DueVsPaid | null; filed: boolean }) {
+function DueCell({ value, filed, what }: { value: DueVsPaid | null; filed: boolean; what: string }) {
   if (!filed || !value) return <span className="text-ink-3">—</span>;
   if (value.state === "na") {
     return (
@@ -181,7 +188,8 @@ function DueCell({ value, filed }: { value: DueVsPaid | null; filed: boolean }) 
   const text = { good: "", warn: "text-amber-700 dark:text-amber-400", bad: "font-semibold text-rose-700 dark:text-rose-400", explained: "", muted: "text-ink-3" }[tone];
   return (
     <div className={`whitespace-nowrap tabular-nums ${text}`} title={humanize(value.why || value.note) || label}>
-      {due == null ? "—" : rupees(due)} · {paid == null ? "—" : rupees(paid)}
+      {due == null ? "—" : <Figure drill={drillOf(value.drill, "due")} label={`${what} due`}>{rupees(due)}</Figure>} ·{" "}
+      {paid == null ? "—" : <Figure drill={drillOf(value.drill, "paid")} label={`${what} paid`}>{rupees(paid)}</Figure>}
       <div className="text-[11px] font-normal text-ink-3">{label}{value.gstr1 ? " · GSTR-1 late" : ""}</div>
     </div>
   );
@@ -222,8 +230,8 @@ function PeriodRow({ period: p, open, onToggle, portal }: { period: Gstr3bPeriod
           )}
         </div>
       </td>
-      <td className="px-3 py-3 text-right text-xs"><DueCell value={p.interest} filed={p.filed} /></td>
-      <td className="px-3 py-3 text-right text-xs"><DueCell value={p.late_fee} filed={p.filed} /></td>
+      <td className="px-3 py-3 text-right text-xs"><DueCell value={p.interest} filed={p.filed} what={`Interest ${periodLabel(p.period)}`} /></td>
+      <td className="px-3 py-3 text-right text-xs"><DueCell value={p.late_fee} filed={p.filed} what={`Late fee ${periodLabel(p.period)}`} /></td>
       <td className="px-4 py-3 text-right">
         <span aria-hidden="true"><Icon name="chevronDown" className={`ml-auto block h-4 w-4 text-ink-3 transition-transform ${open ? "rotate-180" : ""}`} /></span>
       </td>
@@ -318,7 +326,11 @@ function TablesView({ period: p, keys, canHand, onHand }: { period: Gstr3bPeriod
               );
             }
             const d = diffOf(t.books, t.filed, t.difference);
-            const line = (label: string, v: Partial<TaxableHeads> | null, strong = false, why?: string) => (
+            // A books or filed line that sums documents opens them from any of its figures.
+            const line = (label: string, v: Partial<TaxableHeads> | null, strong = false, why?: string, side?: string) => {
+              const d = side ? drillOf(t.drill, side) : undefined;
+              const fig = (text: string, value: number) => (d && value ? <Figure drill={d} label={`${TABLE_LABEL[k] ?? k}, ${label.toLowerCase()}`}>{text}</Figure> : text);
+              return (
               <tr className={strong ? "font-semibold" : ""}>
                 <td className="px-3 py-1.5 text-xs text-ink-2">{label}</td>
                 {v ? (
@@ -326,13 +338,14 @@ function TablesView({ period: p, keys, canHand, onHand }: { period: Gstr3bPeriod
                     {COLS.map((c) => {
                       const value = v[c] ?? 0;
                       const off = strong && Math.abs(value) >= 1;
-                      return <td key={c} className={`whitespace-nowrap px-3 py-1.5 text-right tabular-nums ${off ? "text-rose-700 dark:text-rose-400" : value ? "" : "text-ink-3"}`}>{amount(value)}</td>;
+                      return <td key={c} className={`whitespace-nowrap px-3 py-1.5 text-right tabular-nums ${off ? "text-rose-700 dark:text-rose-400" : value ? "" : "text-ink-3"}`}>{fig(amount(value), value)}</td>;
                     })}
-                    <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums">{amount(taxOf(v as Partial<Heads>))}</td>
+                    <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums">{fig(amount(taxOf(v as Partial<Heads>)), taxOf(v as Partial<Heads>) || (v.taxable ?? 0))}</td>
                   </>
                 ) : <td colSpan={6} className="px-3 py-1.5 text-xs text-ink-3">{why ?? "—"}</td>}
               </tr>
-            );
+              );
+            };
             return (
               <tbody key={k} className="border-t border-line align-top">
                 <tr>
@@ -349,11 +362,11 @@ function TablesView({ period: p, keys, canHand, onHand }: { period: Gstr3bPeriod
                   <>
                     {line("Books", t.books, false, k === "5.1"
                       ? humanize(p.interest?.why) || humanize(p.late_fee?.why) || "Interest and late fee due cannot be worked out yet."
-                      : "No books figure for this table.")}
+                      : "No books figure for this table.", "books")}
                     {line("Filed", t.filed, false, t.state !== "unreadable" ? "Not in the filed figures yet."
                       : p.status === "Awaiting filed data"
                         ? "The filed figures are not here yet: pull them on Portal data (Pull now, with a valid session)."
-                        : `The portal's summary of the filed return has this table in a form that could not be read, so it is not compared.${handable ? " Type it from the filed return with “Enter by hand”." : ""}`)}
+                        : `The portal's summary of the filed return has this table in a form that could not be read, so it is not compared.${handable ? " Type it from the filed return with “Enter by hand”." : ""}`, "filed")}
                     {line("Filed − books", d, true, "Nothing to compare.")}
                   </>
                 )}
@@ -379,9 +392,13 @@ function InterestCard({ period: p }: { period: Gstr3bPeriod }) {
         {v ? (
           <>
             <div className="mt-1 flex flex-wrap items-center gap-2">
-              <span className="font-semibold tabular-nums">{total(due) == null ? "—" : rupees(total(due))}</span>
+              <span className="font-semibold tabular-nums">
+                {total(due) == null ? "—" : <Figure drill={drillOf(v.drill, "due")} label={`${label} due`}>{rupees(total(due))}</Figure>}
+              </span>
               <span className="text-xs text-ink-3">due</span>
-              <span className="font-semibold tabular-nums">{total(paid) == null ? "—" : rupees(total(paid))}</span>
+              <span className="font-semibold tabular-nums">
+                {total(paid) == null ? "—" : <Figure drill={drillOf(v.drill, "paid")} label={`${label} paid`}>{rupees(total(paid))}</Figure>}
+              </span>
               <span className="text-xs text-ink-3">paid</span>
               <Badge tone={tone}>{state}</Badge>
             </div>
@@ -426,7 +443,7 @@ function InterestCard({ period: p }: { period: Gstr3bPeriod }) {
 
 /** An open period: the figures to file, from the books and the claim register. */
 function OpenPeriod({ period: p, shell, onDialog }: { period: Gstr3bPeriod; shell: GstShell; onDialog: (d: Dialogs) => void }) {
-  const loaded = useLoad(() => getGstr3bPrepare(p.gstin, p.period), `${p.gstin}|${p.period}|${shell.version}`);
+  const loaded = useGstLoad(() => getGstr3bPrepare(p.gstin, p.period), `${p.gstin}|${p.period}|${shell.version}`);
   const [copied, setCopied] = useState(false);
   const sections = useMemo(() => (loaded.data ? prepareSections(loaded.data) : []), [loaded.data]);
   const copy = async () => {
@@ -469,7 +486,7 @@ function OpenPeriod({ period: p, shell, onDialog }: { period: Gstr3bPeriod; shel
           {sections.map((s) => (
             <section key={s.title} className="card overflow-hidden">
               <h4 className="border-b border-line px-3 py-2 text-sm font-semibold">{s.title}</h4>
-              <SectionTable section={s} />
+              <SectionTable section={s} drill={loaded.data?.drill} />
             </section>
           ))}
         </div>
@@ -517,10 +534,11 @@ function Warnings({ list, shell }: { list: Warning[]; shell: GstShell }) {
 interface Section {
   title: string;
   columns: string[];
-  rows: { label: string; values: (number | null | undefined)[]; strong?: boolean }[];
+  /** path: the line's key in the prepared return's `drill`. */
+  rows: { label: string; values: (number | null | undefined)[]; strong?: boolean; path?: string }[];
 }
 
-function SectionTable({ section: s }: { section: Section }) {
+function SectionTable({ section: s, drill }: { section: Section; drill?: Drill }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full min-w-[480px] text-xs">
@@ -534,7 +552,14 @@ function SectionTable({ section: s }: { section: Section }) {
           {s.rows.map((r, i) => (
             <tr key={`${r.label}|${i}`} className={r.strong ? "font-semibold" : ""}>
               <td className="px-3 py-1.5 text-ink-2">{r.label}</td>
-              {r.values.map((v, j) => <td key={j} className={`whitespace-nowrap px-2 py-1.5 text-right tabular-nums ${v ? "" : "text-ink-3"}`}>{amount(v)}</td>)}
+              {r.values.map((v, j) => {
+                const d = v && r.path ? drillOf(drill, r.path) : undefined;
+                return (
+                  <td key={j} className={`whitespace-nowrap px-2 py-1.5 text-right tabular-nums ${v ? "" : "text-ink-3"}`}>
+                    {d ? <Figure drill={d} label={`${s.title}: ${r.label}`}>{amount(v)}</Figure> : amount(v)}
+                  </td>
+                );
+              })}
             </tr>
           ))}
           {!s.rows.length && <tr><td colSpan={s.columns.length + 1} className="px-3 py-4 text-center text-ink-3">Nothing to report.</td></tr>}
@@ -560,51 +585,51 @@ function prepareSections(d: Gstr3bPrepare): Section[] {
   const t4 = d["4"];
   const s5 = d["5"];
   const s61 = d["6.1"];
-  const pos = (label: string, list: PosRow[] | undefined) =>
-    (list ?? []).map((r) => ({ label: `${label} · ${placeOfSupply(r.pos)}`, values: [r.taxable, r.igst] }));
+  const pos = (label: string, list: PosRow[] | undefined, category: string) =>
+    (list ?? []).map((r) => ({ label: `${label} · ${placeOfSupply(r.pos)}`, values: [r.taxable, r.igst], path: `3.2.${category}.${r.pos}` }));
   const sections: Section[] = [];
   if (s31) {
     sections.push({ title: "3.1 Outward and reverse-charge supplies", columns: ["Taxable", ...HEAD_COLS], rows: [
-      { label: "(a) Outward taxable supplies (not zero-rated, nil-rated or exempt)", values: tv(s31.a) },
-      { label: "(b) Zero-rated supplies", values: tv(s31.b) },
-      { label: "(c) Nil-rated and exempt supplies", values: [s31.c?.taxable, null, null, null, null] },
-      { label: "(d) Inward supplies liable to reverse charge", values: tv(s31.d) },
-      { label: "(e) Non-GST outward supplies", values: [s31.e?.taxable, null, null, null, null] },
+      { label: "(a) Outward taxable supplies (not zero-rated, nil-rated or exempt)", values: tv(s31.a), path: "3.1.a" },
+      { label: "(b) Zero-rated supplies", values: tv(s31.b), path: "3.1.b" },
+      { label: "(c) Nil-rated and exempt supplies", values: [s31.c?.taxable, null, null, null, null], path: "3.1.c" },
+      { label: "(d) Inward supplies liable to reverse charge", values: tv(s31.d), path: "3.1.d" },
+      { label: "(e) Non-GST outward supplies", values: [s31.e?.taxable, null, null, null, null], path: "3.1.e" },
     ] });
   }
   if (s311) {
     sections.push({ title: "3.1.1 Supplies through e-commerce operators (section 9(5))", columns: ["Taxable", ...HEAD_COLS], rows: [
-      { label: "(i) Supplies on which the operator pays the tax", values: tv(s311.i) },
-      { label: "(ii) Supplies made through an operator who pays the tax", values: tv(s311.ii) },
+      { label: "(i) Supplies on which the operator pays the tax", values: tv(s311.i), path: "3.1.1.i" },
+      { label: "(ii) Supplies made through an operator who pays the tax", values: tv(s311.ii), path: "3.1.1.ii" },
     ] });
   }
   if (s32) {
     sections.push({ title: "3.2 Inter-state supplies to unregistered, composition and UIN holders", columns: ["Taxable", "IGST"], rows: [
-      ...pos("Unregistered persons", s32.unreg), ...pos("Composition taxpayers", s32.comp), ...pos("UIN holders", s32.uin),
+      ...pos("Unregistered persons", s32.unreg, "unreg"), ...pos("Composition taxpayers", s32.comp, "comp"), ...pos("UIN holders", s32.uin, "uin"),
     ] });
   }
   if (t4) {
     sections.push({ title: "4 ITC (from the claim register)", columns: HEAD_COLS, rows: [
-      ...ROWS_4A.map((r) => ({ label: LABEL_4A[r], values: hv(t4.A?.[r]) })),
-      ...ROWS_4B.map((r) => ({ label: LABEL_4B[r], values: hv(t4.B?.[r]) })),
-      { label: "4(C) Net ITC available (A − B)", values: hv(t4.C), strong: true },
-      ...ROWS_4B.map((r) => ({ label: LABEL_4D[r], values: hv(t4.D?.[r]) })),
+      ...ROWS_4A.map((r) => ({ label: LABEL_4A[r], values: hv(t4.A?.[r]), path: `4.A.${r}` })),
+      ...ROWS_4B.map((r) => ({ label: LABEL_4B[r], values: hv(t4.B?.[r]), path: `4.B.${r}` })),
+      { label: "4(C) Net ITC available (A − B)", values: hv(t4.C), strong: true, path: "4.C" },
+      ...ROWS_4B.map((r) => ({ label: LABEL_4D[r], values: hv(t4.D?.[r]), path: `4.D.${r}` })),
     ] });
   }
   if (s5) {
     sections.push({ title: "5 Exempt, nil-rated and non-GST inward supplies", columns: ["Inter-state", "Intra-state"], rows: [
-      { label: "From composition suppliers, exempt and nil-rated", values: [s5.gst?.inter, s5.gst?.intra] },
-      { label: "Non-GST supplies", values: [s5.nongst?.inter, s5.nongst?.intra] },
+      { label: "From composition suppliers, exempt and nil-rated", values: [s5.gst?.inter, s5.gst?.intra], path: "5.gst" },
+      { label: "Non-GST supplies", values: [s5.nongst?.inter, s5.nongst?.intra], path: "5.nongst" },
     ] });
   }
   if (s61) {
     sections.push({ title: "6.1 Payment of tax", columns: HEAD_COLS, rows: [
-      { label: "Tax payable, other than reverse charge", values: hv(s61.liability?.other) },
-      { label: "Tax payable under reverse charge", values: hv(s61.liability?.rcm) },
-      { label: "Credit available", values: hv(s61.itc_available) },
-      ...HEADS.map((h) => ({ label: `${HEAD_LABEL[h]} credit to use against`, values: hv(s61.itc_use?.[h]) })),
-      { label: "To pay in cash, other than reverse charge", values: hv(s61.cash?.other), strong: true },
-      { label: "To pay in cash, reverse charge (cash only)", values: hv(s61.cash?.rcm), strong: true },
+      { label: "Tax payable, other than reverse charge", values: hv(s61.liability?.other), path: "6.1.liability.other" },
+      { label: "Tax payable under reverse charge", values: hv(s61.liability?.rcm), path: "6.1.liability.rcm" },
+      { label: "Credit available", values: hv(s61.itc_available), path: "6.1.itc_available" },
+      ...HEADS.map((h) => ({ label: `${HEAD_LABEL[h]} credit to use against`, values: hv(s61.itc_use?.[h]), path: `6.1.itc_use.${h}` })),
+      { label: "To pay in cash, other than reverse charge", values: hv(s61.cash?.other), strong: true, path: "6.1.cash.other" },
+      { label: "To pay in cash, reverse charge (cash only)", values: hv(s61.cash?.rcm), strong: true, path: "6.1.cash.rcm" },
     ] });
   }
   return sections;

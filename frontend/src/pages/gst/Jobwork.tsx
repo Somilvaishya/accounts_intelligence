@@ -3,16 +3,17 @@
 // returns of the GSTIN and whether each is filed.
 import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message } from "../../Layout";
 import { getJobwork, markItc04Filed, type Challan, type Itc04Period, type Jobwork as JobworkData } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { type Column } from "../../gst/DataTable";
+import { Figure, drillOf } from "../../gst/Breakup";
+import { useGstLoad } from "../../gst/fresh";
 import { count, deskUrl, humanize, type Tone } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, GstinPicker, PageHead, PeriodChip, Tabs, oneGstin, usePeriodFilter, type PeriodFilter } from "../../gst/ui";
+import { Badge, GstinPicker, PageHead, Tabs, oneGstin, usePeriodFilter, type PeriodFilter, periodChip } from "../../gst/ui";
 
 type Tab = "overdue" | "open" | "closed";
 const STATE_TONE: Record<string, Tone> = { overdue: "bad", open: "warn", closed: "good" };
@@ -48,7 +49,7 @@ export default function Jobwork() {
   const [params, setParams] = useSearchParams();
   // Opened from a month close step: what falls due in that GSTR-3B period only.
   const only = usePeriodFilter();
-  const loaded = useLoad(() => whenBoot(shell, () => getJobwork(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
+  const loaded = useGstLoad(() => whenBoot(shell, () => getJobwork(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
   const all = useMemo(() => {
     const today = isoOf(new Date());
     return (loaded.data?.challans ?? []).filter((c) => only.has(dueMonth(c, today)));
@@ -66,9 +67,9 @@ export default function Jobwork() {
 
   return (
     <div className="space-y-5">
-      <PageHead title="Job work (ITC-04)" caption="Goods sent to job workers and what has come back, against the one-year (inputs) and three-year (capital goods) limits; and the ITC-04 returns.">
+      <PageHead title="Job work (ITC-04)" caption="Goods sent to job workers and what has come back, against the one-year (inputs) and three-year (capital goods) limits; and the ITC-04 returns."
+        range filters={[periodChip(only)]}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
-        <PeriodChip filter={only} />
       </PageHead>
 
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
@@ -83,7 +84,7 @@ export default function Jobwork() {
             {only.period && <> Showing what falls due in {only.label}: challans whose limit date is in it (an open one within {AMBER_DAYS} days of its limit counts now), and ITC-04 returns due in it.</>}
           </p>
           <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`} role="tabpanel">
-            <DataTable rows={rows} columns={columns} rowKey={(c) => `${c.doctype}|${c.name}|${c.item_code ?? ""}`} search={search}
+            <DataTable searchParam="q" rows={rows} columns={columns} rowKey={(c) => `${c.doctype}|${c.name}|${c.item_code ?? ""}`} search={search}
               searchPlaceholder="Challan, job worker, item" csvName={`gst-jobwork-${tab}${gstin ? `-${gstin}` : ""}${only.period ? `-${only.period}` : ""}.csv`}
               resetKey={`${tab}|${only.label}`} minWidth="1050px"
               empty={only.period
@@ -164,7 +165,10 @@ function Itc04({ shell, data, gstin, only }: { shell: GstShell; data: JobworkDat
                     {p.basis && <div className="text-[11px] text-ink-3">{humanize(p.basis)}</div>}
                   </td>
                   <td className="px-3 py-2 text-xs tabular-nums text-ink-2">{p.gstin ?? gstin ?? "—"}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{count(p.movements)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">
+                    {p.movements && drillOf(p.drill, "movements")
+                      ? <Figure drill={drillOf(p.drill, "movements")} label={`ITC-04 ${p.period} movements`}>{count(p.movements)}</Figure> : count(p.movements)}
+                  </td>
                   <td className={`whitespace-nowrap px-3 py-2 ${late ? "font-semibold text-rose-700 dark:text-rose-400" : ""}`}>{date(p.due_date)}{late ? " · overdue" : ""}</td>
                   <td className="px-4 py-2">
                     <label className="inline-flex cursor-pointer items-center gap-2">

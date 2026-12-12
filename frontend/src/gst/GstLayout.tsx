@@ -1,13 +1,16 @@
-// The GST section's frame: its own sidebar and header, the boot data, the GSTIN and period in the address, the
-// bill drawer and the action notices. It never loads the inter-company dashboard (a company site cannot answer it)
-// and has no assistant panel.
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+// The GST section's frame: its own sidebar and header, the boot data, the GSTIN and period in the address (kept on
+// every link to another page), the bill and breakup drawers, the action notices, and the freshness of each page's
+// data (fresh.tsx). It never loads the inter-company dashboard (a company site cannot answer it) and has no
+// assistant panel.
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useOutletContext, useSearchParams } from "react-router-dom";
 import { SERVER_MESSAGE, useLoad } from "../api";
 import Icon, { type IconName } from "../components/Icon";
 import { acronym } from "../format";
-import { getBoot, type Boot, type PageLink, type Row } from "./api";
+import { getBoot, type Boot, type DrillRef, type PageLink, type Row } from "./api";
 import BillDrawer from "./BillDrawer";
+import { BreakupContext, BreakupDrawer } from "./Breakup";
+import { FreshContext, FreshRegistry, useRealtime } from "./fresh";
 import { humanize, isPeriod, knowCodes, pagePath, pullsOn, settingsRoute } from "./format";
 import SectionSwitch, { BOTH_SECTIONS, IS_SERVER } from "./SectionSwitch";
 import type { Range } from "./ui";
@@ -36,12 +39,13 @@ export interface GstShell {
   setRange: (range: Range) => void;
   /** GSTIN and period as a query string, for links to another page. */
   query: string;
-  /** A path with the GSTIN, the period and `extra` in its query string. */
+  /** A path with the shared filters (GSTIN, period range) and `extra` in its query string; a key of `extra` with no
+   * value drops that filter. */
   link: (path: string, extra?: Record<string, string | undefined>) => string;
   /** The path of a server's link (next actions, month close steps): its page with its own query string. The period
    * range shown here is kept only when the link names no period of its own. */
   to: (link: PageLink) => string;
-  /** Bumped after every action, so every page loads its data again. */
+  /** Bumped after every action, so every page loads its data again (worked out afresh: refresh=1). */
   version: number;
   refresh: () => void;
   notify: (notice: Notice) => void;
@@ -53,6 +57,8 @@ export interface GstShell {
 export const useGst = () => useOutletContext<GstShell>();
 
 const USER = document.getElementById("root")?.dataset.user || "";
+/** The filters every page shares: kept on the sidebar's links and on every link from one page to another. A page's own
+ * `period` (a month close step's, IMS's GSTR-2B period) is not: Month close writes the month it shows there. */
 const KEPT = ["gstin", "from", "to"] as const;
 
 export default function GstLayout() {
@@ -64,6 +70,10 @@ export default function GstLayout() {
   const [version, setVersion] = useState(0);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [bill, setBill] = useState<BillRef | null>(null);
+  const [breakup, setBreakup] = useState<DrillRef | null>(null);
+  // Every load of the page in view registers here: the page head's freshness line, Refresh, realtime and polling.
+  const registry = useRef<FreshRegistry>(null as unknown as FreshRegistry);
+  if (!registry.current) registry.current = new FreshRegistry();
   // What the server said alongside a successful answer (Frappe's msgprint), shown until dismissed.
   const [said, setSaid] = useState<string | null>(null);
   const { pathname } = useLocation();
@@ -72,8 +82,10 @@ export default function GstLayout() {
     setNotice(null);
     setSaid(null);
     setBill(null);
+    setBreakup(null);
     setMenu(false);
   }, [pathname]);
+  useRealtime(registry.current);
   useEffect(() => {
     const onSaid = (e: Event) => setSaid((e as CustomEvent<string>).detail);
     window.addEventListener(SERVER_MESSAGE, onSaid);
@@ -112,14 +124,23 @@ export default function GstLayout() {
   const query = kept.toString() ? `?${kept}` : "";
   const link = (path: string, extra: Record<string, string | undefined> = {}) => {
     const q = new URLSearchParams(kept);
-    for (const [key, value] of Object.entries(extra)) if (value) q.set(key, value);
+    // A key named with no value drops a kept filter, such as `period: undefined` for a document of any period. A
+    // period of its own is a month unless the link says quarter too.
+    if ("period" in extra && !("quarter" in extra)) q.delete("quarter");
+    for (const [key, value] of Object.entries(extra)) {
+      if (value) q.set(key, value);
+      else q.delete(key);
+    }
     return q.toString() ? `${path}?${q}` : path;
   };
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
+  // A load that sees the version move asks the server to work its answer out again (after a write).
+  registry.current.version = version;
   const home = IS_SERVER ? "/gst/overview" : "/gst";
   const to = (target: PageLink) => {
     const q = new URLSearchParams();
     const own = Object.fromEntries(Object.entries(target.params ?? {}).filter(([, v]) => v)) as Record<string, string>;
+    // A server's link names its own period, or none: a period it does not name is never added to it.
     if (!own.period) for (const key of ["from", "to"] as const) if (valid[key]) q.set(key, valid[key]!);
     if (valid.gstin && !own.gstin) q.set("gstin", valid.gstin);
     for (const [key, value] of Object.entries(own)) q.set(key, value);
@@ -134,6 +155,8 @@ export default function GstLayout() {
   };
 
   return (
+    <FreshContext.Provider value={registry.current}>
+    <BreakupContext.Provider value={setBreakup}>
     <div className="min-h-screen lg:pl-60">
       <Sidebar boot={boot.data} query={query} home={home} open={menu} onClose={() => setMenu(false)} />
 
@@ -168,7 +191,10 @@ export default function GstLayout() {
       </main>
 
       {bill && <BillDrawer bill={bill} shell={shell} onClose={() => setBill(null)} />}
+      {breakup && <BreakupDrawer drill={breakup} onClose={() => setBreakup(null)} />}
     </div>
+    </BreakupContext.Provider>
+    </FreshContext.Provider>
   );
 }
 

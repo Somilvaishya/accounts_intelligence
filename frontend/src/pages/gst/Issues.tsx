@@ -3,7 +3,6 @@
 // turn green. Gap totals are gross: a plus month and a minus month are both shown, never netted to nothing.
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message, downloadCsv } from "../../Layout";
@@ -15,6 +14,7 @@ import {
   AREAS, AREA_LABEL, HEAD_LABEL, HELP, addHeads, amount, byPeriod, codeOrder, codeTitle, count, deskUrl, humanize, isBill, periodLabel,
   rupees, taxOf, zeroHeads,
 } from "../../gst/format";
+import { useGstLoad } from "../../gst/fresh";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodeTag, CodedText, PullsOff } from "../../gst/hints";
 import { Badge, GstinPicker, PageHead } from "../../gst/ui";
@@ -49,9 +49,10 @@ export default function Issues() {
   const area = AREAS.some(([a]) => a === params.get("area")) ? params.get("area")! : "";
   // The server's links (such as the verdict's) name the rule `code`.
   const rule = params.get("rule") ?? params.get("code") ?? "";
-  const [search, setSearch] = useState("");
+  // The search stays in the address with the other filters.
+  const search = params.get("q") ?? "";
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const loaded = useLoad(() => whenBoot(shell, () => getRedList(gstin)), `${gstin}|${shell.version}|${!!boot}`);
+  const loaded = useGstLoad(() => whenBoot(shell, () => getRedList(gstin)), `${gstin}|${shell.version}|${!!boot}`);
 
   const set = (key: string, value: string) =>
     setParams((p) => {
@@ -110,7 +111,14 @@ export default function Issues() {
 
   return (
     <div className="space-y-5">
-      <PageHead title="Issues" caption={<>Every period from {periodLabel(boot.start_period)} · {count(open("current"))} red in open periods, {count(open("earlier"))} in filed periods, {count(dataItems.length)} missing data</>}>
+      <PageHead title="Issues" caption={<>Every period from {periodLabel(boot.start_period)} · {count(open("current"))} red in open periods, {count(open("earlier"))} in filed periods, {count(dataItems.length)} missing data</>}
+        shown={loaded.data && (area || show || rule || text) ? [(showItc ? inArea.length : 0) + (showData ? shownData.length : 0), items.length + dataItems.length] : null}
+        filters={[
+          !!area && { key: "area", label: <>Area: {AREA_LABEL[area] ?? area}</>, params: ["area"], title: "Every area" },
+          !!show && { key: "show", label: SHOWS.find(([v]) => v === show)?.[1] ?? show, params: ["show"], title: "Every issue of the area" },
+          !!rule && { key: "rule", label: <>{rule} · {codeTitle(rule) || "rule"}</>, params: ["rule", "code"], title: "Every rule" },
+          !!text && { key: "q", label: <>Search: {search.trim()}</>, params: ["q"], title: "No search" },
+        ]}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
 
@@ -134,19 +142,9 @@ export default function Issues() {
               ))}
             </div>
           )}
-          {rule && (
-            <span className="inline-flex items-center gap-1.5 rounded-md bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
-              {rule} · {codeTitle(rule) || "rule"}
-              <button onClick={() => setParams((p) => {
-                const n = new URLSearchParams(p);
-                for (const key of ["rule", "code"]) n.delete(key);
-                return n;
-              }, { replace: true })} aria-label="Show every rule" className="hover:opacity-70"><Icon name="close" className="h-3 w-3" /></button>
-            </span>
-          )}
           <div className="relative min-w-0 flex-1 basis-full sm:max-w-xs sm:basis-auto">
             <Icon name="search" className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-ink-3" />
-            <input className="field w-full pl-8" placeholder="Rule, bill, document, period" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search" />
+            <input className="field w-full pl-8" placeholder="Rule, bill, document, period" value={search} onChange={(e) => set("q", e.target.value)} aria-label="Search" />
           </div>
           <button className="btn ml-auto" disabled={!(showItc && inArea.length) && !(showData && shownData.length)}
             onClick={() => download(showItc ? inArea : [], showData ? shownData : [])}>

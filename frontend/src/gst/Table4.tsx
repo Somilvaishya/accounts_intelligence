@@ -1,8 +1,9 @@
 // GSTR-3B Table 4 from the claim register for a GSTIN and period: the books now, what claiming every ready bill
 // would add, and the two together. These are the figures to file.
 import { useEffect, useState } from "react";
-import { useLoad } from "../api";
-import { HEADS, ROWS_4A, ROWS_4B, getTable4, type Heads, type ReadyBoot, type Table4 } from "./api";
+import { HEADS, ROWS_4A, ROWS_4B, getTable4, type DrillRef, type Heads, type ReadyBoot, type Table4 } from "./api";
+import { Figure, drillOf } from "./Breakup";
+import { useGstLoad } from "./fresh";
 import { HEAD_LABEL, PERIOD_TONE, periodStatusLabel, addHeads, amount, periodLabel, periodsBetween, rupees, taxOf, zeroHeads } from "./format";
 import type { GstShell } from "./GstLayout";
 import { Badge } from "./ui";
@@ -26,20 +27,24 @@ export interface Line {
   label: string;
   heads: Heads;
   strong?: boolean;
+  /** The documents behind the line, when it is one figure of the server's (not a sum made here). */
+  drill?: DrillRef;
 }
 
 /** Table 4's rows for one of the three views. */
 export function table4Lines(t: Table4, view: View): Line[] {
   const ready = (row: string) => (view === "books" ? zeroHeads() : t.ready[row as keyof Table4["ready"]] ?? zeroHeads());
   const books = (heads: Heads) => (view === "ready" ? zeroHeads() : heads);
+  // "Books now" and "Ready bills" are the server's own figures; "After claiming" adds the two here.
+  const of = (key: string) => (view === "after" ? undefined : drillOf(t.drill, view === "books" ? `books.${key}` : `ready.${key.split(".").pop()}`));
   const lines: Line[] = [
-    ...ROWS_4A.map((r) => ({ key: `4A-${r}`, label: LABEL_4A[r], heads: addHeads(addHeads(zeroHeads(), books(t.books["4A"][r])), ready(r)) })),
-    ...ROWS_4B.map((r) => ({ key: `4B-${r}`, label: LABEL_4B[r], heads: addHeads(zeroHeads(), books(t.books["4B"][r])) })),
-    { key: "reclaim", label: "Reclaimed reversals", heads: addHeads(zeroHeads(), books(t.books.reclaim)) },
+    ...ROWS_4A.map((r) => ({ key: `4A-${r}`, label: LABEL_4A[r], heads: addHeads(addHeads(zeroHeads(), books(t.books["4A"][r])), ready(r)), drill: of(`4A.${r}`) })),
+    ...ROWS_4B.map((r) => ({ key: `4B-${r}`, label: LABEL_4B[r], heads: addHeads(zeroHeads(), books(t.books["4B"][r])), drill: view === "books" ? of(`4B.${r}`) : undefined })),
+    { key: "reclaim", label: "Reclaimed reversals", heads: addHeads(zeroHeads(), books(t.books.reclaim)), drill: view === "books" ? of("reclaim") : undefined },
   ];
   const net = zeroHeads();
   for (const l of lines) addHeads(net, l.heads, l.key.startsWith("4B") ? -1 : 1);
-  lines.push({ key: "4C", label: "4C Net ITC available", heads: net, strong: true });
+  lines.push({ key: "4C", label: "4C Net ITC available", heads: net, strong: true, drill: view === "books" ? of("4C") : undefined });
   return lines;
 }
 
@@ -55,7 +60,7 @@ export default function Table4Panel({ shell, boot, initial }: { shell: GstShell;
     if (shell.gstin) setGstin(shell.gstin);
   }, [shell.gstin]);
   // No GSTIN, no call: the panel shows nothing then (below).
-  const loaded = useLoad(() => (gstin ? getTable4(gstin, period) : new Promise<Table4>(() => {})), `${gstin}|${period}|${shell.version}`);
+  const loaded = useGstLoad(() => (gstin ? getTable4(gstin, period) : new Promise<Table4>(() => {})), `${gstin}|${period}|${shell.version}`);
   const t = loaded.data;
   const readyTotal = t ? ROWS_4A.reduce((sum, r) => sum + taxOf(t.ready[r]), 0) : 0;
   const periods = periodsBetween(boot.start_period, boot.latest_period).reverse();
@@ -124,9 +129,13 @@ export function HeadsTable({ lines }: { lines: Line[] }) {
             <tr key={l.key} className={l.strong ? "bg-sunken/40 font-semibold" : ""}>
               <td className="px-4 py-2">{l.label}</td>
               {HEADS.map((h) => (
-                <td key={h} className={`px-4 py-2 text-right tabular-nums ${l.heads[h] ? "" : "text-ink-3"}`}>{amount(l.heads[h])}</td>
+                <td key={h} className={`px-4 py-2 text-right tabular-nums ${l.heads[h] ? "" : "text-ink-3"}`}>
+                  {l.drill && l.heads[h] ? <Figure drill={l.drill} label={`${l.label} ${HEAD_LABEL[h]}`}>{amount(l.heads[h])}</Figure> : amount(l.heads[h])}
+                </td>
               ))}
-              <td className="px-4 py-2 text-right font-semibold tabular-nums">{amount(taxOf(l.heads))}</td>
+              <td className="px-4 py-2 text-right font-semibold tabular-nums">
+                {l.drill && taxOf(l.heads) ? <Figure drill={l.drill} label={l.label}>{amount(taxOf(l.heads))}</Figure> : amount(taxOf(l.heads))}
+              </td>
             </tr>
           ))}
         </tbody>

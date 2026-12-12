@@ -1,10 +1,10 @@
 // Areas by company (group server): for each company, each area's issues over the last twelve months: unexplained
 // red and amber, explained, and how many periods have red. A cell opens that company's Issues page on the area.
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { short } from "../../format";
 import { Message } from "../../Layout";
 import { getGroupAreas, type AreaCount } from "../../gst/api";
+import { useGstLoad } from "../../gst/fresh";
 import { AREA_LABEL, count } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
 import { PageHead } from "../../gst/ui";
@@ -14,7 +14,7 @@ const issuesUrl = (siteUrl: string | null, area: string) =>
 
 export default function GroupAreas() {
   const shell = useGst();
-  const loaded = useLoad(getGroupAreas, `areas|${shell.version}`);
+  const loaded = useGstLoad(getGroupAreas, `areas|${shell.version}`);
   const d = loaded.data;
   return (
     <div className="space-y-5">

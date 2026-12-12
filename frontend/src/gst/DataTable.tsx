@@ -1,6 +1,7 @@
 // A table with a search box, a filter under every column, sorting, totals of the filtered rows, "showing x of y"
 // and a CSV of the filtered rows. Text filters match "contains"; amount filters take >, <, ≥, ≤, = or a..b.
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
 import { downloadCsv } from "../Layout";
 import { amount, count } from "./format";
@@ -47,6 +48,10 @@ interface Props<T> {
   selection?: { selected: Set<string>; onChange: (next: Set<string>) => void };
   /** A line under the row, across every column, such as why an action on it was refused. */
   rowNote?: (row: T) => ReactNode;
+  /** The CSV comes from the server (every row, also those not listed): a link instead of the rows on screen. */
+  csvHref?: string;
+  /** The search text lives in the address under this name, so a link or a reload keeps it. */
+  searchParam?: string;
 }
 
 const PAGE = 100;
@@ -79,14 +84,29 @@ export function amountTest(text: string): Test | null | "invalid" {
 
 export default function DataTable<T>({
   rows, columns, rowKey, search, searchPlaceholder = "Search", csvName, onRowClick, rowClass, actions, toolbar, empty,
-  resetKey, minWidth = "1100px", selection, rowNote,
+  resetKey, minWidth = "1100px", selection, rowNote, csvHref, searchParam,
 }: Props<T>) {
-  const [text, setText] = useState("");
+  const [params, setParams] = useSearchParams();
+  const [own, setOwn] = useState("");
+  const text = searchParam ? params.get(searchParam) ?? "" : own;
+  const setText = (value: string) => {
+    if (!searchParam) return setOwn(value);
+    setParams((p) => {
+      const next = new URLSearchParams(p);
+      if (value) next.set(searchParam, value);
+      else next.delete(searchParam);
+      return next;
+    }, { replace: true });
+  };
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [sort, setSort] = useState<{ key: string; desc: boolean } | null>(null);
   const [limit, setLimit] = useState(PAGE);
 
+  // Another tab or dataset starts with no filter; the first render keeps the search the address came with.
+  const reset = useRef(resetKey);
   useEffect(() => {
+    if (reset.current === resetKey) return;
+    reset.current = resetKey;
     setText("");
     setFilters({});
     setSort(null);
@@ -185,9 +205,15 @@ export default function DataTable<T>({
         )}
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {toolbar}
-          <button className="btn" disabled={!shown.length} onClick={exportCsv}>
-            <Icon name="download" /> CSV
-          </button>
+          {csvHref ? (
+            <a className="btn" href={csvHref} download title="Every row, as CSV">
+              <Icon name="download" /> CSV
+            </a>
+          ) : (
+            <button className="btn" disabled={!shown.length} onClick={exportCsv}>
+              <Icon name="download" /> CSV
+            </button>
+          )}
         </div>
       </div>
 
