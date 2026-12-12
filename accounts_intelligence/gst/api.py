@@ -584,9 +584,10 @@ def _period_arg(period: str):
 def gstr1_periods(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.sales import gstr1
 
-	return gstr1.periods_list(gstin or None)
+	return breakup.mark_gstr1(gstr1.periods_list(gstin or None))
 
 
 @frappe.whitelist(methods=["GET"])
@@ -595,9 +596,10 @@ def gstr1_detail(gstin: str, period: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
 	_period_arg(period)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.sales import gstr1
 
-	return gstr1.detail(gstin, period)
+	return breakup.mark_gstr1_detail(gstr1.detail(gstin, period), gstin, period)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -857,9 +859,10 @@ def annual(gstin: str, fy: str) -> dict:
 	checks (Y1, Y2), whether the year is complete and what it is missing. Never worked out here (annual_recompute)."""
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.annual import year
 
-	return year.view(gstin, fy)
+	return breakup.mark_annual(year.view(gstin, fy), gstin, fy)
 
 
 @frappe.whitelist(methods=["POST"])

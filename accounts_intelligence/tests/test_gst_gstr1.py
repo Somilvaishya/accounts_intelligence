@@ -468,7 +468,7 @@ class TestGSTR1Api(GSTR1TestCase):
 		self.assertEqual(rows[0]["period"], "122026")
 		self.assertEqual(rows[-1]["period"], "042026")
 		for row in rows:
-			self.assertEqual(set(row), PERIOD_KEYS)
+			self.assertEqual(set(row), PERIOD_KEYS | {"drill"})  # round 4: drill opens the books and filed totals
 		november = next(r for r in rows if r["period"] == PERIOD)
 		self.assertEqual(november["books"]["cgst"], 9)
 		self.assertEqual(november["state"], "Gujarat")

@@ -15,6 +15,8 @@ from accounts_intelligence.tests.test_gst_ledger import filed
 from accounts_intelligence.tests.test_gst_retsum import heads
 from accounts_intelligence.tests.test_gst_rule37 import Rule37Case
 from accounts_intelligence.tests.test_gst_rule42 import Rule42Case
+from accounts_intelligence.tests.test_gst_annual import FY, CreditCase
+from accounts_intelligence.tests.test_gst_gstr1 import GSTR1TestCase
 from accounts_intelligence.tests.test_gst_jobwork import JobworkCase
 from accounts_intelligence.tests.test_gst_suppliers import SupplierCase
 from accounts_intelligence.tests.test_gst_tdstcs import OPERATOR, TdsTcsCase
@@ -474,3 +476,77 @@ class TestJobworkBreakup(Checks, JobworkCase):
 			self.assertEqual(found["count"], r["movements"], r["period"])
 		h1 = next(r for r in result["itc04"] if r["period"].startswith("H1"))
 		self.assertIn(first.name, [x["name"] for x in open_drill(h1["drill"]["movements"])["rows"]])
+
+
+class TestGstr1Breakup(Checks, GSTR1TestCase):
+	def test_books_filed_and_every_summary_row_add_up(self):
+		from accounts_intelligence.gst.sales import gstr1
+
+		self.sale()
+		left_out = self.sale(qty=2)
+		filed = self.books()
+		del filed["B2B Regular"][left_out.name]
+		self.gstr1_log(data=filed)
+		gstr1.compute(COMPANY_GSTIN, "112026")
+		row = next(r for r in api.gstr1_periods(COMPANY_GSTIN) if r["period"] == "112026")
+		books = self.adds_up(open_drill(row["drill"]["books"]), row["books"])
+		self.assertEqual(sorted(r["cgst"] for r in books["rows"]), [9, 18])
+		self.assertIn("Sales Invoice", {r["doctype"] for r in books["rows"]})
+		found = self.adds_up(open_drill(row["drill"]["filed"]), row["filed"])
+		self.assertNotIn(left_out.name, [r["name"] for r in found["rows"]])
+		detail = api.gstr1_detail(COMPANY_GSTIN, "112026")
+		opened = 0
+		for key, fields in (("summary_books", gstr1.FIELDS), ("summary_filed", gstr1.FIELDS)):
+			for summary in detail[key] or []:
+				if "drill" not in summary:
+					continue
+				self.adds_up(open_drill(summary["drill"]["amounts"]), {k: summary.get(f) for k, f in fields.items()})
+				opened += 1
+		self.assertGreater(opened, 2)
+		name = gstr1.name_of(COMPANY_GSTIN, "112026")
+		stored = frappe.parse_json(frappe.db.get_value(gstr1.DOCTYPE, name, "books"))
+		stored["cgst"] += 5  # as if the books changed after the period was worked out
+		frappe.db.set_value(gstr1.DOCTYPE, name, "books", frappe.as_json(stored))
+		row = next(r for r in api.gstr1_periods(COMPANY_GSTIN) if r["period"] == "112026")
+		changed = self.adds_up(open_drill(row["drill"]["books"]), row["books"])
+		self.assertTrue(changed["reconcile"][0]["label"].startswith("Sales documents changed since"))
+		self.assertEqual(changed["reconcile"][0]["heads"]["cgst"], 5)
+
+
+class TestAnnualBreakup(Checks, CreditCase):
+	def test_every_line_built_from_documents_adds_up(self):
+		from accounts_intelligence.tests.test_gst_reversal_register import journal
+
+		self.gstr1("112026")
+		self.gstr3b("112026")
+		self.gstr2b("112026")
+		bill = self.bill()
+		self.bill(kind="capital")
+		self.bill(kind="services")
+		self.bill(is_in_state_rcm=1, is_reverse_charge=1)
+		self.bill(invoice_date="2026-03-20", posting_date="2026-04-02")
+		self.bill(claimed_in="052027")
+		blocked = self.bill(kind="blocked", status="Not claimable")
+		frappe.db.set_value("Purchase Invoice", blocked.name, "itc_claim_period", "112026")
+		self.booked("Rule 37", 3, reference=bill.name)
+		self.booked("Rule 42", 2)
+		journal(amount=5, posting_date="2026-11-30", submit=True)
+		self.portal_doc()
+		self.portal_doc(doc_type="Credit Note", items=[{"taxable_value": 10, "rate": 18, "cgst": 1, "sgst": 1}])
+		self.compute()
+		result = api.annual(COMPANY_GSTIN, FY)
+		opened = set()
+		for lines in result["tables"].values():
+			for item in lines:
+				if "drill" not in item:
+					continue
+				shown = {c: item[c] for c in ("taxable", "igst", "cgst", "sgst", "cess") if item[c] is not None}
+				found = self.adds_up(open_drill(item["drill"]["amounts"]), shown)
+				opened.add(item["key"])
+				if any(abs(v) >= 0.005 for v in shown.values()):
+					self.assertTrue(found["rows"], item["key"])
+		self.assertTrue({"6A", "6B-inputs", "6B-capital", "6A1", "7A", "7C", "7E", "7H", "8A", "8C", "9-payable", "4B"} <= opened,
+						opened)  # fmt: skip
+		six = open_drill(next(i for i in result["tables"]["6"] if i["key"] == "6A")["drill"]["amounts"])
+		self.assertEqual(six["rows"][0]["doctype"], "Accounts Intelligence GST Period")
+		self.assertNotIn("drill", next(i for i in result["tables"]["6"] if i["key"] == "6I"))  # a total of lines
