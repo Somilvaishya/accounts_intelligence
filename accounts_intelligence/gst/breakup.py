@@ -1320,6 +1320,26 @@ def table4_filed(ask):
 			"reconcile": [_filed_line(part_title(part).split(" ")[0], heads_of(total), heads_of(mine), "the claim register")]}  # fmt: skip
 
 
+# ── Home and Compare (gst/home.py, gst/compare.py) ──────────────────────────
+
+
+@figure("home.compare", "Home: books, GST portal and IMS", BOOKS, gstins="return", company=True)
+def home_compare(ask):
+	"""A figure of Home's compare rows (row, side in extra): home.figure."""
+	from accounts_intelligence.gst import home
+
+	return home.figure(ask)
+
+
+@figure("compare.documents", "Compare: documents", BOOKS, gstins="return", company=True)
+def compare_documents(ask):
+	"""One side of the Compare grid's rows the filters keep (kind, side, supplier, status, head, min_gap, preset in
+	extra): compare.figure."""
+	from accounts_intelligence.gst import compare
+
+	return compare.figure(ask)
+
+
 # ── drill entries on the pages' responses ───────────────────────────────────
 
 
@@ -2549,9 +2569,18 @@ def annual_reversal_rows(gstin, year, key, keys) -> list:
 
 def annual_2b_rows(gstin, year, keys) -> list:
 	"""8A by GSTR-2B document: credit notes take away; an amendment counts as amended less its original."""
-	from accounts_intelligence.gst.annual import gstr9, months
+	from accounts_intelligence.gst.annual import months
 
-	wanted = months(year)
+	return gstr2b_rows(gstin, months(year), keys)
+
+
+def gstr2b_rows(gstin, wanted, keys) -> list:
+	"""ITC in GSTR-2B of the months, by document, as GSTR-9 8A counts it (B2B, credit and debit notes, e-commerce and
+	their amendments; not reverse charge; ITC available): credit notes take away; an amendment counts as amended less its
+	original. Home's purchases "GSTR-2B" figure reads it month by month."""
+	from accounts_intelligence.gst.annual import gstr9
+
+	wanted = list(wanted)
 	out = []
 	for d in frappe.db.sql(
 		"""

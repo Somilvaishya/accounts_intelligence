@@ -1002,3 +1002,48 @@ def breakup_csv(figure: str, gstin: str | None = None, period: str | None = None
 	frappe.response["filename"] = f"{re.sub(r'[^A-Za-z0-9 ._()-]+', ' ', name).strip()}.csv"
 	frappe.response["filecontent"] = figures.csv_content(result)
 	frappe.response["type"] = "download"
+
+
+# ── Home and Compare (gst/home.py, gst/compare.py) ──────────────────────────
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def home(gstin: str | None = None, period: str | None = None) -> dict:
+	"""Home: is GST in order, ERP vs GST portal vs IMS for the period, only what needs a person, the period's buckets,
+	header and alerts, and what autopilot did (gst/home.py)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	if period:
+		_period_arg(period)
+	from accounts_intelligence.gst import home as screen
+
+	return screen.home(gstin or None, period or None)
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def compare(kind: str, gstin: str | None = None, period: str | None = None, view: str | None = "gaps",
+			group_by: str | None = None, supplier: str | None = None, status: str | None = None, head: str | None = None,
+			min_gap: str | float | None = None, apply_suggested: str | int | None = None,
+			preset: str | None = None) -> dict:  # fmt: skip
+	"""The document grid ERP | GST portal | IMS of a return period (purchases, sales, reversals; gst/compare.py)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	if period:
+		_period_arg(period)
+	from accounts_intelligence.gst import compare as grid
+
+	return grid.compare(kind, gstin or None, period or None, view or "gaps", group_by or None, supplier, status, head,
+						min_gap, apply_suggested, preset)  # fmt: skip
+
+
+@frappe.whitelist(methods=["POST"])
+def supplier_followup(gstin: str, supplier_gstin: str, period: str) -> dict:
+	"""E-mail the supplier its bills missing in GSTR-2B of the period, at its primary contact; logged ("Follow-up")."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst import compare as grid
+
+	return grid.followup(gstin, supplier_gstin, period)
