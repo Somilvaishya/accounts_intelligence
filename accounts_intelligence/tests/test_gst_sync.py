@@ -246,7 +246,8 @@ class TestSnapshot(GSTTestCase):
 
 	def test_return_statuses_read_only_the_wanted_periods_without_files(self):
 		"""M12 final review 3 and 4: the GSTR-1 and GSTR-3B statuses the snapshot reads are of its own periods only,
-		from records and logs: no filed JSON, no file looked at."""
+		from records and logs: no filed JSON read, no file opened (round 3: whether the file is on disk is checked, as
+		the page does, so both read Filed – no data for a link to a file gone)."""
 		filed = periods.shift(this_period(), -2)
 		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})
 		frappe.db.delete(gstr1.DOCTYPE, {"gstin": COMPANY_GSTIN})
@@ -257,7 +258,7 @@ class TestSnapshot(GSTTestCase):
 		).insert(ignore_permissions=True)  # fmt: skip
 		wanted = {(COMPANY_GSTIN, filed), (COMPANY_GSTIN, this_period())}
 		refuse = AssertionError("a file or the whole list was read")
-		with patch.object(gstr1, "has_filed_data", side_effect=refuse), patch.object(gstr1, "periods_list", side_effect=refuse):
+		with patch.object(gstr1, "attached_json", side_effect=refuse), patch.object(gstr1, "periods_list", side_effect=refuse):
 			one = gstr1.stored_statuses(wanted)
 		self.assertEqual(one, {(COMPANY_GSTIN, filed): "Filed – no data", (COMPANY_GSTIN, this_period()): "Not due"})
 		three = gstr3b.stored_statuses(wanted)

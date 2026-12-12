@@ -193,6 +193,21 @@ class TestGSTR1Compute(GSTR1TestCase):
 		self.assertIn(PERIOD, d9())
 		self.assertIsNone(api.gstr1_detail(COMPANY_GSTIN, PERIOD)["summary_filed"])
 
+	def test_group_status_of_a_filed_link_whose_file_is_gone_matches_the_page(self):
+		"""Round 3 (GGIL 09AANCR5086K1ZL Jun 2026): the group sync read Not computed where the page read Filed – no
+		data until the period was worked out; both check the file is on disk."""
+		import os
+
+		self.sale()
+		log = self.gstr1_log(data=self.books())
+		os.remove(
+			frappe.get_doc("File", {"attached_to_name": log.name, "attached_to_field": "filed"}).get_full_path()
+		)
+		self.assertEqual(
+			gstr1.stored_statuses({(COMPANY_GSTIN, PERIOD)})[(COMPANY_GSTIN, PERIOD)],
+			gstr1.row_of(COMPANY_GSTIN, PERIOD)["status"],
+		)
+
 	def test_an_unreadable_filed_file_is_no_filed_data(self):
 		"""Final review M7 10: a file that cannot be read counts as no filed data once the period is worked out."""
 		self.sale()
