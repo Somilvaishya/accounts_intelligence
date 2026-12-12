@@ -5,17 +5,33 @@ clickable to see invoice level breakup, find all such parts in whole gst tool").
 A figure is a key of FIGURES (figure()). Its function takes the request (GSTIN, period, head, extra) and returns:
 	total       the figure as the page shows it, worked out by the code the page reads it from
 	rows        the documents behind it, each with its own amounts (signed: a document that takes away is negative)
-	reconcile   the lines that bridge the documents to the figure: an opening carried, a filed figure the portal gives
-	            with no document list, credit of one head used for another, cash paid, a books figure changed since it
-	            was worked out
-breakup() sums the rows, caps the list at CAP (truncated: the sums are still of every row) and adds a last line for
-anything left over (rounding of each document to the paisa, else "not traced to a document"), so the drawer always adds
-up: rows_total + reconcile = total on every key of total. A figure of tax alone has no taxable value in its total (the
-documents still show theirs); a count figure says how many documents in count.
+	reconcile   the lines from the documents to the figure, each {label, kind, heads}, kind one of:
+	            bridge      a known component backed by documents or records: an opening carried, reversal journal
+	                        entries, what the filed 6.1 says was paid in cash or with another head's credit, payments
+	                        made by day 180
+	            rounding    each document's amounts rounded to the paisa, within the tolerance (below)
+	            difference  anything that only closes a gap: a filed figure less the books, a stored figure less its
+	                        documents now; labelled by what is known, never by a cause not established
+breakup() sums the rows, caps the list at CAP (truncated: the sums are still of every row; the CSV lists every row up
+to CSV_CAP) and adds the lines for anything left over, per head: the documents' rounding worked out from their unrounded
+amounts when the rows carry them (India Compliance's report rows: it sums unrounded values and rounds the table) is
+rounding whatever its size; past that, rounding when within min(½ paisa × rows, ROUNDING_CAP), else a difference "Not
+traced to a document". So rows_total + reconcile = total on every key of total, and "adds_up"
+says whether it does without a difference (no difference line with an amount): the drawer is red when it is false. A
+figure of tax alone has no taxable value in its total (the documents still show theirs); a count figure says how many
+documents in count. Each row has a key unique in the answer: doctype|name|line kind|n (one document can be two rows:
+its Input GL row and its not-claimed row, its Rule 42 and Rule 43 parts, an invoice in 3.1(a) and 3.1(c)).
+
+shown (the figure as the page showed it, which may be older than the answer here: its own cache entry) is checked
+after: differing beyond the tolerance, the total becomes the figure shown and a difference line takes the documents
+there ("The page showed …; now …: Refresh the page"); a number is a count for a count figure, else the sum of the
+amounts (then the line says it in amount, its heads nil); a count that differs is said in count. For a figure that is
+the sum of its rows by construction (Claims tiles, verdict amounts, reversal totals, suppliers, Table 4 ready, an
+operator's credit) this is the only test there is.
 
 Pages carry the request of each drillable figure as "drill": {field: {figure, gstin, period, head?, extra?}} on the
 object holding the field (the mark_* functions, called by the endpoints in api.py); extra is "key=value;key=value".
-Nothing here writes.
+Titles are words (a table's name, the line's, the rule's field, the supplier), never a key. Nothing here writes.
 """
 
 import csv
@@ -31,10 +47,14 @@ from accounts_intelligence.gst import bills, periods, tieout
 
 HEADS = bills.HEADS
 KEYS = ("taxable", *HEADS)
-CAP = 2000
+CAP = 2000  # rows in the drawer
+CSV_CAP = 200_000  # rows in the CSV
+ROUNDING_CAP = 1.00  # ₹: the most a head's leftover can be and still be called rounding
 BOOKS, FILED, REGISTER, PORTAL = "books", "filed", "register", "portal"
+BRIDGE, ROUNDED, DIFFERENCE = "bridge", "rounding", "difference"
 UNTRACED = "Not traced to a document"
 ROUNDING = "Rounding: each document's amounts to the paisa"
+NOT_EXPLAINED = "not explained by documents"
 HEAD_LABEL = {"igst": "IGST", "cgst": "CGST", "sgst": "SGST", "cess": "Cess"}
 ROW_LABEL = {"IMPG": "4(A)(1) import of goods", "IMPS": "4(A)(2) import of services", "ISRC": "4(A)(3) reverse charge",
 			 "ISD": "4(A)(4) from ISD", "OTH": "4(A)(5) all other ITC"}  # fmt: skip
@@ -42,15 +62,15 @@ ROW_LABEL = {"IMPG": "4(A)(1) import of goods", "IMPS": "4(A)(2) import of servi
 FIGURES: dict[str, frappe._dict] = {}
 
 
-def figure(key, title, source, gstins="return", company=False, period="return"):
+def figure(key, title, source, gstins="return", company=False, period="return", count=False):
 	"""Register a figure. gstins: "return" (a GSTIN that files GSTR-1 / GSTR-3B: not an input service distributor),
 	"isd" (only an ISD registration), "any"; company: the GSTIN may be empty (every GSTIN of the company); period:
 	"return" (MMYYYY, a quarterly filer's quarter end), "month" (MMYYYY as given), "none" (no period), "text" (the
-	figure checks it)."""
+	figure checks it); count: the page shows how many documents (a number shown is compared with the count)."""
 
 	def wrap(fn):
 		FIGURES[key] = frappe._dict(key=key, title=title, source=source, gstins=gstins, company=company, period=period,
-									fn=fn)  # fmt: skip
+									count=count, fn=fn)  # fmt: skip
 		return fn
 
 	return wrap
@@ -82,8 +102,15 @@ def _args(extra) -> dict:
 
 
 def breakup(figure_key: str, gstin: str | None = None, period: str | None = None, head: str | None = None,
-			extra: str | None = None) -> dict:  # fmt: skip
-	"""The documents behind one figure (see the module's docstring for the shape)."""
+			extra: str | None = None, shown=None, shown_at: str | None = None, cap: int | None = None) -> dict:  # fmt: skip
+	"""The documents behind one figure (see the module's docstring for the shape); shown / shown_at: the figure as the
+	page showed it and when that was worked out (compare_shown); cap: rows listed (CAP)."""
+	return compare_shown(worked_out(figure_key, gstin, period, head, extra, cap=cap), shown, shown_at)
+
+
+def worked_out(figure_key: str, gstin: str | None = None, period: str | None = None, head: str | None = None,
+			   extra: str | None = None, cap: int | None = None) -> dict:  # fmt: skip
+	"""The breakup as worked out now (what api.breakup caches): the figure's own lines and what is left over."""
 	spec = FIGURES.get(figure_key)
 	if not spec:
 		frappe.throw(_("{0} is not a figure that opens its documents.").format(figure_key))
@@ -98,7 +125,7 @@ def breakup(figure_key: str, gstin: str | None = None, period: str | None = None
 		ask = frappe._dict(gstin=gstin, gstins=gstins, period=period, head=head or None, extra=extra or "",
 						   args=_args(extra), memo={})  # fmt: skip
 		found = spec.fn(ask)
-	return _answer(spec, ask, found)
+	return _answer(spec, ask, found, CAP if cap is None else cap)
 
 
 def _gstins(spec, gstin) -> list[str]:
@@ -136,11 +163,13 @@ def _keys(total: dict) -> tuple:
 	return tuple(k for k in KEYS if k in total)
 
 
-def _answer(spec, ask, found) -> dict:
+def _answer(spec, ask, found, cap: int) -> dict:
 	total = {k: flt(v, 2) for k, v in found["total"].items() if k in KEYS}
 	keys = _keys(total)
 	rows = found.get("rows") or []
 	_fill(rows)
+	_key_rows(rows)
+	exact = _exact_rounding(rows, keys)
 	rows_total = dict.fromkeys(KEYS, 0.0)
 	for row in rows:
 		for k in KEYS:
@@ -148,11 +177,12 @@ def _answer(spec, ask, found) -> dict:
 	rows_total = {k: flt(v, 2) for k, v in rows_total.items()}
 	reconcile = []
 	for line in found.get("reconcile") or []:
-		reconcile.append({"label": line["label"], "heads": {k: flt(line["heads"].get(k), 2) for k in keys}})
+		if line["kind"] not in (BRIDGE, ROUNDED, DIFFERENCE):
+			raise ValueError(line["kind"])
+		reconcile.append({"label": line["label"], "kind": line["kind"],
+						  "heads": {k: flt(line["heads"].get(k), 2) for k in keys}})  # fmt: skip
 	gap = {k: flt(total[k] - rows_total[k] - sum(line["heads"][k] for line in reconcile), 2) for k in keys}
-	if any(abs(v) >= 0.005 for v in gap.values()):
-		small = all(abs(v) <= 0.005 * len(rows) + 0.0051 for v in gap.values())
-		reconcile.append({"label": ROUNDING if rows and small else UNTRACED, "heads": gap})
+	reconcile += _leftover(gap, len(rows), exact)
 	return {
 		"title": found.get("title") or spec.title,
 		"figure": spec.key,
@@ -161,20 +191,161 @@ def _answer(spec, ask, found) -> dict:
 		"head": ask.head,
 		"source": found.get("source") or spec.source,
 		"total": total,
-		"rows": rows[:CAP],
+		"rows": rows[:cap],
 		"count": found.get("count", len(rows)),
-		"truncated": len(rows) > CAP,
+		"truncated": len(rows) > cap,
 		"rows_total": rows_total,
 		"reconcile": reconcile,
+		"adds_up": adds_up(reconcile),
 	}
 
 
+def tolerance_of(documents: int) -> float:
+	"""The most a head's leftover can be and still be each document's rounding to the paisa: ½ paisa a document, at
+	most ROUNDING_CAP."""
+	return min(0.005 * documents, ROUNDING_CAP)
+
+
+def _exact_rounding(rows: list, keys) -> dict:
+	"""{key: the documents' unrounded total to the paisa less the sum of their rounded rows}: each document's rounding,
+	worked out, for the rows that carry their unrounded amounts (raw: India Compliance's report values, which it sums
+	unrounded and rounds as a table); {} when no row does. Takes raw off the rows."""
+	raw = [(r, r.pop("raw")) for r in rows if "raw" in r]
+	if not raw:
+		return {}
+	return {k: flt(flt(sum(flt(v.get(k)) for _r, v in raw), 2) - sum(flt(r[k]) for r, _v in raw), 2) for k in keys}
+
+
+def _leftover(gap: dict, documents: int, exact: dict | None = None) -> list:
+	"""What the rows and the figure's lines leave of the total, per head. The documents' rounding worked out from their
+	unrounded amounts (exact) is rounding whatever its size; what is left past it is rounding within the tolerance, else
+	a difference not traced to a document (that part of a head is one or the other, never split)."""
+	tolerance = tolerance_of(documents) + 1e-9
+	exact = exact or {}
+	small, large = {}, {}
+	for k, v in gap.items():
+		known = flt(exact.get(k), 2)
+		rest = flt(v - known, 2)
+		small[k], large[k] = (v, 0.0) if abs(rest) <= tolerance else (known, rest)
+	lines = []
+	if any(abs(v) >= 0.005 for v in small.values()):
+		worked = any(abs(flt(exact.get(k))) >= 0.005 and abs(v) >= 0.005 for k, v in small.items())
+		label = f"{ROUNDING}, worked out from their unrounded amounts" if worked else ROUNDING
+		lines.append({"label": label, "kind": ROUNDED, "heads": small})
+	if any(abs(v) >= 0.005 for v in large.values()):
+		lines.append({"label": UNTRACED, "kind": DIFFERENCE, "heads": large})
+	return lines
+
+
+def _nonzero(line: dict) -> bool:
+	return (any(abs(flt(v)) >= 0.005 for v in line["heads"].values()) or abs(flt(line.get("amount"))) >= 0.005
+			or bool(line.get("count")))  # fmt: skip
+
+
+def adds_up(reconcile: list) -> bool:
+	"""The documents make the figure with no difference left: no difference line with an amount or a count."""
+	return not any(line["kind"] == DIFFERENCE and _nonzero(line) for line in reconcile)
+
+
+def _key_rows(rows: list):
+	"""rows[].key: doctype|name|line kind|n, unique in the answer (the line kind a row was made as, "doc" else)."""
+	seen = {}
+	for r in rows:
+		base = f"{r['doctype']}|{r['name']}|{r.pop('line', None) or 'doc'}"
+		seen[base] = seen.get(base, 0) + 1
+		r["key"] = f"{base}|{seen[base]}"
+
+
+def compare_shown(result: dict, shown=None, shown_at: str | None = None) -> dict:
+	"""The answer against the figure the page showed (module docstring): unchanged when shown is not given or agrees
+	within the tolerance; else a copy with a difference line saying what the page showed and what it is now."""
+	shown = _shown(shown)
+	if shown is None:
+		return result
+	spec = FIGURES.get(result["figure"]) or frappe._dict()
+	result = dict(result, reconcile=list(result["reconcile"]))
+	now, when = result["total"], _when(shown_at)
+	tolerance = max(tolerance_of(result["count"]), 0.005) + 1e-9
+	values, amount, count = {}, None, None
+	if isinstance(shown, dict):
+		values = {k: flt(shown[k], 2) for k in now if _is_number(shown.get(k))}
+		amount = flt(shown["amount"], 2) if _is_number(shown.get("amount")) else None
+		count = int(shown["count"]) if _is_number(shown.get("count")) else None
+	elif spec.count:
+		count = int(shown)
+	else:
+		amount = flt(shown, 2)
+	gap = {k: flt(values[k] - now[k], 2) for k in values}
+	if any(abs(v) > tolerance for v in gap.values()):
+		keys = [k for k in values if flt(values[k]) or flt(now[k])]
+		result["reconcile"].append({
+			"label": f"The page showed {_text(values, keys, nil=False)}{when}; now {_text(now, keys, nil=False)}: Refresh "
+					 "the page",
+			"kind": DIFFERENCE,
+			"heads": {k: gap.get(k, 0.0) for k in now},
+		})  # fmt: skip
+		result["total"] = {k: values.get(k, now[k]) for k in now}
+	if amount is not None:
+		heads = [k for k in now if k != "taxable"] or list(now)
+		figure_now = flt(sum(flt(now[k]) for k in heads), 2)
+		if abs(amount - figure_now) > tolerance:
+			result["reconcile"].append({
+				"label": f"The page showed {gst.money(amount)}{when}; now {gst.money(figure_now)}: Refresh the page",
+				"kind": DIFFERENCE, "heads": dict.fromkeys(now, 0.0), "amount": flt(amount - figure_now, 2),
+			})  # fmt: skip
+	if count is not None and count != result["count"]:
+		noun = spec.count if isinstance(spec.count, str) else "documents"
+		result["reconcile"].append({
+			"label": f"The page showed {_count(count, noun)}{when}; now {_count(result['count'], noun)}: Refresh the page",
+			"kind": DIFFERENCE, "heads": dict.fromkeys(now, 0.0), "count": count - result["count"],
+		})  # fmt: skip
+	result["adds_up"] = adds_up(result["reconcile"])
+	return result
+
+
+def _is_number(value) -> bool:
+	return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _shown(shown):
+	"""The figure the page showed: {taxable?, igst…, amount?, count?} or a number; None when not given."""
+	if shown is None or (isinstance(shown, str) and not shown.strip()):
+		return None
+	value = shown
+	if isinstance(shown, str):
+		try:
+			value = json.loads(shown)
+		except ValueError:
+			value = None
+	if isinstance(value, dict) or _is_number(value):
+		return value
+	frappe.throw(_("{0} is not a figure the page showed (heads as JSON, or a number).").format(str(shown)[:60]))
+
+
+def _when(shown_at) -> str:
+	if not shown_at:
+		return ""
+	from frappe.utils import get_datetime
+
+	text = str(shown_at).strip()
+	try:
+		text = get_datetime(text).strftime("%d %b %Y %H:%M")
+	except Exception:
+		text = text[:40]
+	return f" (worked out {text})"
+
+
+def _count(n: int, noun: str) -> str:
+	return f"{n} {noun[:-1] if n == 1 and noun.endswith('s') else noun}"
+
+
 def row(doctype, name, date=None, values=None, note=None, sign=1, party=None, party_gstin=None, document_no=None,
-		keys=KEYS) -> dict:  # fmt: skip
-	"""One document of a breakup: its amounts (values: taxable and heads, missing ones zero) times sign."""
+		keys=KEYS, line=None) -> dict:  # fmt: skip
+	"""One document of a breakup: its amounts (values: taxable and heads, missing ones zero) times sign. line: what kind
+	of row it is when one document can be more than one row (3.1a, gl, not-claimed, rule42…): it goes into the key."""
 	values = values or {}
 	out = {"doctype": doctype or "", "name": name or "", "date": _date(date),
-		   "party": party, "party_gstin": party_gstin, "document_no": document_no, "note": note}  # fmt: skip
+		   "party": party, "party_gstin": party_gstin, "document_no": document_no, "note": note, "line": line}  # fmt: skip
 	for k in KEYS:
 		out[k] = flt(sign * flt(values.get(k)), 2) if k in keys else 0.0
 	return out
@@ -190,8 +361,9 @@ def _date(value) -> str | None:
 		return str(value)
 
 
-def line(label, values, sign=1) -> dict:
-	return {"label": label, "heads": {k: flt(sign * flt((values or {}).get(k)), 2) for k in KEYS}}
+def line(label, values, sign=1, *, kind: str) -> dict:
+	"""A reconcile line: kind BRIDGE (backed by documents or records), DIFFERENCE (only closes a gap), ROUNDED."""
+	return {"label": label, "kind": kind, "heads": {k: flt(sign * flt((values or {}).get(k)), 2) for k in KEYS}}
 
 
 def heads_of(values, sign=1) -> dict:
@@ -252,7 +424,9 @@ def _fill(rows):
 
 
 def csv_content(result: dict) -> str:
-	"""A breakup as CSV: every row shown, the totals and the reconcile lines."""
+	"""A breakup as CSV (api.breakup_csv: worked out with cap CSV_CAP): every row, the documents' total, each reconcile
+	line with its kind (in the Note column), the total, whether it adds up; a last line when the rows stopped at the
+	cap (the totals still cover every document)."""
 	from accounts_intelligence.gst.annual.year import _safe
 
 	out = io.StringIO()
@@ -263,13 +437,20 @@ def csv_content(result: dict) -> str:
 	for r in result["rows"]:
 		writer.writerow([_safe(r[k]) if r[k] is not None else "" for k in (
 			"doctype", "name", "date", "party", "party_gstin", "document_no", *KEYS, "note")])  # fmt: skip
-	if result["truncated"]:
-		writer.writerow([f"First {len(result['rows'])} of {result['count']} documents"])
 	writer.writerow(["Documents", "", "", "", "", "", *(result["rows_total"][k] for k in KEYS)])
 	for entry in result["reconcile"]:
-		writer.writerow([_safe(entry["label"]), "", "", "", "", "", *(entry["heads"].get(k, "") for k in KEYS)])
+		writer.writerow([_safe(entry["label"]), "", "", "", "", "", *(entry["heads"].get(k, "") for k in KEYS), entry["kind"]])
 	writer.writerow(["Total", "", "", "", "", "", *(result["total"].get(k, "") for k in KEYS)])
+	writer.writerow(["Adds up", "yes" if result["adds_up"] else "no: a difference is left"])
+	if result["truncated"]:
+		writer.writerow([f"Stopped at {_number(len(result['rows']))} of {_number(result['count'])} documents: the totals "
+						 "above cover every one"])  # fmt: skip
 	return out.getvalue()
+
+
+def _number(n: int) -> str:
+	"""A count with Indian grouping (2,00,000)."""
+	return gst.money(n)[1:-3]
 
 
 # ── documents ───────────────────────────────────────────────────────────────
@@ -294,17 +475,17 @@ def _taxable(doctype: str, names) -> dict:
 	}
 
 
-def bill_row(doctype, bill, values, taxable=None, note=None, sign=1) -> dict:
+def bill_row(doctype, bill, values, taxable=None, note=None, sign=1, tag=None) -> dict:
 	return row(
 		doctype, bill.name, bill.posting_date, {"taxable": taxable, **values}, note=note, sign=sign,
 		party=bill.get("supplier_name") or bill.get("supplier") or bill.get("party_gstin"),
 		party_gstin=bill.get("supplier_gstin") or bill.get("party_gstin"),
-		document_no=bill.get("bill_no") or bill.get("bill_of_entry_no"),
+		document_no=bill.get("bill_no") or bill.get("bill_of_entry_no"), line=tag,
 	)  # fmt: skip
 
 
-def bill_rows(doctype, names, pick=None, note=None, sign=1) -> list[dict]:
-	"""Rows of bills with their ITC (or pick(bill) -> values), in chunks."""
+def bill_rows(doctype, names, pick=None, note=None, sign=1, tag=None) -> list[dict]:
+	"""Rows of bills with their ITC (or pick(bill) -> values), in chunks (tag: their line kind in the key)."""
 	out = []
 	names = list(dict.fromkeys(names or []))
 	for first in range(0, len(names), 500):
@@ -319,7 +500,7 @@ def bill_rows(doctype, names, pick=None, note=None, sign=1) -> list[dict]:
 			if values is None:
 				continue
 			text = note(bill) if callable(note) else note
-			out.append(bill_row(doctype, bill, values, taxable.get(name), text, sign))
+			out.append(bill_row(doctype, bill, values, taxable.get(name), text, sign, tag))
 	return out
 
 
@@ -339,7 +520,7 @@ def register_rows(gstin: str, period: str, part: str) -> list[dict]:
 			)  # fmt: skip
 			out += bill_rows(
 				doctype, names, pick=lambda b: b.itc if not only or b.row_3b == only else None,
-				note=lambda b: f"Claimed in {period}: {ROW_LABEL.get(b.row_3b, b.row_3b)}",
+				note=lambda b: f"Claimed in {period}: {ROW_LABEL.get(b.row_3b, b.row_3b)}", tag="claimed",
 			)  # fmt: skip
 	reversals = part in ("4C", "4B", "4B:RUL", "4B:OTH")
 	reclaims = part in ("4C", "reclaim", "4A5")
@@ -380,7 +561,7 @@ def register_rows(gstin: str, period: str, part: str) -> list[dict]:
 			else:
 				sign = -1 if part == "4C" else 1
 				note = "Reversal 4(B)(1), rules 42 / 43" if found["kind"] == "RUL" else "Reversal 4(B)(2), others"
-			out.append(row("Journal Entry", entry.name, entry.posting_date, found["values"], note, sign))
+			out.append(row("Journal Entry", entry.name, entry.posting_date, found["values"], note, sign, line=found["kind"]))
 	return out
 
 
@@ -463,7 +644,8 @@ def table_rows(ask, gstin, period, tables, keys=KEYS) -> tuple[list[dict], dict]
 	for table in tables:
 		for base, values in found[table]:
 			out.append(dict(base, **{k: flt(values.get(k), 2) if k in keys else 0.0 for k in KEYS},
-							note=base["note"] or TABLE_NOTE.get(table)))  # fmt: skip
+							note=base["note"] or TABLE_NOTE.get(table), line=table,
+							raw={k: flt(values.get(k)) for k in keys}))  # fmt: skip
 			for k in keys:
 				raw[k] += flt(values.get(k))
 	return out, {k: flt(v, 2) for k, v in raw.items() if k in keys}
@@ -474,16 +656,16 @@ TABLE_NOTE = {"3.1a": "3.1(a) outward taxable", "3.1b": "3.1(b) zero-rated", "3.
 			  "3.2": "3.2 inter-state", "5": "5 exempt / nil / non-GST inward", "4D:OTH": "4(D)(2) PoS-restricted"}  # fmt: skip
 
 
-def _text(values, keys=HEADS) -> str:
+def _text(values, keys=HEADS, nil=True) -> str:
+	"""The amounts in words: "CGST ₹9.00, SGST ₹9.00"; nil: leave out the ones that are nil ("nil" when all are)."""
 	label = {"taxable": "taxable value", **HEAD_LABEL}
-	return ", ".join(f"{label[k]} {gst.money(flt(values.get(k)))}" for k in keys if flt(values.get(k))) or "nil"
+	return ", ".join(f"{label[k]} {gst.money(flt(values.get(k)))}" for k in keys if not nil or flt(values.get(k))) or "nil"
 
 
 def _filed_line(what: str, filed: dict, books: dict, books_name: str = "the books") -> dict:
-	return line(
-		f"{what} filed less {books_name}: the portal gives the filed figure, not the documents behind it",
-		plus(filed, books, -1),
-	)
+	"""The filed figure less the books' (or the register's): the portal gives the figure, not the documents behind it,
+	so what is left is a difference (present when nil too)."""
+	return line(f"{what} as filed less {books_name}: {NOT_EXPLAINED}", plus(filed, books, -1), kind=DIFFERENCE)
 
 
 # ── credit ledger (gst/liability/ledger.py) ─────────────────────────────────
@@ -507,7 +689,7 @@ def _record_name(gstin, period) -> str:
 	return tieout.name_of(gstin, period)
 
 
-@figure("ledger.itc_in", "Credit ledger: ITC in (filed 4(C))", FILED)
+@figure("ledger.itc_in", "Credit ledger: ITC in (4(C) as filed)", FILED)
 def ledger_in(ask):
 	"""Filed 4(C): the bills the register claims in the return (imports and ISD credit too), less its reversal journal
 	entries, plus its reclaims; the filed figure against the register's is a line of its own."""
@@ -544,7 +726,7 @@ def _application(itc: dict) -> str:
 	return "; ".join(parts) or "no credit used"
 
 
-@figure("ledger.itc_used", "Credit ledger: credit used (filed 6.1)", FILED)
+@figure("ledger.itc_used", "Credit ledger: credit used (6.1 as filed)", FILED)
 def ledger_used(ask):
 	"""Credit used in 6.1, per credit head. The portal sets credit off against each head's liability, not against
 	invoices: the documents are the period's output tax (3.1(a), (b)) and reverse-charge tax (3.1(d)); the lines take
@@ -563,15 +745,16 @@ def ledger_used(ask):
 	lines = [
 		line(
 			f"Tax payable filed in 6.1 (other than reverse charge: {_text(other)}; reverse charge: {_text(rcm)}) less the "
-			"tax of these documents: the portal gives the liability, not its documents",
-			plus(plus(other, rcm), books, -1),
+			f"tax of these documents: {NOT_EXPLAINED}",
+			plus(plus(other, rcm), books, -1), kind=DIFFERENCE,
 		),
-		line("Reverse-charge tax: paid in cash only (CGST Act section 49(4))", rcm, -1),
-		line("Tax other than reverse charge not paid with credit (paid in cash)", cash, -1),
-		line(f"Credit of one head used for another (6.1: {_application(itc)})", cross),
+		# what the filed 6.1 itself says: each is a figure of the return
+		line("Reverse-charge tax: paid in cash only (CGST Act section 49(4))", rcm, -1, kind=BRIDGE),
+		line("Tax other than reverse charge not paid with credit (paid in cash)", cash, -1, kind=BRIDGE),
+		line(f"Credit of one head used for another (6.1: {_application(itc)})", cross, kind=BRIDGE),
 		line("The portal sets credit off against each head's liability, not against invoices: these documents are the "
-			 "tax the credit paid", {}),  # fmt: skip
-	]
+			 "tax the credit paid", {}, kind=BRIDGE),
+	]  # fmt: skip
 	return {"total": heads_of(used), "rows": docs, "reconcile": lines}
 
 
@@ -596,17 +779,20 @@ def ledger_books_input(ask):
 	rows = gl_rows(company, gstin, inputs, first, end, "Input tax (GL)")
 	if later:
 		rows += gl_rows(company, gstin, inputs, add_days(end, 1), until, "Set-off booked after the period, by its filing",
-						vouchers=later)  # fmt: skip
+						vouchers=later, tag="setoff-after")  # fmt: skip
 	rows += not_claimed_rows(gstin, period, end)
 	return {
 		"total": total,
 		"rows": rows,
-		"reconcile": [line(f"Input accounts' balance carried from before {first.strftime('%d %b %Y')}", carried)],
+		"reconcile": [line(f"Input accounts' balance carried from before {first.strftime('%d %b %Y')}", carried,
+						   kind=BRIDGE)],  # fmt: skip
 	}
 
 
-def gl_rows(company, gstin, accounts: dict, start, end, note, vouchers=None, sign=1, field="debit - credit") -> list:
-	"""One row per voucher of the GSTIN's GL entries on the accounts ({account: head}) posted in [start, end]."""
+def gl_rows(company, gstin, accounts: dict, start, end, note, vouchers=None, sign=1, field="debit - credit",
+			tag="gl") -> list:  # fmt: skip
+	"""One row per voucher of the GSTIN's GL entries on the accounts ({account: head}) posted in [start, end] (tag: the
+	rows' line kind in their key)."""
 	if not accounts:
 		return []
 	conditions = ["company = %(company)s", "company_gstin = %(gstin)s", "account in %(accounts)s", "is_cancelled = 0",
@@ -629,7 +815,7 @@ def gl_rows(company, gstin, accounts: dict, start, end, note, vouchers=None, sig
 			item["values"][head] = flt(item["values"][head] + flt(entry.amount), 2)
 		else:
 			item["values"]["taxable"] = flt(flt(item["values"].get("taxable")) + flt(entry.amount), 2)
-	return [row(doctype, name, v["date"], v["values"], note, sign) for (doctype, name), v in found.items()]
+	return [row(doctype, name, v["date"], v["values"], note, sign, line=tag) for (doctype, name), v in found.items()]
 
 
 def not_claimed_rows(gstin, period, end) -> list:
@@ -654,7 +840,7 @@ def not_claimed_rows(gstin, period, end) -> list:
 		out += bill_rows(
 			doctype, names, pick,
 			note=lambda b: "Posted, not claimed up to this return" + (f" (claimed in {b.ai_itc_claimed_in})" if b.ai_itc_claimed_in else ""),
-			sign=-1,
+			sign=-1, tag="not-claimed",
 		)  # fmt: skip
 	return out
 
@@ -673,7 +859,7 @@ def ledger_closing(ask):
 					   periods.filing_date(ask.gstin, r["period"]), moved,
 					   f"GSTR-3B {r['period']}: 4(C) in {_text(r['itc_in'])}, less 6.1 credit used {_text(r['itc_used'])}"))  # fmt: skip
 	return {"total": heads_of(total), "rows": out,
-			"reconcile": [line("Opening balance (entered on the Credit ledger page)", start or {})]}  # fmt: skip
+			"reconcile": [line("Opening balance (entered on the Credit ledger page)", start or {}, kind=BRIDGE)]}  # fmt: skip
 
 
 # ── GSTR-3B (gst/liability/gstr3b.py) ───────────────────────────────────────
@@ -752,10 +938,32 @@ def _table_books(ask, table) -> tuple[dict, list, list]:
 	lines = []
 	changed = plus(total, live, -1)
 	if any(abs(v) >= 0.005 for v in changed.values()):
-		when = f" on {str(checked_on)[:16]}" if checked_on else ""
-		lines.append(line(f"Books changed since the figure was worked out{when}: the period is worked out again in "
-						  "the background", changed))  # fmt: skip
+		# the stored figure (or the one worked out now) against its documents read now: why they differ is not known
+		# here (documents changed without marking the period stale, or the two read them differently)
+		worked = f"as worked out on {_moment(checked_on)}" if checked_on else "as worked out now"
+		lines.append(line(f"The figure {worked} less its documents now: {NOT_EXPLAINED}", changed, kind=DIFFERENCE))
 	return total, docs, lines
+
+
+def _moment(value) -> str:
+	"""A stored time as the drawer says it: 12 Dec 2026 10:15."""
+	from frappe.utils import get_datetime
+
+	try:
+		return get_datetime(value).strftime("%d %b %Y %H:%M")
+	except Exception:
+		return str(value)[:16]
+
+
+def table_title(table: str) -> str:
+	"""A GSTR-3B table in words: "3.1(a) Outward taxable supplies"."""
+	from accounts_intelligence.gst.liability import gstr3b
+
+	return gstr3b.LABELS[table]
+
+
+def _table_short(table: str) -> str:
+	return table_title(table).split(" ")[0]
 
 
 @figure("3b.books", "GSTR-3B: books", BOOKS)
@@ -764,7 +972,7 @@ def gstr3b_books(ask):
 	register (4C), 3.1(a) + (b) and 3.1(d) tax (6.1), interest and late fee due (5.1)."""
 	table = _table(ask)
 	total, docs, lines = _table_books(ask, table)
-	return {"total": total, "rows": docs, "reconcile": lines, "title": f"GSTR-3B {ask.period}: {table} books"}
+	return {"total": total, "rows": docs, "reconcile": lines, "title": f"GSTR-3B: {table_title(table)} — books"}
 
 
 @figure("3b.filed", "GSTR-3B: filed", FILED)
@@ -780,8 +988,8 @@ def gstr3b_filed(ask):
 		books, docs, lines = _table_books(ask, table)
 	except frappe.ValidationError:
 		books, docs, lines = dict.fromkeys(total, 0.0), [], []
-	lines.append(_filed_line(f"Table {table}", total, books))
-	return {"total": total, "rows": docs, "reconcile": lines, "title": f"GSTR-3B {ask.period}: {table} filed"}
+	lines.append(_filed_line(_table_short(table), total, books))
+	return {"total": total, "rows": docs, "reconcile": lines, "title": f"GSTR-3B: {table_title(table)} — as filed"}
 
 
 def due_rows(ask, kind) -> list:
@@ -876,6 +1084,54 @@ def late_fee_paid(ask):
 
 PREPARE_31 = {"a": "3.1a", "b": "3.1b", "c": "3.1c", "d": "3.1d", "e": "3.1e"}
 CATEGORY_32 = {"unreg": "Unregistered", "comp": "Registered Composition", "uin": "UIN Holders"}
+CATEGORY_TITLE = {"unreg": "unregistered persons", "comp": "composition taxable persons", "uin": "UIN holders"}
+ROW_4A_TITLE = {"IMPG": "4(A)(1) Import of goods", "IMPS": "4(A)(2) Import of services",
+				"ISRC": "4(A)(3) Inward supplies liable to reverse charge", "ISD": "4(A)(4) Inward supplies from ISD",
+				"OTH": "4(A)(5) All other ITC"}  # fmt: skip
+ROW_4B_TITLE = {"RUL": "4(B)(1) ITC reversed under rules 38, 42 and 43 and section 17(5)",
+				"OTH": "4(B)(2) ITC reversed: others"}  # fmt: skip
+PREPARE_TITLE = {
+	"3.1.1.ii": "3.1.1(ii) Supplies through e-commerce operators paying tax under section 9(5)",
+	"4.C": "4(C) Net ITC available",
+	"4.D.RUL": "4(D)(1) ITC reclaimed, reversed earlier",
+	"4.D.OTH": "4(D)(2) Ineligible ITC: section 16(4) and place-of-supply rules",
+	"5.gst": "5 Exempt, nil-rated and composition inward supplies",
+	"5.nongst": "5 Non-GST inward supplies",
+	"6.1.liability.other": "6.1 Tax payable other than reverse charge",
+	"6.1.liability.rcm": "6.1 Tax payable under reverse charge",
+	"6.1.itc_available": "6.1 Credit available to pay tax",
+	"6.1.cash.other": "6.1 Tax paid in cash, other than reverse charge",
+	"6.1.cash.rcm": "6.1 Tax paid in cash under reverse charge",
+	**{f"6.1.itc_use.{h}": f"6.1 Tax paid with {HEAD_LABEL[h]} credit" for h in HEADS},
+	**{f"4.A.{r}": t for r, t in ROW_4A_TITLE.items()},
+	**{f"4.B.{r}": t for r, t in ROW_4B_TITLE.items()},
+}
+
+
+def prepare_title(path: str) -> str:
+	"""A line of the GSTR-3B to file in words (3.1.a: "3.1(a) Outward taxable supplies"; 3.2.unreg.29: "3.2 Supplies to
+	unregistered persons — Karnataka")."""
+	parts = path.split(".")
+	if path.startswith("3.1.") and len(parts) == 3 and parts[2] in PREPARE_31:
+		return table_title(PREPARE_31[parts[2]])
+	if path.startswith("3.2.") and len(parts) >= 4 and parts[2] in CATEGORY_TITLE:
+		return f"3.2 Supplies to {CATEGORY_TITLE[parts[2]]} — {_state(''.join(parts[3:]))}"
+	return PREPARE_TITLE.get(path) or _("A line of the GSTR-3B to file")
+
+
+def _state(pos: str) -> str:
+	from india_compliance.gst_india.constants import STATE_NUMBERS
+
+	return next((state for state, number in STATE_NUMBERS.items() if number == pos), pos)
+
+
+def part_title(part: str) -> str:
+	"""A Table 4 part in words (4A:OTH: "4(A)(5) All other ITC")."""
+	if part.startswith("4A:"):
+		return ROW_4A_TITLE.get(part[3:], part)
+	if part.startswith("4B:"):
+		return ROW_4B_TITLE.get(part[3:], part)
+	return {"reclaim": "Reclaims of ITC reversed earlier (4(A)(5) and 4(D)(1))", "4C": "4(C) Net ITC available"}.get(part, part)
 
 
 def _prepared(ask) -> dict:
@@ -889,16 +1145,16 @@ def _prepared(ask) -> dict:
 
 def _liability_lines(use: dict, cash: dict, liability: dict, skip=None) -> list:
 	"""Lines from the tax payable (other than reverse charge) to one part of it: what each other credit head pays, what
-	is paid in cash, and a negative liability that nothing sets off."""
+	is paid in cash, and a negative liability that nothing sets off (bridges: the set-off the 6.1 to file shows)."""
 	lines = []
 	for credit in HEADS:
 		if credit != skip:
-			lines.append(line(f"Paid with {HEAD_LABEL[credit]} credit", use[credit], -1))
+			lines.append(line(f"Paid with {HEAD_LABEL[credit]} credit", use[credit], -1, kind=BRIDGE))
 	if skip is not None:
-		lines.append(line("Paid in cash", cash, -1))
+		lines.append(line("Paid in cash", cash, -1, kind=BRIDGE))
 	negative = {h: min(flt(liability.get(h)), 0.0) for h in HEADS}
 	if any(negative.values()):
-		lines.append(line("Tax payable below nil: nothing is set off against it", negative, -1))
+		lines.append(line("Tax payable below nil: nothing is set off against it", negative, -1, kind=BRIDGE))
 	return lines
 
 
@@ -911,7 +1167,7 @@ def gstr3b_prepare(ask):
 	d = _prepared(ask)
 	gstin, period = ask.gstin, ask.period
 	parts = path.split(".")
-	title = f"GSTR-3B {period} to file: {path}"
+	title = f"GSTR-3B to file: {prepare_title(path)}"
 	if path.startswith("3.1.") and parts[2] in PREPARE_31:
 		table = PREPARE_31[parts[2]]
 		total = dict(d["3.1"][parts[2]])
@@ -944,9 +1200,10 @@ def gstr3b_prepare(ask):
 
 
 def _changed(total, live) -> list:
+	"""The figure less its documents read in the same request: a gap is a difference (why is not known here)."""
 	changed = plus(total, live, -1)
 	if any(abs(v) >= 0.005 for v in changed.values()):
-		return [line("Books changed while this was worked out: refresh the page", changed)]
+		return [line(f"The figure less its documents: {NOT_EXPLAINED}", changed, kind=DIFFERENCE)]
 	return []
 
 
@@ -987,13 +1244,13 @@ def _prepare_61(ask, d, parts, title):
 		lines = _changed(total, live)
 		if path == "cash.rcm":
 			total = heads_of(s61["cash"]["rcm"])
-			lines.append(line("Reverse-charge tax is paid in cash only (CGST Act section 49(4))", {}))
+			lines.append(line("Reverse-charge tax is paid in cash only (CGST Act section 49(4))", {}, kind=BRIDGE))
 		return {"total": total, "rows": docs, "title": title, "reconcile": lines}
 	if path == "itc_available":
 		total = heads_of(s61["itc_available"])
 		closing, why = gstr3b._last_closing(gstin, period)
-		lines = [line("Credit ledger's balance before this return (Credit ledger page)", closing)] if closing else [
-			line(f"Credit available is this return's 4(C) only: {why}", {})]
+		lines = [line("Credit ledger's balance before this return (Credit ledger page)", closing, kind=BRIDGE)] if closing else [
+			line(f"Credit available is this return's 4(C) only: {why}", {}, kind=BRIDGE)]
 		return {"total": total, "rows": register_rows(gstin, period, "4C"), "title": title, "reconcile": lines,
 				"source": REGISTER}  # fmt: skip
 	use, cash_other = s61["itc_use"], heads_of(s61["cash"]["other"])
@@ -1004,7 +1261,8 @@ def _prepare_61(ask, d, parts, title):
 	if len(parts) == 4 and parts[2] == "itc_use" and parts[3] in HEADS:
 		credit = parts[3]
 		lines += _liability_lines(use, cash_other, liability["other"], skip=credit)
-		lines.append(line(f"{HEAD_LABEL[credit]} credit is set off against each head's tax, not against invoices", {}))
+		lines.append(line(f"{HEAD_LABEL[credit]} credit is set off against each head's tax, not against invoices", {},
+						  kind=BRIDGE))  # fmt: skip
 		return {"total": heads_of(use[credit]), "rows": other_docs, "title": title, "reconcile": lines}
 	frappe.throw(_("{0} is not a line of 6.1.").format(".".join(parts)))
 
@@ -1023,7 +1281,7 @@ def table4_books(ask):
 	else:
 		frappe.throw(_("{0} is not a line of Table 4.").format(part))
 	return {"total": heads_of(total), "rows": register_rows(ask.gstin, ask.period, part),
-			"title": f"Table 4 of {ask.period} ({part}) from the register"}  # fmt: skip
+			"title": f"Table 4: {part_title(part)} — claim register"}  # fmt: skip
 
 
 @figure("table4.ready", "Table 4: bills ready to claim", REGISTER)
@@ -1038,7 +1296,7 @@ def table4_ready(ask):
 	for doctype, names in views.ready_names(ask.gstin, ask.period).items():
 		rows += bill_rows(doctype, names, pick=lambda b: b.itc if b.row_3b == kind else None,
 						  note=f"Ready to claim in {ask.period}")  # fmt: skip
-	return {"total": total_of(rows, HEADS), "rows": rows}
+	return {"total": total_of(rows, HEADS), "rows": rows, "title": f"Table 4: {ROW_4A_TITLE[kind]} — bills ready to claim"}
 
 
 @figure("table4.filed", "Table 4 as filed", FILED)
@@ -1058,7 +1316,8 @@ def table4_filed(ask):
 	else:
 		frappe.throw(_("{0} is not a line of Table 4.").format(part))
 	return {"total": heads_of(total), "rows": register_rows(ask.gstin, ask.period, part),
-			"reconcile": [_filed_line(part, heads_of(total), heads_of(mine), "the claim register's")]}  # fmt: skip
+			"title": f"Table 4: {part_title(part)} — as filed",
+			"reconcile": [_filed_line(part_title(part).split(" ")[0], heads_of(total), heads_of(mine), "the claim register")]}  # fmt: skip
 
 
 # ── drill entries on the pages' responses ───────────────────────────────────
@@ -1168,10 +1427,19 @@ def claims_tile(ask):
 	found = cache.claims_of(TILES[tile], ask.gstins, ask.args.get("from") or None, ask.args.get("to") or None)
 	rows = [r for g in ask.gstins for r in _tile_rows(tile, found[g]["rows"])]
 	out = [claim_row(r, f"Ready for {r['ready_for']}" if tile in ("ready", "missed") else None) for r in rows]
-	return {"total": total_of(out, HEADS), "rows": out, "title": f"Claims: {TILE_LABEL[tile]}"}
+	span = " to ".join(_month(p) for p in (ask.args.get("from"), ask.args.get("to")) if p)
+	return {"total": total_of(out, HEADS), "rows": out, "title": f"Claims: {TILE_LABEL[tile]}" + (f", {span}" if span else "")}
+
+
+def _month(period: str) -> str:
+	"""A period in words (102026: Oct 2026); anything else as given."""
+	return periods.to_date(period).strftime("%b %Y") if periods.is_valid(period) else str(period)
 
 
 VERDICT_KINDS = ("r15", "before_start", "reversals")
+VERDICT_TITLE = {"r15": "ITC lost or expiring under section 16(4)",
+				 "before_start": "Unclaimed bills from before the start period (section 16(4))",
+				 "reversals": "Reversals to book"}  # fmt: skip
 
 
 def verdict_items(gstins, kind) -> list:
@@ -1198,7 +1466,7 @@ def verdict_amount(ask):
 	if kind not in VERDICT_KINDS:
 		frappe.throw(_("{0} is not a verdict line with an amount.").format(kind))
 	out = [issue_row(i) for i in verdict_items(ask.gstins, kind)]
-	return {"total": total_of(out, HEADS), "rows": out}
+	return {"total": total_of(out, HEADS), "rows": out, "title": f"Is GST in order: {VERDICT_TITLE[kind]}"}
 
 
 # ── Reversals (gst/reversal/) ───────────────────────────────────────────────
@@ -1220,20 +1488,23 @@ def reversal_row(ask):
 	if not found:
 		frappe.throw(_("{0} {1} is not on the Reversals page.").format(rule, ref))
 	total = heads_of(found)
-	title = f"{rule}: {found['bill_no'] or ref}"
+	if found["reference_name"]:
+		title = f"{rule} reversal: bill {found['bill_no'] or ref}" + (
+			f" of {found['supplier_name']}" if found.get("supplier_name") else "")
+	else:
+		title = f"{rule} reversal for {_month(found['period_due'])}"
 	if rule in (RULE_37, RULE_37A):
 		[bill] = bill_rows("Purchase Invoice", [ref], note=f"ITC claimed in {found.get('period') or ''}".strip())
 		lines = []
 		gap = plus(total, heads_of(bill), -1)
 		if any(abs(v) >= 0.005 for v in gap.values()):
 			if found["register"] and found["register_status"] != "Draft":
-				text = f"Reversal booked (journal entry {found['journal_entry']}) less the bill's ITC"
+				booked = f"journal entry {found['journal_entry']}" if found["journal_entry"] else f"register row {found['register']}"
+				lines.append(line(f"Reversal booked ({booked}) less the bill's ITC", gap, kind=BRIDGE))
 			elif rule == RULE_37:
-				text = (f"Part paid to the supplier by day 180 ({found['day_180']}): not reversed (unpaid "
-						f"{gst.money(flt(found['unpaid']))})")  # fmt: skip
+				lines.append(_paid_by_day_180(ref, bill, found, gap))
 			else:
-				text = "Part of the ITC not to reverse"
-			lines.append(line(text, gap))
+				lines.append(line(f"ITC to reverse less the bill's ITC: {NOT_EXPLAINED}", gap, kind=DIFFERENCE))
 		return {"total": total, "rows": [bill], "reconcile": lines, "title": title}
 	if rule == RULE_17_5:
 		rows = section_17_5_rows(ask.gstin, found["period_due"])
@@ -1246,9 +1517,49 @@ def reversal_row(ask):
 	result = rule42_month(ask, found["period_due"], "difference")
 	negative = {h: min(result["total"][h], 0.0) for h in HEADS}
 	result["reconcile"] = [*result.get("reconcile", []), line(
-		"Booked more than required on a head: nothing more to reverse there", negative, -1)]  # fmt: skip
+		"Booked more than required on a head: nothing more to reverse there", negative, -1, kind=BRIDGE)]  # fmt: skip
 	result["total"], result["title"] = total, title
 	return result
+
+
+def rule37_paid(name: str, day) -> frappe._dict | None:
+	"""The bill's payment ledger at the end of day, as Rule 37 reads it (rule37.Ledger): {amount, unpaid, vouchers} (the
+	payments, debit notes and advances on it by then); None when the ledger has no entry for the bill."""
+	from accounts_intelligence.gst.reversal import rule37
+
+	supplier = frappe.db.get_value("Purchase Invoice", name, "supplier")
+	paid = rule37.Ledger([supplier])
+	entry = paid.bills.get(name)
+	if not entry:
+		return None
+	unpaid, _covered, advances = paid.unpaid(name, day)
+	if unpaid is None:
+		return None
+	vouchers = frappe.db.sql_list(
+		"""select distinct voucher_no from `tabPayment Ledger Entry` where against_voucher_type = 'Purchase Invoice'
+		and against_voucher_no = %(name)s and voucher_no != %(name)s and delinked = 0 and docstatus = 1
+		and posting_date <= %(day)s order by posting_date, voucher_no""",
+		{"name": name, "day": day},
+	)  # fmt: skip
+	return frappe._dict(amount=entry.amount, unpaid=unpaid, vouchers=list(dict.fromkeys([*vouchers, *advances])))
+
+
+def _paid_by_day_180(name, bill, found, gap) -> dict:
+	"""A Rule 37 bill due: its ITC less what is to be reversed is the ITC on the part paid by day 180, a bridge when the
+	payment ledger gives it (the same share Rule 37 reverses); else a difference."""
+	day = getdate(found["day_180"])
+	paid = rule37_paid(name, day)
+	if paid is None or not paid.amount:
+		return line("Unpaid at day 180 not traced to payments", gap, kind=DIFFERENCE)
+	share = min(1.0, paid.unpaid / paid.amount)
+	kept = {h: flt(bill[h] - flt(bill[h] * share, 2), 2) for h in HEADS}
+	named = ", ".join(paid.vouchers[:3]) + (f" and {len(paid.vouchers) - 3} more" if len(paid.vouchers) > 3 else "")
+	return line(
+		f"Paid to the supplier by day 180 ({day.strftime('%d %b %Y')}): {gst.money(paid.amount - paid.unpaid)} of "
+		f"{gst.money(paid.amount)} (payment ledger{': ' + named if named else ''}); the ITC on the paid part is not "
+		"reversed",
+		kept, -1, kind=BRIDGE,
+	)  # fmt: skip
 
 
 def section_17_5_rows(gstin, period) -> list:
@@ -1293,7 +1604,7 @@ def reversal_total(ask):
 		out.append(row(doctype, name, r.get("invoice_date"), r, f"{rule} due in {r['period_due']}: {r['why']}"[:300],
 					   party=r.get("supplier_name"), party_gstin=r.get("supplier_gstin"), document_no=r.get("bill_no"),
 					   keys=HEADS))  # fmt: skip
-	return {"total": total_of(out, HEADS), "rows": out, "title": f"{rule}: {state}"}
+	return {"total": total_of(out, HEADS), "rows": out, "title": f"{rule} reversals: {state}"}
 
 
 def _rule42(ask, fy):
@@ -1308,6 +1619,9 @@ def _rule42(ask, fy):
 
 
 RULE42_FIELDS = ("common", "required", "booked", "difference", "exempt_turnover", "total_turnover")
+RULE42_TITLE = {"common": "common credit", "required": "reversal required", "booked": "reversal booked",
+				"difference": "reversal required less booked", "exempt_turnover": "exempt turnover (E)",
+				"total_turnover": "total turnover (F)"}  # fmt: skip
 
 
 def rule42_month(ask, period, field) -> dict:
@@ -1344,7 +1658,7 @@ def rule42_month(ask, period, field) -> dict:
 	lines = []
 	if not result["applicable"]:
 		lines.append(line("Rules 42 / 43 do not apply this year (no exempt supply): nothing is required",
-						  total_of(rows, HEADS), -1))  # fmt: skip
+						  total_of(rows, HEADS), -1, kind=BRIDGE))  # fmt: skip
 	if field == "required":
 		return {"total": heads_of(required), "rows": rows, "reconcile": lines}
 	difference = _need(month["difference"], f"Required less booked for {period}")
@@ -1356,7 +1670,8 @@ def rule42_month(ask, period, field) -> dict:
 
 def reverse_charge_sales_rows(gstin, period) -> list:
 	start, end = _months(gstin, period)
-	return [row("Sales Invoice", v.name, v.posting_date, v, "Sales under reverse charge: exempt supplies here (s.17(3))")
+	return [row("Sales Invoice", v.name, v.posting_date, v, "Sales under reverse charge: exempt supplies here (s.17(3))",
+				line="rc-sales")
 			for v in frappe.db.sql(
 				"""
 				select si.name, si.posting_date, si.customer_name as party, sum(item.taxable_value) as taxable
@@ -1397,12 +1712,12 @@ def rule42_booked_rows(gstin, period) -> list:
 			continue
 		item = found.setdefault(entry.name, {"date": entry.posting_date, "values": dict.fromkeys(HEADS, 0.0)})
 		item["values"][head] = flt(item["values"][head] + flt(entry.amount), 2)
-	out = [row("Journal Entry", name, v["date"], v["values"], "Rules 42 / 43 reversal booked by hand")
+	out = [row("Journal Entry", name, v["date"], v["values"], "Rules 42 / 43 reversal booked by hand", line="booked")
 		   for name, v in found.items()]  # fmt: skip
 	for r in registered:
 		if r.status in rule42.BOOKED_STATUSES and r.due_period == period:
 			doctype, name = ("Journal Entry", r.journal_entry) if r.journal_entry else (DOCTYPE, r.name)
-			out.append(row(doctype, name, None, r, f"{r.rule} booked through the register ({r.status})"))
+			out.append(row(doctype, name, None, r, f"{r.rule} booked through the register ({r.status})", line="booked"))
 	return out
 
 
@@ -1419,7 +1734,8 @@ def rule42_required_rows(ask, gstin, period, month, cache, applicable) -> list:
 	for bill in common_bills:
 		if any(bill.inputs.values()) and periods.return_period(gstin, bill.claimed_in) == period and share is not None:
 			out.append(row("Purchase Invoice", bill.name, bill.invoice_date, {h: flt(v) * share for h, v in bill.inputs.items()},
-						   f"Rule 42: common credit × {flt(share) * 100:.4f}% (E ÷ F of {month['ratio_from']})"))  # fmt: skip
+						   f"Rule 42: common credit × {flt(share) * 100:.4f}% (E ÷ F of {month['ratio_from']})",
+						   line="rule42"))  # fmt: skip
 		if not any(bill.assets.values()):
 			continue
 		claim, first = periods.return_period(gstin, bill.claimed_in), periods.period_of(bill.invoice_date)
@@ -1434,7 +1750,8 @@ def rule42_required_rows(ask, gstin, period, month, cache, applicable) -> list:
 				values[h] += flt(bill.assets[h]) / rule42.LIFE * flt(ratio)
 		if months_in:
 			out.append(row("Purchase Invoice", bill.name, bill.invoice_date, values,
-						   f"Rule 43: capital goods' ITC ÷ 60 × E ÷ F, {months_in} month(s) of their life"))  # fmt: skip
+						   f"Rule 43: capital goods' ITC ÷ 60 × E ÷ F, {months_in} month(s) of their life",
+						   line="rule43"))  # fmt: skip
 	return out
 
 
@@ -1445,7 +1762,7 @@ def rule42_month_figure(ask):
 	field = ask.args.get("field")
 	if field not in RULE42_FIELDS:
 		frappe.throw(_("{0} is not a figure of Rules 42 / 43.").format(field))
-	return rule42_month(ask, ask.period, field)
+	return {**rule42_month(ask, ask.period, field), "title": f"Rules 42 / 43: {RULE42_TITLE[field]}"}
 
 
 @figure("rule42.annual", "Rules 42 / 43: the year", BOOKS, gstins="any", period="none")
@@ -1465,14 +1782,16 @@ def rule42_annual(ask):
 	if field == "common":
 		rows = bill_rows("Purchase Invoice", list(by_name), pick=lambda b: by_name[b.name].inputs,
 						 note=lambda b: f"Common credit claimed in {by_name[b.name].claimed_in}")  # fmt: skip
-		return {"total": heads_of(annual["common"]), "rows": rows, "source": REGISTER}
+		return {"total": heads_of(annual["common"]), "rows": rows, "source": REGISTER,
+				"title": f"Rules 42 / 43, year {fy}: common credit"}  # fmt: skip
 	required = _need(annual["required"], f"The year's required reversal ({annual['fy']})")
 	share = flt(annual["ratio"])
 	rows = [row("Purchase Invoice", b.name, b.invoice_date, {h: flt(v) * share for h, v in b.inputs.items()},
 				f"Common credit × the year's E ÷ F ({share * 100:.4f}%)") for b in found if any(b.inputs.values())]  # fmt: skip
 	lines = [] if result["applicable"] else [line("Rules 42 / 43 do not apply this year (no exempt supply)",
-												  total_of(rows, HEADS), -1)]  # fmt: skip
-	return {"total": heads_of(required), "rows": rows, "reconcile": lines}
+												  total_of(rows, HEADS), -1, kind=BRIDGE)]  # fmt: skip
+	return {"total": heads_of(required), "rows": rows, "reconcile": lines,
+			"title": f"Rules 42 / 43, year {fy}: Rule 42(2) reversal required"}  # fmt: skip
 
 
 def mark_overview(result: dict, gstin: str | None, from_period=None, to_period=None) -> dict:
@@ -1558,7 +1877,7 @@ def tdstcs_portal(ask):
 	total = heads_of(_need(found["portal"], f"{kind} on the portal (GSTR-2A of {ask.period})"))
 	rows = inward_rows(ask.gstin, {"classification": kind, "is_downloaded_from_2a": 1, "sup_return_period": ask.period},
 					   f"{kind} credit in GSTR-2A {ask.period}")  # fmt: skip
-	return {"total": total, "rows": rows}
+	return {"total": total, "rows": rows, "title": f"{kind} credit on the portal (GSTR-2A)"}
 
 
 @figure("tdstcs.books", "TDS / TCS receivable in the books", BOOKS, gstins="any", period="month")
@@ -1577,7 +1896,7 @@ def tdstcs_books(ask):
 	start, end = periods.to_date(ask.period), getdate(get_last_day(periods.to_date(ask.period)))
 	rows = gl_rows(gst.site_company(), ask.gstin, accounts, start, end, f"{kind} receivable debited", field="debit")
 	total = heads_of(found["books"]) if by_head else {"taxable": flt(found["total"]["books"], 2)}
-	return {"total": total, "rows": rows}
+	return {"total": total, "rows": rows, "title": f"{kind} receivable in the books"}
 
 
 @figure("tdstcs.operator", "Sales through an e-commerce operator", BOOKS, gstins="any", period="month")
@@ -1593,7 +1912,8 @@ def tdstcs_operator(ask):
 		_need(operator["credit"], "The operator's TCS credit (GSTR-2A)")
 		rows = inward_rows(ask.gstin, {"classification": "TCS", "is_downloaded_from_2a": 1, "sup_return_period": ask.period,
 									   "supplier_gstin": etin}, f"TCS credit of {etin}")  # fmt: skip
-		return {"total": total_of(rows, HEADS), "rows": rows, "source": PORTAL}
+		return {"total": total_of(rows, HEADS), "rows": rows, "source": PORTAL,
+				"title": f"TCS credit of e-commerce operator {etin} (GSTR-2A)"}  # fmt: skip
 	start, end = periods.to_date(ask.period), getdate(get_last_day(periods.to_date(ask.period)))
 	values = frappe.get_all(
 		"Sales Invoice",
@@ -1604,7 +1924,8 @@ def tdstcs_operator(ask):
 	)  # fmt: skip
 	rows = [row("Sales Invoice", v.name, v.posting_date, {"taxable": v.base_net_total}, f"Sold through {etin}",
 				party=v.customer_name, party_gstin=v.billing_address_gstin) for v in values]  # fmt: skip
-	return {"total": {"taxable": flt(operator["sales_value"], 2)}, "rows": rows}
+	return {"total": {"taxable": flt(operator["sales_value"], 2)}, "rows": rows,
+			"title": f"Sales through e-commerce operator {etin}"}  # fmt: skip
 
 
 def _isd_distributor(ask) -> dict:
@@ -1723,7 +2044,7 @@ def isd_booked(ask):
 	return {"total": heads_of(found["booked"]), "rows": rows}
 
 
-@figure("itc04.movements", "ITC-04 movements", BOOKS, gstins="any", period="text")
+@figure("itc04.movements", "ITC-04 movements", BOOKS, gstins="any", period="text", count="documents")
 def itc04_movements(ask):
 	"""The documents of an ITC-04 period (period: "H1 2026-27" or "2026-27"): goods sent to job workers (Table 4) and
 	received back (Table 5A), as India Compliance's ITC-04 queries select them."""
@@ -1740,7 +2061,8 @@ def itc04_movements(ask):
 		if gstin == ask.gstin and on >= start and itc04.period_of(gstin, on) == ask.period:
 			found.setdefault((doctype, name), (on, note))
 	rows = [row(doctype, name, on, {}, note) for (doctype, name), (on, note) in sorted(found.items(), key=lambda i: (i[1][0], i[0][1]))]
-	return {"total": {}, "rows": rows, "count": len(rows)}
+	return {"total": {}, "rows": rows, "count": len(rows), "title": f"ITC-04 {ask.period}: goods sent to and received "
+			"from job workers"}  # fmt: skip
 
 
 def _supplier_bills(ask) -> list:
@@ -1753,21 +2075,31 @@ def _supplier_bills(ask) -> list:
 	return sorted((b for b in found.values() if b.supplier_gstin == supplier), key=lambda b: (b.posting_date, b.name))
 
 
+def _supplier(ask, bills_of) -> str:
+	"""The supplier in words: its name (from its bills) and GSTIN."""
+	gstin = ask.args.get("supplier")
+	name = next((b.supplier_name for b in bills_of if b.get("supplier_name")), None)
+	if not name:
+		name = frappe.db.get_value("Purchase Invoice", {"supplier_gstin": gstin, "docstatus": 1}, "supplier_name")
+	return f"{name} ({gstin})" if name else gstin
+
+
 @figure("suppliers.claimed_tax", "Tax claimed on a supplier's bills", REGISTER, gstins="any", company=True, period="none")
 def suppliers_claimed(ask):
 	"""The supplier's bills claimed in the register (the Suppliers page's claimed tax): their ITC."""
-	found = [b for b in _supplier_bills(ask) if b.ai_itc_status == gst.STATUS_CLAIMED]
+	every = _supplier_bills(ask)
+	found = [b for b in every if b.ai_itc_status == gst.STATUS_CLAIMED]
 	rows = bill_rows("Purchase Invoice", [b.name for b in found], note=lambda b: f"Claimed in {b.ai_itc_claimed_in}")
-	return {"total": total_of(rows, HEADS), "rows": rows}
+	return {"total": total_of(rows, HEADS), "rows": rows, "title": f"Tax claimed on the bills of {_supplier(ask, every)}"}
 
 
-@figure("suppliers.bills", "A supplier's bills", REGISTER, gstins="any", company=True, period="none")
+@figure("suppliers.bills", "A supplier's bills", REGISTER, gstins="any", company=True, period="none", count="bills")
 def suppliers_bills(ask):
 	"""Every bill of the supplier the Suppliers page counts (claimed or not), with its ITC."""
 	found = _supplier_bills(ask)
 	rows = bill_rows("Purchase Invoice", [b.name for b in found],
 					 note=lambda b: f"Claimed in {b.ai_itc_claimed_in}" if b.ai_itc_status == gst.STATUS_CLAIMED else "Unclaimed")  # fmt: skip
-	return {"total": total_of(rows, HEADS), "rows": rows, "count": len(rows)}
+	return {"total": total_of(rows, HEADS), "rows": rows, "count": len(rows), "title": f"Bills of {_supplier(ask, found)}"}
 
 
 def mark_tdstcs(rows: list) -> list:
@@ -1907,10 +2239,11 @@ def gstr1_books(ask):
 	rows = gstr1_docs(data, section)
 	lines = []
 	changed = plus(total, total_of(rows), -1)
-	if any(abs(v) >= 0.005 * (len(rows) + 1) for v in changed.values()):
-		lines.append(line(f"Sales documents changed since GSTR-1 {ask.period} was worked out on "
-						  f"{str(record.get('checked_on'))[:16]}: recompute it", changed))  # fmt: skip
-	return {"total": total, "rows": rows, "reconcile": lines, "title": f"GSTR-1 {ask.period} books" + (f": {section}" if section else "")}
+	if any(abs(v) > tolerance_of(len(rows)) + 1e-9 for v in changed.values()):
+		# the stored figure against the same computation run now: what moved is not known here
+		lines.append(line(f"GSTR-1 as worked out on {_moment(record.get('checked_on'))} less the books worked out again "
+						  f"now: {NOT_EXPLAINED} (recompute the period)", changed, kind=DIFFERENCE))  # fmt: skip
+	return {"total": total, "rows": rows, "reconcile": lines, "title": "GSTR-1: books" + (f" — {section}" if section else "")}
 
 
 @figure("gstr1.filed", "GSTR-1: filed", FILED)
@@ -1932,12 +2265,14 @@ def gstr1_filed(ask):
 		live = {k: flt(found.get(f), 2) for k, f in gstr1.FIELDS.items()}
 	lines = []
 	gap = plus(live, total_of(rows), -1)
-	if any(abs(v) >= 0.005 * (len(rows) + 1) for v in gap.values()):
-		lines.append(line("The portal's summary of the return less the documents downloaded with it", gap))
+	if any(abs(v) > tolerance_of(len(rows)) + 1e-9 for v in gap.values()):
+		lines.append(line(f"The portal's summary of the return less the documents downloaded with it: {NOT_EXPLAINED}",
+						  gap, kind=DIFFERENCE))  # fmt: skip
 	changed = plus(total, live, -1)
 	if any(abs(v) >= 0.005 for v in changed.values()):
-		lines.append(line("The filed return was downloaded again since it was worked out: recompute it", changed))
-	return {"total": total, "rows": rows, "reconcile": lines, "title": f"GSTR-1 {ask.period} filed" + (f": {section}" if section else "")}
+		lines.append(line(f"GSTR-1 as worked out on {_moment(record.get('checked_on'))} less the filed return as "
+						  f"downloaded now: {NOT_EXPLAINED} (recompute the period)", changed, kind=DIFFERENCE))  # fmt: skip
+	return {"total": total, "rows": rows, "reconcile": lines, "title": "GSTR-1: as filed" + (f" — {section}" if section else "")}
 
 
 def mark_gstr1(rows: list) -> list:
@@ -1991,11 +2326,14 @@ def annual_line(ask):
 	reversal lines by journal entry, 8A by GSTR-2B document, 8G by Bill of Entry."""
 	from accounts_intelligence.gst.annual import gstr9, parse_fy
 
+	from accounts_intelligence.gst.annual import fy_label
+
 	key, fy = ask.args.get("key") or "", ask.args.get("fy") or ""
 	if key not in annual_keys():
 		frappe.throw(_("Line {0} of GSTR-9 does not open documents.").format(key))
 	year = parse_fy(fy)
 	shown, computed_on = _annual_line(ask.gstin, fy, key)
+	title = f"GSTR-9 {fy_label(year)}: {key.split('-')[0]} {shown.get('label') or ''}".strip()
 	total = {c: flt(shown[c], 2) for c in KEYS if shown.get(c) is not None}
 	if not total:
 		frappe.throw(_("Line {0} of GSTR-9 {1} is not known.").format(key, fy))
@@ -2016,11 +2354,12 @@ def annual_line(ask):
 		rows, source = annual_register_rows(ask.gstin, year, key, keys), REGISTER
 	lines = []
 	changed = plus(total, total_of(rows, keys), -1)
-	if any(abs(v) >= 0.005 * (len(rows) + 1) for v in changed.values()):
-		lines.append(line(f"Changed since the year was worked out on {str(computed_on)[:16]}: recompute it", changed))
+	if any(abs(v) > tolerance_of(len(rows)) + 1e-9 for v in changed.values()):
+		lines.append(line(f"The year as worked out on {_moment(computed_on)} less its documents now: {NOT_EXPLAINED} "
+						  "(recompute the year)", changed, kind=DIFFERENCE))  # fmt: skip
 	if source == FILED and key in ANNUAL_3B:
-		lines.append(line("Each GSTR-3B's filed table: the portal gives the table, not its documents", {}))
-	return {"total": total, "rows": rows, "reconcile": lines, "source": source, "title": f"GSTR-9 {fy}: {key}"}
+		lines.append(line("Each GSTR-3B's filed table: the portal gives the table, not its documents", {}, kind=BRIDGE))
+	return {"total": total, "rows": rows, "reconcile": lines, "source": source, "title": title}
 
 
 def annual_3b_rows(gstin, year, day, key, keys) -> list:

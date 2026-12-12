@@ -909,26 +909,46 @@ def annual_csv(gstin: str, fy: str):
 # ── drill-down: the documents behind a figure (gst/breakup.py) ───────────────
 
 
-@frappe.whitelist(methods=["GET"])
 @fresh.cached(_view_any)
-def breakup(figure: str, gstin: str | None = None, period: str | None = None, head: str | None = None,
-			extra: str | None = None) -> dict:  # fmt: skip
-	"""The documents behind one figure a GST page shows (its "drill" entry): {title, figure, gstin, period, head, source,
-	total, rows, count, truncated, rows_total, reconcile}; rows + reconcile lines = total."""
+def _breakup(figure: str, gstin: str | None = None, period: str | None = None, head: str | None = None,
+			 extra: str | None = None) -> dict:  # fmt: skip
+	"""The breakup as worked out, cached (api.breakup checks the figure the page showed against it, after the cache)."""
 	require(VIEW_ROLES)
 	from accounts_intelligence.gst import breakup as figures
 
-	return figures.breakup(figure, gstin or None, period or None, head or None, extra or None)
+	return figures.worked_out(figure, gstin or None, period or None, head or None, extra or None)
+
+
+@frappe.whitelist(methods=["GET"])
+def breakup(figure: str, gstin: str | None = None, period: str | None = None, head: str | None = None,
+			extra: str | None = None, shown: str | float | dict | None = None, shown_at: str | None = None,
+			refresh: str | int | None = None, live: str | int | None = None) -> dict:  # fmt: skip
+	"""The documents behind one figure a GST page shows (its "drill" entry): {title, figure, gstin, period, head, source,
+	total, rows (each with its key), count, truncated, rows_total, reconcile (each line with its kind), adds_up}; rows +
+	reconcile lines = total. Served from _breakup's cache; shown (the figure as the page showed it: heads as JSON, or a
+	number) and shown_at (when the page's answer was worked out) are checked against it after, outside the cache key:
+	differing beyond the tolerance, a difference line says so and adds_up is false (breakup.compare_shown)."""
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import breakup as figures
+
+	flags = {k: v for k, v in (("refresh", refresh), ("live", live)) if v not in (None, "")}
+	return figures.compare_shown(_breakup(figure, gstin, period, head, extra, **flags), shown, shown_at)
+
+
+# served from _breakup's cache: it is the cached GET (gst/fresh.py), the figure shown is compared after it
+breakup.fresh_path = _breakup.fresh_path
+breakup.fresh_live = getattr(_breakup, "fresh_live", False)
 
 
 @frappe.whitelist(methods=["GET"])
 def breakup_csv(figure: str, gstin: str | None = None, period: str | None = None, head: str | None = None,
 				extra: str | None = None):  # fmt: skip
-	"""The same breakup as a CSV file download."""
+	"""The same breakup as a CSV file download: every document, up to breakup.CSV_CAP (a last line says so when it
+	stops there); worked out live."""
 	require(VIEW_ROLES)
 	from accounts_intelligence.gst import breakup as figures
 
-	result = figures.breakup(figure, gstin or None, period or None, head or None, extra or None)
+	result = figures.worked_out(figure, gstin or None, period or None, head or None, extra or None, cap=figures.CSV_CAP)
 	name = " ".join(x for x in (result["title"], result["gstin"], result["period"]) if x)
 	frappe.response["filename"] = f"{re.sub(r'[^A-Za-z0-9 ._()-]+', ' ', name).strip()}.csv"
 	frappe.response["filecontent"] = figures.csv_content(result)
