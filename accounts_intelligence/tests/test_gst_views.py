@@ -47,7 +47,11 @@ class TestViews(GSTTestCase):
 						raised |= set(re.findall(r'"([RDSEHLVJITAY][0-9]{1,2})"', source.read()))
 		boot = views.boot()
 		self.assertTrue(raised)
-		self.assertEqual(raised - set(boot["codes"]), set())
+		# a retired code (D13, with TDS / TCS) is named only to be dropped from an older site's snapshot: never raised
+		from accounts_intelligence.gst.gst_sync import RETIRED_CODES
+
+		self.assertEqual(raised - set(boot["codes"]) - RETIRED_CODES, set())
+		self.assertEqual(RETIRED_CODES & set(boot["codes"]), set())
 		self.assertTrue(all(isinstance(t, str) and t and "\n" not in t for t in boot["codes"].values()))
 		self.assertEqual(boot["codes"]["D2"], "Filing status not known")
 		self.assertIsInstance(boot["pulls_enabled"], bool)

@@ -215,6 +215,16 @@ class TestAccept(AutopilotCase):
 		self.assertEqual((row.details["before"], row.details["bill"]), ("No Action", bill.name))
 		self.assertTrue(row.message.startswith(f"{COMPANY_GSTIN}: "))
 
+	def test_exact_documents_is_the_accept_rule(self):
+		"""The public rule Home reads (what the autopilot accepts on its next run): only the exact document; nothing is
+		changed by asking."""
+		exact = self.doc(self.make_pi())
+		other = self.doc(self.make_pi(), items=[{"taxable_value": 100, "rate": 18, "cgst": 20, "sgst": 20}])
+		docs = frappe.get_all(INWARD, filters={"name": ["in", [exact.name, other.name]]}, fields=autopilot.INWARD_FIELDS)
+		self.assertEqual([d.name for d in autopilot.exact_documents(COMPANY_GSTIN, docs)], [exact.name])
+		self.assertEqual(autopilot.exact_documents(COMPANY_GSTIN, []), [])
+		self.assertEqual((self.action(exact), self.action(other)), ("No Action", "No Action"))
+
 	def test_awaiting_portal_is_not_a_reason_to_hold_it(self):
 		bill = self.make_pi()
 		register.set_defer("Purchase Invoice", bill.name, gst.AWAITING_PORTAL)

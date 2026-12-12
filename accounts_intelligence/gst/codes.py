@@ -51,8 +51,6 @@ TITLES = {
 	"J3": "ITC-04 not marked filed after its due date",
 	"I1": "ISD credit received and not distributed",
 	"I2": "ISD credit in GSTR-2B with no ISD invoice booked",
-	"T1": "TDS / TCS credit on the portal differs from the books",
-	"T2": "E-commerce sales with no TCS credit",
 	"A1": "Bill from a supplier whose GSTIN was cancelled",
 	"A2": "Bill not in the supplier's GSTR-1",
 	"A3": "Supplier's GSTR-3B not filed",

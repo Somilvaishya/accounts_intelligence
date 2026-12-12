@@ -1,5 +1,5 @@
 """Tests for the month close with the other returns: step 4 counts bills from a cancelled supplier GSTIN (A1); a step
-"Other returns" after the claims lists the period's job work, ISD and TDS / TCS issues when the GSTIN has any of them,
+"Other returns" after the claims lists the period's job work and ISD issues when the GSTIN has any of them,
 and is not listed when it has none; steps are numbered by position."""
 
 import frappe
@@ -39,7 +39,7 @@ class TestCloseOtherReturns(JobworkCase):
 		challan = self.challan("2025-11-01")
 		result = close.steps(COMPANY_GSTIN, "112026")
 		others = step(result, "others")
-		self.assertEqual((others["number"], others["title"], others["state"], others["count"]), (7, "Other returns: job work, ISD, TDS / TCS", "todo", 1))
+		self.assertEqual((others["number"], others["title"], others["state"], others["count"]), (7, "Other returns: job work, ISD", "todo", 1))
 		self.assertEqual([s["key"] for s in result["steps"]][5:], ["claims", "others", "filed", "tieout"])
 		self.assertEqual([s["number"] for s in result["steps"]], list(range(1, 10)))
 		self.assertEqual((others["link"]["page"], others["link"]["params"]["gstin"]), ("jobwork", COMPANY_GSTIN))
@@ -50,28 +50,19 @@ class TestCloseOtherReturns(JobworkCase):
 		self.assertEqual(step(close.steps(COMPANY_GSTIN, "112026"), "others")["state"], "done")
 
 	def test_close_data_works_each_area_out_once(self):
-		"""Final review M10 M5: the month close reads job work and TDS / TCS once per call, not once for the view and
-		again for the issues."""
+		"""Final review M10 M5: the month close reads job work once per call, not once for the view and again for the
+		issues."""
 		from unittest.mock import patch
 
 		from accounts_intelligence.gst import other
-		from accounts_intelligence.gst.other import itc04, tdstcs
+		from accounts_intelligence.gst.other import itc04
 
 		self.challan("2025-11-01")
-		row = {"gstin": COMPANY_GSTIN, "period": "052026", "kind": "TDS", "portal": None, "books": None,
-			   "difference": None, "total": {}, "compared": "heads", "accounts_set": False, "operators": [],
-			   "settled": False, "downloaded_on": None, "first_document": None, "first_voucher": None}  # fmt: skip
-		frappe.db.set_single_value(gst.SETTINGS, "gst_download_2a", 1)
-		try:
-			with (
-				patch.object(itc04, "movements", wraps=itc04.movements) as moved,
-				patch.object(tdstcs, "work_out", return_value=[row]) as worked,  # the GSTIN has TDS / TCS
-			):
-				found = other.close_data(COMPANY_GSTIN)
-		finally:
-			frappe.db.set_single_value(gst.SETTINGS, "gst_download_2a", 0)
-		self.assertEqual((moved.call_count, worked.call_count), (1, 1))
+		with patch.object(itc04, "movements", wraps=itc04.movements) as moved:
+			found = other.close_data(COMPANY_GSTIN)
+		self.assertEqual(moved.call_count, 1)
 		self.assertIn("J1", [i["code"] for i in found["issues"]])
+		self.assertEqual(found["areas"], ["jobwork"])
 
 	def test_itc04_due_counts_in_the_period_of_its_due_date(self):
 		self.challan("2026-05-10")

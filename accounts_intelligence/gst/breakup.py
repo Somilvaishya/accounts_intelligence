@@ -1863,18 +1863,7 @@ def mark_rule42(result: dict, gstin: str, fy: str) -> dict:
 	return result
 
 
-# ── TDS / TCS, ISD, ITC-04, suppliers (gst/other/) ──────────────────────────
-
-
-def _tdstcs_row(ask, kind):
-	from accounts_intelligence.gst.other import tdstcs
-
-	if kind not in tdstcs.KINDS:
-		frappe.throw(_("{0} is not TDS or TCS.").format(kind))
-	found = next((r for r in tdstcs.work_out([ask.gstin]) if r["period"] == ask.period and r["kind"] == kind), None)
-	if not found:
-		frappe.throw(_("No {0} of {1} in {2}.").format(kind, ask.gstin, ask.period))
-	return found
+# ── ISD, ITC-04, suppliers (gst/other/) ─────────────────────────────────────
 
 
 def inward_rows(gstin, filters: dict, note, signed=None) -> list:
@@ -1887,65 +1876,6 @@ def inward_rows(gstin, filters: dict, note, signed=None) -> list:
 	return [row("GST Inward Supply", d.name, d.bill_date, {h: abs(flt(d[h])) if signed else d[h] for h in HEADS}, note,
 				signed(d) if signed else 1, party=d.supplier_name, party_gstin=d.supplier_gstin, document_no=d.bill_no)
 			for d in docs]  # fmt: skip
-
-
-@figure("tdstcs.portal", "TDS / TCS credit on the portal", PORTAL, gstins="any", period="month")
-def tdstcs_portal(ask):
-	"""The period's TDS / TCS credit in GSTR-2A (kind in extra): each deductor's / operator's document."""
-	kind = ask.args.get("kind")
-	found = _tdstcs_row(ask, kind)
-	total = heads_of(_need(found["portal"], f"{kind} on the portal (GSTR-2A of {ask.period})"))
-	rows = inward_rows(ask.gstin, {"classification": kind, "is_downloaded_from_2a": 1, "sup_return_period": ask.period},
-					   f"{kind} credit in GSTR-2A {ask.period}")  # fmt: skip
-	return {"total": total, "rows": rows, "title": f"{kind} credit on the portal (GSTR-2A)"}
-
-
-@figure("tdstcs.books", "TDS / TCS receivable in the books", BOOKS, gstins="any", period="month")
-def tdstcs_books(ask):
-	"""Debits in the month to the kind's receivable accounts (Accounts Intelligence Settings), voucher by voucher: per
-	head when every account names its head, else the amount alone (in the value column)."""
-	from accounts_intelligence.gst.other import tdstcs
-
-	kind = ask.args.get("kind")
-	found = _tdstcs_row(ask, kind)
-	own = tdstcs.accounts().get(kind) or {}
-	if not own:
-		frappe.throw(_("No {0} receivable account is set in Accounts Intelligence Settings.").format(kind))
-	by_head = all(own.values())
-	accounts = own if by_head else dict.fromkeys(own)
-	start, end = periods.to_date(ask.period), getdate(get_last_day(periods.to_date(ask.period)))
-	rows = gl_rows(gst.site_company(), ask.gstin, accounts, start, end, f"{kind} receivable debited", field="debit")
-	total = heads_of(found["books"]) if by_head else {"taxable": flt(found["total"]["books"], 2)}
-	return {"total": total, "rows": rows, "title": f"{kind} receivable in the books"}
-
-
-@figure("tdstcs.operator", "Sales through an e-commerce operator", BOOKS, gstins="any", period="month")
-def tdstcs_operator(ask):
-	"""An operator's line (etin, field in extra): the period's sales through it (sales_value) or its TCS credit on the
-	portal (credit)."""
-	found = _tdstcs_row(ask, "TCS")
-	etin, field = ask.args.get("etin"), ask.args.get("field")
-	operator = next((o for o in found["operators"] if o["etin"] == etin), None)
-	if not operator or field not in ("sales_value", "credit"):
-		frappe.throw(_("{0} is not an operator line of {1}.").format(etin, ask.period))
-	if field == "credit":
-		_need(operator["credit"], "The operator's TCS credit (GSTR-2A)")
-		rows = inward_rows(ask.gstin, {"classification": "TCS", "is_downloaded_from_2a": 1, "sup_return_period": ask.period,
-									   "supplier_gstin": etin}, f"TCS credit of {etin}")  # fmt: skip
-		return {"total": total_of(rows, HEADS), "rows": rows, "source": PORTAL,
-				"title": f"TCS credit of e-commerce operator {etin} (GSTR-2A)"}  # fmt: skip
-	start, end = periods.to_date(ask.period), getdate(get_last_day(periods.to_date(ask.period)))
-	values = frappe.get_all(
-		"Sales Invoice",
-		filters={"company": gst.site_company(), "company_gstin": ask.gstin, "docstatus": 1, "ecommerce_gstin": etin,
-				 "is_reverse_charge": 0, "posting_date": ["between", [start, end]]},
-		fields=["name", "posting_date", "customer_name", "billing_address_gstin", "base_net_total"],
-		order_by="posting_date, name",
-	)  # fmt: skip
-	rows = [row("Sales Invoice", v.name, v.posting_date, {"taxable": v.base_net_total}, f"Sold through {etin}",
-				party=v.customer_name, party_gstin=v.billing_address_gstin) for v in values]  # fmt: skip
-	return {"total": {"taxable": flt(operator["sales_value"], 2)}, "rows": rows,
-			"title": f"Sales through e-commerce operator {etin}"}  # fmt: skip
 
 
 def _isd_distributor(ask) -> dict:
@@ -2120,24 +2050,6 @@ def suppliers_bills(ask):
 	rows = bill_rows("Purchase Invoice", [b.name for b in found],
 					 note=lambda b: f"Claimed in {b.ai_itc_claimed_in}" if b.ai_itc_status == gst.STATUS_CLAIMED else "Unclaimed")  # fmt: skip
 	return {"total": total_of(rows, HEADS), "rows": rows, "count": len(rows), "title": f"Bills of {_supplier(ask, found)}"}
-
-
-def mark_tdstcs(rows: list) -> list:
-	"""api.tdstcs: rows[].drill {portal, books} (each when known; the totals columns open the same), operators[].drill
-	{sales_value, credit}."""
-	for r in rows:
-		r["drill"] = {}
-		if r.get("portal") is not None:
-			r["drill"]["portal"] = drill("tdstcs.portal", r["gstin"], r["period"], kind=r["kind"])
-		if r.get("accounts_set") and (r.get("books") is not None or (r.get("total") or {}).get("books") is not None):
-			r["drill"]["books"] = drill("tdstcs.books", r["gstin"], r["period"], kind=r["kind"])
-		for operator in r.get("operators") or []:
-			operator["drill"] = {"sales_value": drill("tdstcs.operator", r["gstin"], r["period"], etin=operator["etin"],
-													  field="sales_value")}  # fmt: skip
-			if operator.get("credit") is not None:
-				operator["drill"]["credit"] = drill("tdstcs.operator", r["gstin"], r["period"], etin=operator["etin"],
-													field="credit")  # fmt: skip
-	return rows
 
 
 def mark_isd(result: dict) -> dict:

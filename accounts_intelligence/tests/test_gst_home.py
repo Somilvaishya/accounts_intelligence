@@ -1,5 +1,5 @@
 """Tests for Home and Compare (round 5, backend H): home's ERP / GST portal / IMS figures equal what the existing pages
-show, needs_you counts equal the rows and issues behind them (TDS / TCS left out), and the Compare grid (purchases,
+show, needs_you counts equal the rows and issues behind them, and the Compare grid (purchases,
 sales, reversals) with its match categories, filters, supplier grouping and cap."""
 
 from unittest.mock import patch
@@ -289,17 +289,19 @@ class TestNeedsYou(HomeCase):
 						"username": "t", "auth_token": "x", "session_expiry": add_to_date(now_datetime(), hours=3)}).db_insert()  # fmt: skip
 		self.assertIsNone(self.need(home.home(COMPANY_GSTIN, self.period), "otp"))
 
-	def test_tds_tcs_left_out(self):
-		from accounts_intelligence.gst import issues
+	def test_home_verdict_is_the_overviews(self):
+		"""TDS / TCS left the GST system (owner, 2026-12-12): Home leaves no code out, so its verdict is the one every
+		other page shows, and every red issue and data item counts."""
+		from accounts_intelligence.gst import issues, verdict
 
 		fake = [issues.normalise({"code": c, "area": a, "gstin": COMPANY_GSTIN, "period": self.period, "message": c,
 								  "action": c, "severity": "red"})
-				for c, a in (("T1", "tdstcs"), ("T2", "tdstcs"), ("D13", "data"), ("D11", "data"), ("L1", "liability"))]  # fmt: skip
+				for c, a in (("D11", "data"), ("D12", "data"), ("L1", "liability"))]  # fmt: skip
 		with patch("accounts_intelligence.gst.cache.issues_of", return_value={COMPANY_GSTIN: fake}):
 			result = home.home(COMPANY_GSTIN, self.period)
-		self.assertEqual(self.need(result, "data_missing")["count"], 1)  # D11 only
-		self.assertEqual(self.need(result, "issues")["count"], 1)  # L1 only
-		self.assertNotIn("TDS", " ".join(f"{i['title']} {i['detail']}" for i in result["needs_you"]))
+			self.assertEqual(result["verdict"]["summary"], verdict.verdict(COMPANY_GSTIN)["summary"])
+		self.assertEqual(self.need(result, "data_missing")["count"], 2)
+		self.assertEqual(self.need(result, "issues")["count"], 1)
 
 	def test_autopilot_errors_with_run_again(self):
 		failing = {**home.autopilot_status(COMPANY_GSTIN), "errors": ["IMS upload failed: portal refused"]}
@@ -515,6 +517,13 @@ class TestRefinements(HomeCase):
 		ours = next(g for g in grouped if g["party_gstin"] == SUPPLIER_GSTIN)
 		self.assertIsNotNone(ours["last_followup"])
 		self.assertIn("gstr1_filed", ours)
+		[log] = frappe.get_all(compare.LOG, filters={"reference_doctype": "Supplier"}, fields=["name", "action", "documents"],
+							   order_by="creation desc", limit=1)  # fmt: skip
+		self.assertEqual((log.action, frappe.parse_json(log.documents)), ("Follow-up", ["_Test Registered Supplier"]))
+		# a follow-up logged before it had an action of its own (action IMS on the Supplier) still reads back
+		frappe.db.delete(compare.LOG, {"reference_doctype": "Supplier", "name": ["!=", log.name]})
+		frappe.db.set_value(compare.LOG, log.name, "action", "IMS")
+		self.assertIn("_Test Registered Supplier", compare.last_followups({"_Test Registered Supplier"}))
 		with self.assertRaises(frappe.ValidationError):  # nothing of that supplier missing
 			api.supplier_followup(COMPANY_GSTIN, "24AAACR5055K1Z5", self.period)
 

@@ -31,10 +31,11 @@ def _status(red, missing, amber) -> str:
 
 
 def _areas_of(data) -> dict:
-	"""{area: {"red", "amber", "explained"}} of a stored row: what the site sent, or for an older site its own
-	counts as ITC claims'."""
+	"""{area: {"red", "amber", "explained"}} of a stored row: what the site sent of the known areas (a row stored before
+	an area was retired, as TDS / TCS on 2026-12-12, may still carry it), or for an older site its own counts as ITC
+	claims'."""
 	if data.get("areas") is not None:
-		return data["areas"]
+		return {area: counts for area, counts in data["areas"].items() if area in AREAS}
 	return {"itc": {k: data.get(k, 0) for k in ZERO}}
 
 
@@ -104,7 +105,7 @@ def grid(latest: str | None = None, area: str | None = None) -> dict:
 			"claimed": data["claimed"],
 			"unclaimed": data["unclaimed"],
 			"tie": data.get("tie"),
-			**({"areas": data["areas"]} if data.get("areas") is not None else {}),
+			**({"areas": _areas_of(data)} if data.get("areas") is not None else {}),
 			"gstr1": data.get("gstr1"),
 			"gstr3b": data.get("gstr3b"),
 			"reversals_due": data.get("reversals_due"),  # None from an older site: not known

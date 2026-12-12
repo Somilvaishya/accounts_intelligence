@@ -76,13 +76,11 @@ def _draft_reversals(gstins) -> int:
 	return frappe.db.count(DOCTYPE, {"gstin": ["in", list(gstins)], "rule": ["in", [RULE_42, RULE_43]], "status": DRAFT})
 
 
-def work_out(gstin: str | None = None, leave_out=()) -> dict:
-	"""leave_out: issue codes not counted (Home leaves TDS / TCS out: T1, T2, D13)."""
+def work_out(gstin: str | None = None) -> dict:
 	from accounts_intelligence.gst import cache, views
 
 	gstins = views._gstins(gstin)
 	found = [i for items in cache.issues_of(gstins).values() for i in items] if gstins else []
-	found = [i for i in found if i["code"] not in leave_out]
 	own = {"gstin": gstin} if gstin else {}
 	many = len(gstins) > 1
 	lines, phrases = [], []

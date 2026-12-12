@@ -1,7 +1,6 @@
 """Home (round 5, plan "Home and Compare"): is GST in order; ERP vs GST portal vs IMS for one return period at a glance;
 the few things that need a person (autopilot does the rest); the period's buckets, header and alerts. Every figure is
-read from the code the existing page reads it from (nothing is worked out another way); TDS / TCS is left out (owner,
-2026-12-12: it moves to a system of its own). Nothing here writes.
+read from the code the existing page reads it from (nothing is worked out another way). Nothing here writes.
 
 compare rows (amounts are tax: IGST + CGST + SGST + cess; "na" when the comparison does not apply yet, "unknown" when
 a side should be here and is not, never 0):
@@ -25,7 +24,6 @@ from accounts_intelligence.gst import compare, periods, red, tieout
 
 RED, AMBER = "red", "amber"
 HEADS = red.HEADS
-LEFT_OUT = frozenset({"T1", "T2", "D13"})  # TDS / TCS (owner, 2026-12-12)
 COVERED = frozenset({"R6", "R7", "R8", "V1", "V3", "V4"})  # issues another needs-you item lists
 DUE_SOON = 5  # days
 DID = ("linked", "accepted", "uploaded", "claimed", "drafts")
@@ -402,8 +400,8 @@ def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls) -> list[
 						   RED if any(r.get("severity") == RED for r in due) else AMBER,
 						   "Due and not drafted: " + ", ".join(sorted({r["rule"] for r in due})) + ".", None,
 						   _link("reversals", gstin=gstin, state="due")))  # fmt: skip
-	issues = [i for i in found if i["area"] not in ("data", "tdstcs") and i["code"] not in LEFT_OUT | COVERED
-			  and not i["explained"] and i["severity"] == RED]  # fmt: skip
+	issues = [i for i in found if i["area"] != "data" and i["code"] not in COVERED and not i["explained"]
+			  and i["severity"] == RED]  # fmt: skip
 	if issues:
 		codes = {}
 		for i in issues:
@@ -411,7 +409,7 @@ def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls) -> list[
 		items.append(_need("issues", f"{_plural(len(issues), 'red issue')} to fix or explain", len(issues), None, RED,
 						   ", ".join(f"{c} ({n})" for c, n in sorted(codes.items())) + ".", None,
 						   _link("issues", gstin=gstin)))  # fmt: skip
-	data = [i for i in found if i["area"] == "data" and i["code"] not in LEFT_OUT | {"D8", "D2"}
+	data = [i for i in found if i["area"] == "data" and i["code"] not in ("D8", "D2")
 			and not (i["code"] == "D6" and i["gstin"] in otp)]  # fmt: skip
 	if data:
 		codes = {}
@@ -427,12 +425,10 @@ def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls) -> list[
 
 def autopilot_takes(gstin: str, names) -> set[str]:
 	"""The IMS documents (of names) the autopilot accepts on its next run, by its own rule (autopilot._accept's selection
-	and _not_exact): "No Action" here and on the portal, an invoice or debit note of B2B / CDNR, no amendment, no
-	declaration waiting, linked to one submitted B2B bill under control that matches it exactly, not deferred for
-	another reason, its IMS period open, the guards allowing."""
-	from collections import Counter
-
-	from accounts_intelligence.gst import autopilot, bills, ims
+	and autopilot.exact_documents): "No Action" here and on the portal, an invoice or debit note of B2B / CDNR, no
+	amendment, no declaration waiting, linked to one submitted B2B bill under control that matches it exactly, not
+	deferred for another reason, its IMS period open, the guards allowing."""
+	from accounts_intelligence.gst import autopilot
 
 	docs = [
 		d
@@ -442,16 +438,7 @@ def autopilot_takes(gstin: str, names) -> set[str]:
 		if (d.previous_ims_action or "No Action") == "No Action" and d.classification in autopilot.ACCEPT_CLASSES
 		and d.doc_type in autopilot.ACCEPT_TYPES and not d.is_amended and not d.is_declaration_pending_upload
 	]
-	if not docs:
-		return set()
-	linked = list({d.link_name for d in docs})
-	found, taxable = bills.load(autopilot.PI, linked), autopilot._taxable(linked)
-	links = Counter(frappe.get_all(compare.INWARD, filters={"link_doctype": autopilot.PI, "link_name": ["in", linked]},
-								   pluck="link_name"))  # fmt: skip
-	refusals, tolerance = ims._refusals(gstin, docs, "Accepted"), gst.tolerance()
-	with periods.cached():
-		return {d.name for d in docs
-				if not autopilot._not_exact(gstin, d, found.get(d.link_name), taxable, links, refusals, tolerance)}  # fmt: skip
+	return {d.name for d in autopilot.exact_documents(gstin, docs)}
 
 
 def _left_why(row) -> str:
@@ -580,10 +567,7 @@ def home(gstin: str | None = None, period: str | None = None) -> dict:
 	if not periods.is_valid(period):
 		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
 	enabled = gst.enabled()
-	verdict = breakup.mark_verdict(
-		cache.get("verdict_home", gstin, (), lambda: answer.work_out(gstin, leave_out=LEFT_OUT))
-		if enabled else answer.verdict(gstin), gstin,
-	)  # fmt: skip
+	verdict = breakup.mark_verdict(answer.verdict(gstin), gstin)
 	own, rgs = views._gstins(gstin), compare.return_gstins(gstin)
 	status = autopilot_status(gstin)
 	note = None
@@ -593,7 +577,7 @@ def home(gstin: str | None = None, period: str | None = None) -> dict:
 			  "buckets": [], "header": None, "alerts": []}  # fmt: skip
 	if not enabled:
 		return result
-	found = [i for items in cache.issues_of(own).values() for i in items if i["code"] not in LEFT_OUT] if own else []
+	found = [i for items in cache.issues_of(own).values() for i in items] if own else []
 	pulls = bool(cint(frappe.db.get_single_value(gst.SETTINGS, "gst_pull_enabled")))
 	page_rows, grid, parts = [], {"purchases": [], "sales": [], "reversals": []}, {}
 	with periods.cached():

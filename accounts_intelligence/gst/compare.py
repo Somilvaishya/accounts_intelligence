@@ -65,9 +65,10 @@ PRESETS = {
 	"reversal_due": ("reversals", ("warning", "due", "draft"), None),
 }  # fmt: skip
 TONES = {"red": 0, "amber": 1, "ok": 2}
-# A follow-up is matching work: logged as an IMS action on the Supplier (no GST Log action of its own while agent A
-# owns the log's options; nothing else logs IMS on a Supplier)
-FOLLOWUP_ACTION = "IMS"
+# A supplier follow-up's GST Log action, on the Supplier. Follow-ups logged before it had one (to 2026-12-12) carry
+# action IMS on the Supplier (nothing else logs IMS on a Supplier): last_followups reads both.
+FOLLOWUP_ACTION = "Follow-up"
+FOLLOWUP_ACTIONS = (FOLLOWUP_ACTION, "IMS")
 FIELDS = [
 	"name", "company_gstin", "supplier_gstin", "supplier_name", "bill_no", "bill_date", "doc_type", "classification",
 	"return_period_2b", "sup_return_period", "igst", "cgst", "sgst", "cess", "taxable_value", "itc_availability",
@@ -669,7 +670,7 @@ def counts(rows) -> dict:
 def last_followups(names) -> dict:
 	"""{supplier: when it was last sent its missing-in-2B list} from the GST Log."""
 	found = {}
-	for log in frappe.get_all(LOG, filters={"action": FOLLOWUP_ACTION, "reference_doctype": "Supplier"},
+	for log in frappe.get_all(LOG, filters={"action": ["in", list(FOLLOWUP_ACTIONS)],"reference_doctype": "Supplier"},
 							  fields=["documents", "creation"], order_by="creation desc"):  # fmt: skip
 		for name in frappe.parse_json(log.documents or "[]") or []:
 			if name in names and name not in found:
@@ -809,7 +810,7 @@ def _email(supplier: str) -> str | None:
 
 def followup(gstin: str, supplier_gstin: str, period: str) -> dict:
 	"""E-mail the supplier its bills missing in GSTR-2B of the period (document, date, taxable, tax) at its primary
-	contact, and log it (a GST Log row of action IMS on the Supplier, read back as last_followup)."""
+	contact, and log it (a GST Log row of action Follow-up on the Supplier, read back as last_followup)."""
 	from accounts_intelligence.gst import register
 
 	rows = [r for r in purchase_rows(gstin, period) if r["status"] == "missing_in_2b" and r["party_gstin"] == supplier_gstin]

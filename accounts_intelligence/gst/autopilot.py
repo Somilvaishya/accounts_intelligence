@@ -402,6 +402,28 @@ def _not_exact(gstin, d, bill, taxable, links, refusals, tolerance) -> str | Non
 	return refusals.get(d.name)
 
 
+def exact_documents(gstin: str, docs) -> list:
+	"""The documents of docs (GST Inward Supply rows with INWARD_FIELDS, each linked to a Purchase Invoice) whose bill
+	matches them exactly, the guards allowing: what the autopilot accepts on its own (_not_exact says why not). Reads
+	only; Home asks it what the autopilot will take."""
+	docs = list(docs)
+	if not docs:
+		return []
+	names = list({d.link_name for d in docs})
+	found = bills.load(PI, names)
+	taxable = _taxable(names)
+	links = Counter(
+		frappe.get_all(INWARD, filters={"link_doctype": PI, "link_name": ["in", names]}, pluck="link_name")
+	)
+	refusals = ims._refusals(gstin, docs, "Accepted")
+	tolerance = gst.tolerance()
+	with periods.cached():
+		return [
+			d for d in docs
+			if not _not_exact(gstin, d, found.get(d.link_name), taxable, links, refusals, tolerance)
+		]  # fmt: skip
+
+
 def _accept(gstin, result, skipped, dry_run):
 	docs = [
 		d
@@ -418,21 +440,7 @@ def _accept(gstin, result, skipped, dry_run):
 		and not d.is_declaration_pending_upload
 		and d.name not in skipped["accept"]
 	]
-	if not docs:
-		return
-	names = list({d.link_name for d in docs})
-	found = bills.load(PI, names)
-	taxable = _taxable(names)
-	links = Counter(
-		frappe.get_all(INWARD, filters={"link_doctype": PI, "link_name": ["in", names]}, pluck="link_name")
-	)
-	refusals = ims._refusals(gstin, docs, "Accepted")
-	tolerance = gst.tolerance()
-	exact = []
-	with periods.cached():
-		for d in docs:
-			if not _not_exact(gstin, d, found.get(d.link_name), taxable, links, refusals, tolerance):
-				exact.append(d)
+	exact = exact_documents(gstin, docs)
 	if not exact:
 		return
 	done = set(ims.act(gstin, [d.name for d in exact], "Accepted")["done"])
