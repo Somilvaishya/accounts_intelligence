@@ -104,10 +104,10 @@ class TestHomeCompareRows(HomeCase):
 		self.assertLessEqual(STATUS_KEYS, set(result["autopilot"]))
 		self.assertEqual(set(result["autopilot"]["did"]), {"linked", "accepted", "uploaded", "claimed", "drafts"})
 
-	def test_default_period_is_the_last_month_over(self):
-		from accounts_intelligence.gst import periods
-
-		self.assertEqual(home.home(COMPANY_GSTIN)["period"], periods.shift(this_period(), -1))
+	def test_default_period_is_the_open_month_so_home_reads_as_of_today(self):
+		"""Owner 2026-12-12 (no numbers that disagree on one screen): the verdict on Home is as of today, so by default
+		everything else on Home is open up to today too (the open month); an earlier month can be picked."""
+		self.assertEqual(home.home(COMPANY_GSTIN)["period"], this_period())
 
 	def test_purchases_equal_table4_the_ims_page_and_gstr2b(self):
 		exact = self.bill(claimed=True)

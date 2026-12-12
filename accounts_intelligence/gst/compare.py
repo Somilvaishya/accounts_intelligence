@@ -121,8 +121,9 @@ def return_gstins(gstin=None) -> list[str]:
 
 
 def default_period() -> str:
-	"""The last month that is over: the return being worked on."""
-	return periods.shift(periods.latest_open_period(), -1)
+	"""The open month: Home and Compare read "open up to today" by default, as the verdict on Home does (owner
+	2026-12-12: no numbers that disagree on one screen); an earlier month can be picked."""
+	return periods.latest_open_period()
 
 
 # ── purchases ───────────────────────────────────────────────────────────────
