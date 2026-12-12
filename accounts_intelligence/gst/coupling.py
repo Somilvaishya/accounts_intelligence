@@ -80,7 +80,8 @@ def _filter(updates, doctype):
 			return updates
 		names = set().union(*updates.values())
 		rows = bills.load(doctype, names)
-		controlled = {name for name, row in rows.items() if bills.is_controlled(doctype, row)}
+		with periods.cached():  # the company's GSTINs read once (is_controlled)
+			controlled = {name for name, row in rows.items() if bills.is_controlled(doctype, row)}
 		if not controlled:
 			return updates
 		return {

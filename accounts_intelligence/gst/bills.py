@@ -196,12 +196,15 @@ def row_3b(doctype: str, row) -> str:
 
 
 def is_controlled(doctype: str, row) -> bool:
-	"""The register decides this bill's claim, and India Compliance's ITC Claim Period follows it."""
+	"""The register decides this bill's claim, and India Compliance's ITC Claim Period follows it: a claimable bill of
+	the site company, not an opening entry, whose company GSTIN is one of the company's own (round 3, R5: a blank one,
+	or another PAN's GSTIN on a company address, is left to India Compliance)."""
 	return (
 		row.get("cls") in CLAIMABLE
 		and (row.get("is_opening") or "No") != "Yes"
 		and row.get("company") == gst.site_company()
 		and gst.enabled()
+		and gst.is_own_gstin(row.get("company_gstin"))
 	)
 
 

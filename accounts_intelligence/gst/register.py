@@ -123,7 +123,7 @@ def unclaim(doctype: str, names) -> dict:
 	done, refused = [], {}
 	for name in names:
 		row = rows.get(name)
-		reason = _not_found_or_forbidden(row, name, allowed) or chain.unclaim_refusal(row)
+		reason = _not_controlled(doctype, row, name, allowed) or chain.unclaim_refusal(row)
 		if reason:
 			refused[name] = reason
 		else:
@@ -237,7 +237,8 @@ def _not_controlled(doctype, row, name, allowed) -> str | None:
 		return reason
 	if row.cls in bills.CLAIMABLE and not bills.is_controlled(doctype, row):
 		return _(
-			"{0} is not under GST claim control (another company, an opening entry, or control is off)."
+			"{0} is not under GST claim control (another company, an opening entry, a company GSTIN that is blank or "
+			"of another PAN, or control is off)."
 		).format(name)
 	return None
 

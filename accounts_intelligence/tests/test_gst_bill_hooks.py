@@ -157,3 +157,33 @@ class TestBillHooks(GSTTestCase):
 		pi.ai_itc_defer_note = "checked"
 		pi.save()
 		self.assertEqual(frappe.db.get_value("Purchase Invoice", pi.name, "ai_itc_defer_note"), "checked")
+
+	def test_a_bill_of_a_gstin_not_the_companys_is_left_to_india_compliance(self):
+		"""Round 3, R5 (KGO: 9 GSTINs of other PANs on company addresses): the register controls only bills whose
+		company GSTIN is one of the company's own; others keep India Compliance's ITC Claim Period, are not swept, and
+		claim / unclaim refuse them."""
+		from accounts_intelligence.gst import bills, coupling
+		from accounts_intelligence.tests.gst_helpers import SUPPLIER_GSTIN
+
+		pi = self.make_pi()
+		row = bills.load("Purchase Invoice", [pi.name])[pi.name]
+		self.assertTrue(bills.is_controlled("Purchase Invoice", row))
+		for gstin in (SUPPLIER_GSTIN, "", None):
+			row.company_gstin = gstin
+			self.assertFalse(bills.is_controlled("Purchase Invoice", row), gstin)
+		# a new bill of that GSTIN: India Compliance's period kept, not made Unclaimed / Deferred
+		doc = frappe.get_doc("Purchase Invoice", pi.name)
+		doc.company_gstin, doc.ai_itc_status, doc.itc_claim_period = SUPPLIER_GSTIN, None, "112026"
+		from accounts_intelligence.gst import bill_hooks
+
+		bill_hooks.validate(doc)
+		self.assertEqual((doc.ai_itc_status, doc.itc_claim_period), (None, "112026"))
+		# a submitted one: not swept, claim and unclaim refused
+		frappe.db.set_value(
+			"Purchase Invoice", pi.name, {"company_gstin": SUPPLIER_GSTIN, "itc_claim_period": "112026"}
+		)
+		self.assertNotIn(pi.name, coupling.sweep()["fixed"])
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", pi.name, "itc_claim_period"), "112026")
+		self.assertIn("not under GST claim control", register.claim("Purchase Invoice", [pi.name], this_period())["refused"][pi.name])
+		frappe.db.set_value("Purchase Invoice", pi.name, {"ai_itc_status": "Claimed", "ai_itc_claimed_in": "112026"})
+		self.assertIn("not under GST claim control", register.unclaim("Purchase Invoice", [pi.name])["refused"][pi.name])

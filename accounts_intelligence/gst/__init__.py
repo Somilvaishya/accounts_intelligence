@@ -120,6 +120,24 @@ def company_gstins(company: str) -> list[str]:
 	return [g for g in address_gstins(company) if not pan or _pan_of(g) == pan]
 
 
+def is_own_gstin(gstin: str | None) -> bool:
+	"""The GSTIN is one of the site company's own (company_gstins): not blank, not another PAN's. Read once inside a
+	periods.cached() block (bulk work), else each time."""
+	if not gstin:
+		return False
+	from accounts_intelligence.gst import periods
+
+	cache = periods._cache()
+	key = ("own_gstins",)
+	if cache is not None and key in cache:
+		own = cache[key]
+	else:
+		own = set(company_gstins(site_company()))
+		if cache is not None:
+			cache[key] = own
+	return gstin in own
+
+
 def foreign_gstins(company: str) -> list[dict]:
 	"""GSTINs on the company's addresses that belong to another PAN, with the addresses carrying them."""
 	pan = company_pan(company)
