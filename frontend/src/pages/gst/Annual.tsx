@@ -149,7 +149,7 @@ export default function Annual() {
               ))}
               <h2 className="pt-2 text-lg font-semibold tracking-tight">GSTR-9C</h2>
               {GSTR9C.map(([key, title]) => (
-                <Table key={`9c-${key}`} title={title} lines={d.gstr9c[key]} openFirst tolerance={d.tolerance ?? 1} canEdit={!!boot.can_explain} onEdit={(line, cols) => setDialog({ kind: "edit", line, cols })} />
+                <Table key={`9c-${key}`} title={title} form="GSTR-9C" lines={d.gstr9c[key]} openFirst tolerance={d.tolerance ?? 1} canEdit={!!boot.can_explain} onEdit={(line, cols) => setDialog({ kind: "edit", line, cols })} />
               ))}
               </>}
             </div>
@@ -252,8 +252,10 @@ function Checks({ items, complete, boot, onDialog }: { items: RedItem[]; complet
   );
 }
 
-function Table({ title, lines, openFirst, canEdit, onEdit, tolerance }: {
+function Table({ title, form = "GSTR-9", lines, openFirst, canEdit, onEdit, tolerance }: {
   title: string; lines: AnnualLine[] | undefined; openFirst?: boolean; canEdit: boolean; onEdit: (line: AnnualLine, cols: readonly Col[]) => void;
+  /** The return the lines are of, named in a figure's drill-down: GSTR-9 or GSTR-9C. */
+  form?: "GSTR-9" | "GSTR-9C";
   /** The server's tolerance: an unreconciled line within it is not flagged. */
   tolerance: number;
 }) {
@@ -303,7 +305,7 @@ function Table({ title, lines, openFirst, canEdit, onEdit, tolerance }: {
                     {shown.map((c) => (
                       <td key={c} className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${l[c] == null ? "text-ink-3" : off && Math.abs(l[c] ?? 0) > tolerance ? "font-semibold text-rose-700 dark:text-rose-400" : l[c] ? "" : "text-ink-3"}`}>
                         {l[c] == null ? <span className="text-[11px] text-amber-700 dark:text-amber-400" title={NOT_KNOWN}>not known</span>
-                          : l[c] && drillOf(l.drill, "amounts") ? <Figure drill={drillOf(l.drill, "amounts")} shown={l} label={`GSTR-9 ${l.key} ${COL_LABEL[c]}`}>{amount(l[c])}</Figure>
+                          : l[c] && drillOf(l.drill, "amounts") ? <Figure drill={drillOf(l.drill, "amounts")} shown={l} label={`${form} ${l.key} ${COL_LABEL[c]}`}>{amount(l[c])}</Figure>
                             : amount(l[c])}
                       </td>
                     ))}

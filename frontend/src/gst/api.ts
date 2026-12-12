@@ -1165,6 +1165,18 @@ export const matchUnlink = (inward: string) => call<{ message: string }>(m("matc
 // Portal calls: each reaches the GST portal through India Compliance. Only ever on a person's click.
 export const pullNow = (gstin: string) => call<null>(m("pull_now"), { gstin }, true);
 export const regenerate2b = (gstin: string, period: string) => call<null>(m("regenerate_2b"), { gstin, period }, true);
+/** Whether Regenerate 2B may go now, and why not: read live, without a portal call. */
+export interface Regenerate2bCheck {
+  ok: boolean;
+  /** Why not, in words (null when it may). */
+  why: string | null;
+  /** The month asked about; without one, the newest month that can be regenerated now (null: none). */
+  period: string | null;
+  /** Asked without a month: every GSTR-2B month from the GST start period, newest first. */
+  months?: { period: string; ok: boolean; why: string | null }[];
+}
+export const regenerate2bCheck = (gstin: string, period?: string) =>
+  call<Regenerate2bCheck>(m("regenerate_2b_check"), { gstin, period });
 export const requestOtp = (gstin: string) => call<unknown>(m("request_otp"), { gstin }, true);
 export const authenticateOtp = (gstin: string, otp: string) => call<unknown>(m("authenticate_otp"), { gstin, otp }, true);
 /** Send the IMS decisions made here to the portal. */
@@ -1180,6 +1192,8 @@ export interface AutopilotDid {
   uploaded: number;
   claimed: number;
   drafts: number;
+  /** GSTR-2B regenerations asked for after the portal processed its IMS upload (a server before them: absent). */
+  regenerated?: number;
 }
 
 export interface AutopilotStatus {
@@ -1202,7 +1216,7 @@ export interface AutopilotAction {
   name: string;
   /** ISO datetime. */
   at: string | null;
-  /** link, accept, upload, claim, draft, error. */
+  /** link, accept, upload, claim, draft, regenerate, error. */
   kind: string | null;
   /** The log's action, such as "Claim", "IMS Action". */
   action: string;
@@ -1225,6 +1239,9 @@ export interface AutopilotRunOne extends AutopilotDid {
   session: boolean;
   /** Why nothing was uploaded, or null. */
   upload: string | null;
+  /** The GSTR-2B regeneration after a processed upload: "done", "would regenerate <period>", "nothing to
+   * regenerate", or why it waits (pulls off, no session, one still pending); null when none was due. */
+  regenerate?: string | null;
   errors: Record<string, string>;
   /** Another run holds the GSTIN: nothing was done for it. */
   busy?: boolean | string | null;
@@ -1267,8 +1284,9 @@ export async function getAutopilotLog(gstin: string | undefined, start: number, 
       gstin: typeof details.gstin === "string" ? details.gstin : null, period: typeof row.period === "string" ? row.period : null,
       documents: parse<string[]>(row.documents, []), count: Number(row.document_count) || 0,
       message: typeof row.message === "string" ? row.message : null, undone,
-      undo_ok: undone || kind === "upload" || kind === "error" ? false : null,
-      why: undone ? "Undone." : kind === "upload" ? "An upload cannot be taken back: it is on the portal." : null,
+      undo_ok: undone || kind === "upload" || kind === "error" || kind === "regenerate" ? false : null,
+      why: undone ? "Undone." : kind === "upload" ? "An upload cannot be taken back: it is on the portal."
+        : kind === "regenerate" ? "A GSTR-2B regeneration cannot be taken back: the portal makes it." : null,
     };
   });
 }

@@ -5,6 +5,7 @@ A quarterly filer's 3B period is the quarter's last month; India Compliance keep
 its GST Return Log rows, and the filing status of each 3B there too.
 """
 
+import calendar
 import datetime
 import re
 from contextlib import contextmanager
@@ -34,6 +35,11 @@ def to_date(period: str):
 
 def shift(period: str, months: int) -> str:
 	return period_of(add_months(to_date(period), months))
+
+
+def month_label(period: str) -> str:
+	"""Nov 2026 for 112026 (anything else as it is)."""
+	return f"{calendar.month_abbr[int(period[:2])]} {period[2:]}" if is_valid(period) else str(period or "")
 
 
 def fy_periods(period: str) -> list[str]:

@@ -7,13 +7,15 @@ import frappe
 from frappe.utils import add_days, add_to_date, now_datetime
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import api, pull, stamps
+from accounts_intelligence.gst import api, periods, pull, stamps
 from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase, this_period
 from accounts_intelligence.tests.test_gst_tieout import retsum
 
 GSTR2 = "india_compliance.gst_india.utils.gstr_2"
 RETURNS = "india_compliance.gst_india.api_classes.taxpayer_returns"
 STATUS = "Accounts Intelligence GSTIN Status"
+# a GSTR-2B the portal has generated (on the 14th of last month) whose GSTR-3B is not filed: one that can be regenerated
+OUT = periods.shift(this_period(), -2)
 
 
 class PullCase(GSTTestCase):
@@ -258,14 +260,14 @@ class TestPull(PullCase):
 		api2b = m["api2b"].return_value
 		api2b.regenerate.return_value = frappe._dict(reference_id="REF1")
 		with stack:
-			pull.regenerate_2b(COMPANY_GSTIN, this_period())
+			pull.regenerate_2b(COMPANY_GSTIN, OUT)
 			self.assertEqual(frappe.db.get_value(STATUS, COMPANY_GSTIN, "regen_reference"), "REF1")
 			api2b.generation_status.return_value = frappe._dict(status_cd="IP")
 			pull.poll_regenerations()
 			m["gstr2b"].assert_not_called()
 			api2b.generation_status.return_value = frappe._dict(status_cd="P")
 			pull.poll_regenerations()
-		m["gstr2b"].assert_called_once_with(COMPANY_GSTIN, [this_period()])
+		m["gstr2b"].assert_called_once_with(COMPANY_GSTIN, [OUT])
 		self.assertFalse(frappe.db.get_value(STATUS, COMPANY_GSTIN, "regen_reference"))
 
 	def test_regenerate_gives_up_after_35_minutes(self):
@@ -275,7 +277,7 @@ class TestPull(PullCase):
 		api2b.regenerate.return_value = frappe._dict(reference_id="REF1")
 		api2b.generation_status.return_value = frappe._dict(status_cd="IP")
 		with stack:
-			pull.regenerate_2b(COMPANY_GSTIN, this_period())
+			pull.regenerate_2b(COMPANY_GSTIN, OUT)
 			frappe.db.set_value(
 				STATUS, COMPANY_GSTIN, "regen_requested_on", add_to_date(now_datetime(), minutes=-40)
 			)
@@ -334,7 +336,7 @@ class TestPullRoundTwo(PullCase):
 		api2b = m["api2b"].return_value
 		api2b.regenerate.return_value = frappe._dict(reference_id="REF1")
 		with stack:
-			pull.regenerate_2b(COMPANY_GSTIN, this_period())
+			pull.regenerate_2b(COMPANY_GSTIN, OUT)
 			frappe.db.set_single_value(gst.SETTINGS, "gst_pull_enabled", 0)
 			pull.poll_regenerations()
 		api2b.generation_status.assert_not_called()

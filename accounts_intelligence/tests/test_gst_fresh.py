@@ -760,6 +760,8 @@ LIVE = {
 	# the bill drawer, a supplier document's candidates and a fix suggestion: one record or period, read just before
 	# a write (link, apply_fix), cheap; the boot: the user's own rights; downloads
 	"dashboard_boot", "bill_detail", "match_candidates", "fix_suggestion", "annual_csv", "breakup_csv",
+	# whether Regenerate 2B may go: the portal session runs out by the minute
+	"regenerate_2b_check",
 }  # fmt: skip
 # Cached answers whose figures a confirmation shows right before a write (live=1 works them out in the request):
 # Claim all ready (table4), the IMS upload's waiting count (ims_rows), a reversal's or a reclaim's amount (reversals,

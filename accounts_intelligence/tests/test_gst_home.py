@@ -102,7 +102,9 @@ class TestHomeCompareRows(HomeCase):
 			self.assertIn(r["state"], ("ok", "gap", "unknown", "na"))
 			self.assertIn("page", r["link"])
 		self.assertLessEqual(STATUS_KEYS, set(result["autopilot"]))
-		self.assertEqual(set(result["autopilot"]["did"]), {"linked", "accepted", "uploaded", "claimed", "drafts"})
+		self.assertEqual(
+			set(result["autopilot"]["did"]), {"linked", "accepted", "uploaded", "claimed", "drafts", "regenerated"}
+		)
 
 	def test_default_period_is_the_open_month_so_home_reads_as_of_today(self):
 		"""Owner 2026-12-12 (no numbers that disagree on one screen): the verdict on Home is as of today, so by default

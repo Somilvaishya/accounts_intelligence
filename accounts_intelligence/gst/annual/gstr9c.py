@@ -81,86 +81,129 @@ def _range(year: int) -> dict:
 	return {"start": periods.to_date(f"04{year}"), "end": year_end(year)}
 
 
+WHERE = """doc.company_gstin = %(gstin)s and doc.docstatus = 1 and ifnull(doc.is_opening, 'No') = 'No'
+	and doc.posting_date between %(start)s and %(end)s"""
+# one bucket per item: exempt first, then zero-rated, then reverse charge (7E takes each off once)
+EXEMPT = "ifnull(item.gst_treatment, '') in ('Nil-Rated', 'Exempted', 'Non-GST')"
+ZERO = "doc.gst_category in ('SEZ', 'Overseas') and ifnull(doc.is_export_with_gst, 0) = 0"
+BUCKETS = {
+	"7B": f"{EXEMPT}",
+	"7C": f"not ({EXEMPT}) and {ZERO}",
+	"7D": f"not ({EXEMPT}) and not ({ZERO}) and ifnull(doc.is_reverse_charge, 0) = 1",
+}
+TURNOVER_KEYS = ("5A", *BUCKETS)
+
+
 def turnover(gstin: str, year: int) -> dict:
 	"""5A, 7B, 7C and 7D from the books' Sales Invoices of the year (one query each)."""
 	args = {"gstin": gstin, **_range(year)}
-	where = """doc.company_gstin = %(gstin)s and doc.docstatus = 1 and ifnull(doc.is_opening, 'No') = 'No'
-		and doc.posting_date between %(start)s and %(end)s"""
-	whole = frappe.db.sql(f"select sum(doc.base_net_total) from `tabSales Invoice` doc where {where}", args)[0][0]
-	# one bucket per item: exempt first, then zero-rated, then reverse charge (7E takes each off once)
-	exempt = "ifnull(item.gst_treatment, '') in ('Nil-Rated', 'Exempted', 'Non-GST')"
-	zero = "doc.gst_category in ('SEZ', 'Overseas') and ifnull(doc.is_export_with_gst, 0) = 0"
-	parts = frappe.db.sql(
+	whole = frappe.db.sql(f"select sum(doc.base_net_total) from `tabSales Invoice` doc where {WHERE}", args)[0][0]
+	parts = _buckets(args)[0]
+	return {"5A": figures(flt(whole)), **{key: figures(flt(parts[key])) for key in BUCKETS}}
+
+
+def _buckets(args, by_document: bool = False) -> list:
+	"""Sum of the Sales Invoice items' taxable value in each of 7B, 7C, 7D (one row; one per invoice when
+	by_document: name, posting_date)."""
+	sums = ", ".join(f"sum(case when {condition} then item.taxable_value else 0 end) as `{key}`"
+					 for key, condition in BUCKETS.items())  # fmt: skip
+	by = ("doc.name, doc.posting_date, ", "group by doc.name, doc.posting_date order by doc.posting_date, doc.name")
+	return frappe.db.sql(
 		f"""
-		select
-			sum(case when {exempt} then item.taxable_value else 0 end) as exempt,
-			sum(case when not ({exempt}) and {zero} then item.taxable_value else 0 end) as zero_rated,
-			sum(case when not ({exempt}) and not ({zero}) and ifnull(doc.is_reverse_charge, 0) = 1
-				then item.taxable_value else 0 end) as reverse_charge
+		select {by[0] if by_document else ""}{sums}
 		from `tabSales Invoice` doc
 		join `tabSales Invoice Item` item on item.parent = doc.name and item.parenttype = 'Sales Invoice'
-		where {where}
+		where {WHERE}
+		{by[1] if by_document else ""}
 		""",
 		args,
 		as_dict=True,
-	)[0]  # fmt: skip
-	return {
-		"5A": figures(flt(whole)),
-		"7B": figures(flt(parts.exempt)),
-		"7C": figures(flt(parts.zero_rated)),
-		"7D": figures(flt(parts.reverse_charge)),
-	}
+	)  # fmt: skip
 
 
-def rate_lines(gstin: str, year: int) -> list[dict]:
-	"""Table 9's rows from the books: tax per rate of the year's Sales Invoice items with tax (not reverse charge) and
-	of its Purchase Invoice items under reverse charge (the "(RCM)" rows)."""
+def turnover_documents(gstin: str, year: int, key: str) -> list:
+	"""The Sales Invoices behind 5A (each with its net total) or 7B / 7C / 7D (each with its items' taxable value in
+	the bucket, when not nil): [{name, posting_date, taxable}]."""
+	args = {"gstin": gstin, **_range(year)}
+	if key == "5A":
+		return frappe.db.sql(
+			f"""select doc.name, doc.posting_date, doc.base_net_total as taxable from `tabSales Invoice` doc
+			where {WHERE} order by doc.posting_date, doc.name""",
+			args,
+			as_dict=True,
+		)  # fmt: skip
+	return [frappe._dict(name=r.name, posting_date=r.posting_date, taxable=r[key])
+			for r in _buckets(args, by_document=True) if flt(r[key])]  # fmt: skip
+
+
+def rate_key(rate, rcm) -> str:
+	"""The Table 9 line of a rate: 9A–9K by the form, else "9 @<rate>%" ("(RCM)" for reverse charge)."""
+	rate = flt(rate, 3)
+	return (RCM_KEYS if rcm else RATE_KEYS).get(rate) or f"9 @{rate:g}%{' (RCM)' if rcm else ''}"
+
+
+def rate_items(gstin: str, year: int, by_document: bool = False) -> list:
+	"""The items with tax of the year's Sales Invoices (not reverse charge) and Purchase Invoices under reverse charge,
+	per rate (doctype, rcm, ai_rate, taxable, heads), and per document too when by_document (name, posting_date)."""
 	found = []
+	document = "doc.name, doc.posting_date, " if by_document else ""
 	for doctype, rcm in (("Sales Invoice", 0), ("Purchase Invoice", 1)):
 		rows = frappe.db.sql(
 			f"""
-			select round(ifnull(item.igst_rate, 0) + ifnull(item.cgst_rate, 0) + ifnull(item.sgst_rate, 0), 3) as ai_rate,
+			select {document}round(ifnull(item.igst_rate, 0) + ifnull(item.cgst_rate, 0) + ifnull(item.sgst_rate, 0), 3)
+					as ai_rate,
 				sum(item.taxable_value) as taxable, sum(item.igst_amount) as igst, sum(item.cgst_amount) as cgst,
 				sum(item.sgst_amount) as sgst,
 				sum(ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0)) as cess
 			from `tab{doctype}` doc
 			join `tab{doctype} Item` item on item.parent = doc.name and item.parenttype = %(doctype)s
-			where doc.company_gstin = %(gstin)s and doc.docstatus = 1 and ifnull(doc.is_opening, 'No') = 'No'
-				and doc.posting_date between %(start)s and %(end)s and ifnull(doc.is_reverse_charge, 0) = %(rcm)s
+			where {WHERE} and ifnull(doc.is_reverse_charge, 0) = %(rcm)s
 				and (item.igst_amount != 0 or item.cgst_amount != 0 or item.sgst_amount != 0
 					 or ifnull(item.cess_amount, 0) != 0 or ifnull(item.cess_non_advol_amount, 0) != 0)
-			group by ai_rate
+			group by {document}ai_rate
+			{"order by doc.posting_date, doc.name" if by_document else ""}
 			""",
 			{"doctype": doctype, "gstin": gstin, "rcm": rcm, **_range(year)},
 			as_dict=True,
 		)  # fmt: skip
-		merged = {}
 		for row in rows:  # aliases are ai_*: a plain "rate" would group by the item's price column
-			add(merged.setdefault(flt(row.ai_rate, 3), figures(0)), figures(row.taxable, row))
-		for rate, values in merged.items():
-			key = (RCM_KEYS if rcm else RATE_KEYS).get(rate) or f"9 @{rate:g}%{' (RCM)' if rcm else ''}"
-			label = (
-				f"{rate:g}% (reverse charge): the books' bills under reverse charge at this rate"
-				if rcm
-				else f"{rate:g}%: the books' sales at this rate"
-			)
-			found.append({"key": key, "label": label, **values, "source": BOOKS})
+			row.doctype, row.rcm = doctype, rcm
+		found += rows
+	return found
+
+
+def rate_lines(gstin: str, year: int) -> list[dict]:
+	"""Table 9's rows from the books: tax per rate of the year's Sales Invoice items with tax (not reverse charge) and
+	of its Purchase Invoice items under reverse charge (the "(RCM)" rows)."""
+	merged = {}
+	for row in rate_items(gstin, year):
+		add(merged.setdefault((row.rcm, flt(row.ai_rate, 3)), figures(0)), figures(row.taxable, row))
+	found = []
+	for (rcm, rate), values in merged.items():
+		label = (
+			f"{rate:g}% (reverse charge): the books' bills under reverse charge at this rate"
+			if rcm
+			else f"{rate:g}%: the books' sales at this rate"
+		)
+		found.append({"key": rate_key(rate, rcm), "label": label, **values, "source": BOOKS})
 	return sorted(found, key=lambda line: line["key"])
 
 
-def books_itc(gstin: str, year: int) -> dict:
-	"""12A: per head, debits less credits of the year on India Compliance's input tax accounts carrying the GSTIN, leaving
-	out journal entries that debit an output tax account (the set-off of the returns: credit used, not booked)."""
+def itc_entries(gstin: str, year: int, by_voucher: bool = False) -> tuple[dict, list]:
+	"""({input account: head}, the GL entries 12A counts per account, and per voucher too when by_voucher:
+	voucher_type, voucher_no, posting_date): the year's entries of the GSTIN on India Compliance's input tax accounts,
+	journal entries that debit an output tax account left out (the set-off of the returns: credit used, not booked)."""
 	from accounts_intelligence.gst.liability import ledger
 
 	company = gst.site_company()
 	inputs, outputs = ledger.accounts(company, "Input"), ledger.accounts(company, "Output")
-	result = figures()
 	if not inputs:
-		return result
+		return inputs, []
+	voucher = "gle.voucher_type, gle.voucher_no, min(gle.posting_date) as posting_date, " if by_voucher else ""
+	grouped = "gle.voucher_type, gle.voucher_no, " if by_voucher else ""
 	rows = frappe.db.sql(
-		"""
-		select gle.account, sum(gle.debit - gle.credit) as amount
+		f"""
+		select {voucher}gle.account, sum(gle.debit - gle.credit) as amount
 		from `tabGL Entry` gle
 		where gle.company = %(company)s and gle.company_gstin = %(gstin)s and gle.account in %(inputs)s
 			and gle.is_cancelled = 0 and ifnull(gle.is_opening, 'No') = 'No'
@@ -169,11 +212,20 @@ def books_itc(gstin: str, year: int) -> dict:
 				select 1 from `tabJournal Entry Account` jea
 				where jea.parent = gle.voucher_no and jea.parenttype = 'Journal Entry' and jea.account in %(outputs)s
 					and jea.debit > 0))
-		group by gle.account
+		group by {grouped}gle.account
+		{"order by posting_date, gle.voucher_no" if by_voucher else ""}
 		""",
 		{"company": company, "gstin": gstin, "inputs": list(inputs), "outputs": list(outputs) or [""], **_range(year)},
 		as_dict=True,
 	)  # fmt: skip
+	return inputs, rows
+
+
+def books_itc(gstin: str, year: int) -> dict:
+	"""12A: per head, debits less credits of the year on India Compliance's input tax accounts carrying the GSTIN, leaving
+	out journal entries that debit an output tax account (the set-off of the returns: credit used, not booked)."""
+	result = figures()
+	inputs, rows = itc_entries(gstin, year)
 	for row in rows:
 		result[inputs[row.account]] = flt(result[inputs[row.account]] + flt(row.amount), 2)
 	return result
