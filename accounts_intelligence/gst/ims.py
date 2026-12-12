@@ -237,6 +237,9 @@ def download(gstin: str) -> dict:
 	pull._download_ims(gstin)
 	pull._reconcile_ims(gst.site_company(), gstin)
 	register.log("Pull", None, [], message=f"{gstin}: IMS downloaded and matched")
+	from accounts_intelligence.gst import autopilot
+
+	autopilot.after_download(gstin)
 	return {"message": _("IMS of {0} downloaded and matched to bills.").format(gstin)}
 
 

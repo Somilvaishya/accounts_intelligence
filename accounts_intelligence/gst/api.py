@@ -550,6 +550,51 @@ def match_unlink(inward: str) -> dict:
 	return ims.unlink(inward)
 
 
+# ── autopilot (gst/autopilot.py) ────────────────────────────────────────────
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def autopilot_status(gstin: str | None = None) -> dict:
+	"""{"on", "last_run", "did" {linked, accepted, uploaded, claimed, drafts} (today), "otp_needed", "errors", "notes",
+	"pulls_on"}."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import autopilot
+
+	return autopilot.status(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def autopilot_activity(gstin: str | None = None, limit: str | int | None = 100) -> list:
+	"""The autopilot's actions, newest first, each with whether it can be undone (autopilot.activity)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import autopilot
+
+	return autopilot.activity(gstin or None, frappe.utils.cint(limit) or 100)
+
+
+@frappe.whitelist(methods=["POST"])
+def autopilot_undo(log_name: str) -> dict:
+	"""Take back one autopilot action (a GST Log row of source Autopilot) where it still can."""
+	require(ACT_ROLES)
+	from accounts_intelligence.gst import autopilot
+
+	return autopilot.undo(log_name)
+
+
+@frappe.whitelist(methods=["POST"])
+def autopilot_run(gstin: str | None = None) -> dict:
+	"""Run the autopilot now, in the request (every own GSTIN, or one)."""
+	require(ACT_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import autopilot
+
+	return autopilot.run(gstin or None)
+
+
 # ── month close (gst/close.py) ──────────────────────────────────────────────
 
 

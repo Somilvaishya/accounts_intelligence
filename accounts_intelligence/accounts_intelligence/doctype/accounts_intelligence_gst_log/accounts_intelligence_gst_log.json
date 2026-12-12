@@ -12,9 +12,12 @@
   "column_break",
   "user",
   "document_count",
+  "source",
+  "undone",
   "details_section",
   "documents",
-  "message"
+  "message",
+  "details"
  ],
  "fields": [
   {
@@ -23,7 +26,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Action",
-   "options": "Claim\nUnclaim\nDefer\nOpening\nSweep\nBlocked\nIMS\nExplain\nReopen\nPull\nTie-out\nReversal",
+   "options": "Claim\nUnclaim\nDefer\nOpening\nSweep\nBlocked\nIMS\nExplain\nReopen\nPull\nTie-out\nReversal\nAutopilot",
    "read_only": 1,
    "search_index": 1
   },
@@ -33,7 +36,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Result",
-   "options": "Done\nPartly done\nRefused",
+   "options": "Done\nPartly done\nRefused\nFailed",
    "read_only": 1
   },
   {
@@ -86,11 +89,37 @@
    "fieldtype": "Long Text",
    "label": "Message",
    "read_only": 1
+  },
+  {
+   "description": "Autopilot: done by the system itself (gst/autopilot.py); blank: by the user.",
+   "fieldname": "source",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Source",
+   "options": "\nAutopilot",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "undone",
+   "fieldtype": "Check",
+   "label": "Undone",
+   "read_only": 1
+  },
+  {
+   "description": "What the autopilot needs to undo the action (JSON).",
+   "fieldname": "details",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Details",
+   "read_only": 1
   }
  ],
  "in_create": 1,
  "links": [],
- "modified": "2026-12-12 13:00:00.000000",
+ "modified": "2026-12-12 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence GST Log",
