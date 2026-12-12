@@ -162,11 +162,13 @@ class TestTieout(GSTTestCase):
 			tieout.reopen(COMPANY_GSTIN, this_period()).status, "Reopened"
 		)  # unlocked, not re-tied
 		self.assertFalse(chain.is_locked(COMPANY_GSTIN, this_period()))
-		# practice 2: 4A(5) left at the full GSTR-2B, the deferred part reversed in 4B(2)
+		# practice 2: 4A(5) left at the full GSTR-2B, the deferred part reversed in 4B(2); round 3, R8: a reopened
+		# period locks again only when the accountant locks it
 		record = tieout.store_filed(
 			COMPANY_GSTIN, this_period(), retsum(oth=(0, 19, 19, 0), oth_rev=(0, 10, 10, 0))
 		)
-		self.assertEqual(record.status, "Tied")
+		self.assertEqual(record.status, "Reopened")
+		self.assertEqual(api.lock_period(COMPANY_GSTIN, this_period()), "Tied")
 
 	def test_r14_drift_after_lock(self):
 		self.claim()
@@ -193,7 +195,8 @@ class TestTieout(GSTTestCase):
 		self.assertEqual((record.status, record.locked), ("Explained", 1))
 		self.assertTrue(next(i for i in red.items() if i["code"] == "R13")["explained"])
 		api.reopen_period(COMPANY_GSTIN, this_period())
-		self.assertEqual((self.record().status, self.record().locked), ("Gap", 0))
+		self.assertEqual((self.record().status, self.record().locked), ("Reopened", 0))  # round 3, R8
+		self.assertTrue([i for i in red.items() if i["code"] == "R13"])  # its gap is still listed
 
 	def test_d3_awaiting_and_unreadable(self):
 		self.file()
@@ -230,6 +233,30 @@ class TestTieout(GSTTestCase):
 		tieout.reopen(COMPANY_GSTIN, this_period())
 		api.lock_period(COMPANY_GSTIN, this_period())
 		self.assertEqual((self.record().status, self.record().locked), ("Tied", 1))
+
+	def test_a_reopened_period_stays_open_until_the_accountant_locks_it(self):
+		"""Round 3, R8: new filed figures (the pull fetches a reopened period again), a register change and the daily
+		check never lock a period the accountant reopened; Lock again does. A gap meanwhile is R13."""
+		self.claim()
+		self.file()
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 9, 0)))
+		tieout.reopen(COMPANY_GSTIN, this_period())
+		state = lambda: (self.record().status, self.record().locked)  # noqa: E731
+		self.assertEqual(state(), ("Reopened", 0))
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 9, 0)))
+		self.assertEqual(state(), ("Reopened", 0))
+		tieout.check(COMPANY_GSTIN, this_period())  # a register change or the daily check
+		self.assertEqual(state(), ("Reopened", 0))
+		self.assertFalse(chain.is_locked(COMPANY_GSTIN, this_period()))
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 7, 0)))
+		self.assertEqual(state(), ("Reopened", 0))
+		[item] = [i for i in red.items() if i["code"] == "R13"]
+		self.assertEqual(item["amounts"]["sgst"], -2)
+		tieout.store_filed(COMPANY_GSTIN, this_period(), {"error": "something else"})
+		self.assertEqual(state(), ("Reopened", 0))  # unreadable figures keep it reopened too
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 9, 0)))
+		self.assertEqual(api.lock_period(COMPANY_GSTIN, this_period()), "Tied")
+		self.assertEqual(state(), ("Tied", 1))
 
 	def test_manual_figures_do_not_replace_portal_figures(self):
 		self.claim()

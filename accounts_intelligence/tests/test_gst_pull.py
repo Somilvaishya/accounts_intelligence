@@ -97,6 +97,28 @@ class TestPull(PullCase):
 		self.assertTrue(frappe.db.get_value(STATUS, COMPANY_GSTIN, "last_pull"))
 		self.assertEqual(frappe.get_last_doc("Accounts Intelligence GST Log").action, "Pull")
 
+	def test_a_reopened_period_fetched_again_is_not_locked(self):
+		"""Round 3, R8: the pull fetches a reopened period's filed return again; it stays reopened until locked again."""
+		from accounts_intelligence.gst import tieout
+
+		self.session()
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "return_period": "102026",
+			 "filing_status": "Filed", "acknowledgement_number": "AA"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		stack, m = self.mocks()
+		with stack:
+			pull.pull(COMPANY_GSTIN, today="2026-12-20")
+			name = f"{COMPANY_GSTIN}-102026"
+			self.assertEqual(frappe.db.get_value("Accounts Intelligence GST Period", name, "status"), "Tied")
+			tieout.reopen(COMPANY_GSTIN, "102026")
+			frappe.db.set_value("Accounts Intelligence GST Period", name, "last_fetch", None)
+			pull.pull(COMPANY_GSTIN, today="2026-12-20")
+		self.assertEqual(m["api3b"].call_count, 2)  # fetched again
+		self.assertEqual(
+			frappe.db.get_value("Accounts Intelligence GST Period", name, ["status", "locked"]), ("Reopened", 0)
+		)
+
 	def test_fresh_ims_not_downloaded_again_unless_forced(self):
 		self.session()
 		frappe.get_doc(

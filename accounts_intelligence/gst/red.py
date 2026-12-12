@@ -424,7 +424,8 @@ def _documents(ctx) -> list[dict]:
 
 
 def _periods(ctx) -> list[dict]:
-	"""R13 (tie-out gap) and R14 (books changed after the period locked) from the filed-period records."""
+	"""R13 (tie-out gap; of a reopened period too, round 3 R8) and R14 (books changed after the period locked) from the
+	filed-period records."""
 	out = []
 	for doc in frappe.get_all(
 		"Accounts Intelligence GST Period",
@@ -433,7 +434,12 @@ def _periods(ctx) -> list[dict]:
 	):
 		if not ctx.in_scope(doc.period):
 			continue
-		if doc.status in ("Gap", "Explained") and doc.difference:
+		reopened_gap = (
+			doc.status == "Reopened"
+			and doc.difference
+			and any(abs(flt(v)) >= ctx.tolerance for v in json.loads(doc.difference).values())
+		)
+		if (doc.status in ("Gap", "Explained") and doc.difference) or reopened_gap:
 			diff = json.loads(doc.difference)
 			out.append(
 				_item(
