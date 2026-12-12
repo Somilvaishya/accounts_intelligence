@@ -53,6 +53,7 @@ from accounts_intelligence.gst.reversal import (
 	STATE_RECLAIMED,
 	heads,
 	issue,
+	once,
 )
 
 DAYS = 180
@@ -243,17 +244,32 @@ def live_row(rows):
 	return next((r for r in rows or [] if r.status != CANCELLED), None)
 
 
-def work_out(gstins, today=None) -> list[frappe._dict]:
+def work_out(gstins, today=None, ahead: int = 0) -> list[frappe._dict]:
 	"""Every claimed bill of the GSTINs whose day 180 has come and that was not fully paid by then, plus every bill with
 	a standing Rule 37 register row, each with its figures, state and register row. Bills the payment ledger cannot
-	judge come with unpaid None and state None."""
+	judge come with unpaid None and state None. ahead: also the claimed bills whose day 180 comes within that many days
+	after today (a warning; unpaid as known today: as of their day 180, which has not come), every other bill as in the
+	run without it. Inside reversal.once(), read from the day's first run that covers the call."""
 	gstins = list(gstins)
 	if not gstins:
 		return []
 	today = _today(today)
+	runs = getattr(frappe.local, "ai_gst_rule37_runs", None)
+	if runs is not None:
+		for have, day, days, found in runs:
+			if day == today and days >= ahead and set(gstins) <= have:
+				limit = add_days(today, ahead)
+				return [b for b in found if b.gstin in gstins and (b.register or b.day_180 <= limit)]
+	found = _work_out(gstins, today, ahead)
+	if runs is not None:
+		runs.append((frozenset(gstins), today, ahead, found))
+	return list(found)
+
+
+def _work_out(gstins, today, ahead) -> list[frappe._dict]:
 	start = periods.key(gst.start_period())
 	registered = register_rows(gstins)
-	names = set(_claimed(gstins, add_days(today, -DAYS)))
+	names = set(_claimed(gstins, add_days(today, ahead - DAYS)))
 	names |= {bill for bill, rows in registered.items() if live_row(rows)}
 	if not names:
 		return []
@@ -270,7 +286,7 @@ def work_out(gstins, today=None) -> list[frappe._dict]:
 			if not register:
 				if row.cls not in CLASSES or row.row_3b != "OTH" or row.is_reverse_charge or row.is_return:
 					continue
-				if day > today or row.ai_itc_status != gst.STATUS_CLAIMED or row.docstatus != 1:
+				if day > add_days(today, ahead) or row.ai_itc_status != gst.STATUS_CLAIMED or row.docstatus != 1:
 					continue
 			due_in = period_due(row.company_gstin, invoice_date, row.ai_itc_claimed_in)
 			if not register and periods.key(due_in) < start:

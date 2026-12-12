@@ -77,10 +77,24 @@ ITEM_TABLE = {"Purchase Invoice": "Purchase Invoice Item", "Bill of Entry": "Bil
 
 
 def load(doctype: str, names) -> dict[str, frappe._dict]:
-	"""The bills with the fields the register needs, their ITC per head, class and GSTR-3B row."""
+	"""The bills with the fields the register needs, their ITC per head, class and GSTR-3B row. Inside periods.once()
+	(read-only work: Home) each bill is read once, whatever asks for it."""
 	names = list(dict.fromkeys(names or []))
 	if not names:
 		return {}
+	memo = getattr(frappe.local, "ai_gst_once", None)
+	if memo is not None:
+		known, gone = memo.setdefault(("bills", doctype), ({}, set()))
+		wanted = [n for n in names if n not in known and n not in gone]
+		if wanted:
+			found = _load(doctype, wanted)
+			known.update(found)
+			gone.update(n for n in wanted if n not in found)
+		return {n: known[n] for n in names if n in known}
+	return _load(doctype, names)
+
+
+def _load(doctype: str, names: list) -> dict[str, frappe._dict]:
 	columns = set(frappe.get_meta(doctype).get_valid_columns())
 	fields = [f for f in FIELDS if f in columns]
 	rows = frappe.get_all(doctype, filters={"name": ["in", names]}, fields=fields)

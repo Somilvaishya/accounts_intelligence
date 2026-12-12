@@ -143,20 +143,25 @@ def setoff_entries(company: str, gstin: str, inputs: dict, outputs: dict) -> dic
 	return {r.name: (getdate(r.posting_date), bool(r.credits_input)) for r in rows if r.debits_output}
 
 
-def register_bills(gstin: str) -> list[tuple]:
+def register_bills(gstin: str, period: str | None = None) -> list[tuple]:
 	"""[(posting date, key of the GSTR-3B period it is claimed in or None, ITC per head)] of the GSTIN's bills under
 	the register (Unclaimed or Claimed) that carry ITC: the books' Input account takes a bill's ITC when it is posted,
-	the credit ledger when a return claims it (round 3, R4)."""
+	the credit ledger when a return claims it (round 3, R4). period: only those _not_claimed can count for it (posted by
+	its end, unclaimed or claimed from its quarter on), for one row's books input."""
 	from accounts_intelligence.gst import bills
 
 	company, out = gst.site_company(), []
 	for doctype in gst.DOCTYPES:
-		names = frappe.get_all(
-			doctype,
-			filters={"company": company, "company_gstin": gstin, "docstatus": 1,
-					 "ai_itc_status": ["in", [gst.STATUS_UNCLAIMED, gst.STATUS_CLAIMED]]},
-			pluck="name",
-		)  # fmt: skip
+		filters = {"company": company, "company_gstin": gstin, "docstatus": 1,
+				   "ai_itc_status": ["in", [gst.STATUS_UNCLAIMED, gst.STATUS_CLAIMED]]}  # fmt: skip
+		if period:
+			filters["posting_date"] = ["<=", get_last_day(periods.to_date(period))]
+		names = frappe.get_all(doctype, filters=filters, fields=["name", "ai_itc_status", "ai_itc_claimed_in"])
+		if period:
+			since = periods.key(periods.shift(period, -3))
+			names = [r for r in names if r.ai_itc_status == gst.STATUS_UNCLAIMED or not periods.is_valid(r.ai_itc_claimed_in)
+					 or periods.key(r.ai_itc_claimed_in) > since]  # fmt: skip
+		names = [r.name for r in names]
 		for first in range(0, len(names), 500):
 			for row in bills.load(doctype, names[first : first + 500]).values():
 				if not bills.has_itc(row):
@@ -179,11 +184,15 @@ def _not_claimed(found: list[tuple], period: str, end) -> dict:
 # ── the ledger ──────────────────────────────────────────────────────────────
 
 
-def _rows(gstin: str, books: bool = True):
+def _rows(gstin: str, books: bool | str = True, upto: str | None = None):
 	"""(opening, rows, set-off in books, per-period set-off facts) of the GSTIN's credit ledger. Without books, a row's
 	books_input is read only where it is compared (a closing is known and the return was not filed late): the issues
-	need nothing else."""
+	need nothing else. upto: only the returns of that period and before; books "last": books_input of the last row
+	only (Home)."""
 	company = gst.site_company()
+	filed_periods = [p for p in gstr3b.return_periods(gstin) if periods.is_filed(gstin, p)
+					 and (upto is None or periods.key(p) <= periods.key(upto))]  # fmt: skip
+	last = filed_periods[-1] if filed_periods else None
 	inputs, outputs = accounts(company, "Input"), accounts(company, "Output")
 	entries = setoff_entries(company, gstin, inputs, outputs)
 	with_credit = {name: day for name, (day, credit) in entries.items() if credit}
@@ -194,9 +203,8 @@ def _rows(gstin: str, books: bool = True):
 	rows, facts = [], {}
 	bills_of = None  # read once, when a books input is first worked out
 
-	for period in gstr3b.return_periods(gstin):
-		if not periods.is_filed(gstin, period):
-			continue
+	for period in filed_periods:
+		wanted = books is True or (books == "last" and period == last)
 		end = getdate(get_last_day(periods.to_date(period)))
 		filed_on = periods.filing_date(gstin, period)
 		until = max(end, filed_on) if filed_on else end
@@ -226,14 +234,17 @@ def _rows(gstin: str, books: bool = True):
 			closing = None
 		difference, why = None, None
 		compared = closing is not None and not late
-		if (books or compared) and bills_of is None:
-			bills_of = register_bills(gstin)
-		book = books_input() if books or compared else None
+		wanted = wanted or (books is False and compared)
+		if wanted and bills_of is None:
+			bills_of = register_bills(gstin, last if books == "last" else None)
+		book = books_input() if wanted else None
 		if closing is None:
 			state = T_UNREADABLE
 			why = NO_OPENING if start is None else f"4(C) or 6.1 of GSTR-3B {broken} cannot be read"
 		elif late:
 			state, why = T_NA, FILED_LATE
+		elif book is None:  # books "last": a row before the last is not compared here
+			state = T_NA
 		else:
 			difference = {h: flt(closing[h] - book[h], 2) for h in HEADS}
 			state = T_DIFFERS if any(abs(difference[h]) >= gst.tolerance() for h in HEADS) else T_TIES
@@ -260,6 +271,14 @@ def credit_ledger(gstin: str) -> dict:
 	with periods.cached():
 		start, rows, setoff, _facts, _books = _rows(gstin)
 	return {"opening": start, "opening_set": start is not None, "rows": rows, "setoff_in_books": setoff}
+
+
+def latest_row(gstin: str, period: str) -> dict | None:
+	"""The credit ledger's row of the latest return filed up to the period (the Credit ledger page's row), its books
+	input worked out for it alone (Home: not the whole history's)."""
+	with periods.cached():
+		_start, rows, _setoff, _facts, _books = _rows(gstin, books="last", upto=period)
+	return rows[-1] if rows else None
 
 
 # ── issues L5, L6 ───────────────────────────────────────────────────────────

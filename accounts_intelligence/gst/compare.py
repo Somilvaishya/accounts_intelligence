@@ -28,13 +28,31 @@ kind "reversals"  the Reversals page's rows (Rules 37, 37A, 42 / 43, 17(5)) due 
 view "gaps" hides rows whose tone is ok; filters supplier (GSTIN or name contains), status (a status, an IMS status as
 ims_accepted / ims_pending / ims_not_decided, comma-separated), head, min_gap, apply_suggested; presets (PRESETS);
 group_by "supplier" one row per party. Rows are capped at CAP (truncated), counts are of every row.
+scope (purchases) "period": the return period's grid (above); "open": what is still open up to the period, from the GST
+start period (Home's one scope: its buckets and Needs you) — a bill not claimed yet, a supplier document with no bill
+not Rejected in IMS, or an IMS document to decide (to_decide). Reversals are always open up to the period (due, draft,
+reclaim due), booked / reclaimed of the period's return.
+A supplier document is of one month (portal_period): its GSTR-2B period once it is in a GSTR-2B, else its supplier's
+return period; a document in GSTR-2B of Sep that its supplier filed for May is Sep's only.
+missing_in_2b is said only once the GSTR-2B of the bill's period is downloaded; before, the bill is "2b_not_out".
 """
 
 import calendar
+import json
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, cint, date_diff, flt, get_last_day, getdate
+from frappe.utils import (
+	add_days,
+	add_to_date,
+	cint,
+	date_diff,
+	flt,
+	get_datetime,
+	get_last_day,
+	getdate,
+	now_datetime,
+)
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import bills, periods, red, tieout, views
@@ -48,20 +66,23 @@ CAP = 500
 WARNING_DAYS = 30  # Rule 37: day 180 within this many days (150 to 179 days after the invoice)
 AMENDMENTS = ("B2BA", "CDNRA", "ECOMA")
 LIVE_IRN = ("Generated", "Manually Generated")
-PURCHASE_STATUSES = ("matched", "probable", "mismatch", "missing_in_2b", "missing_in_books", "period_mismatch",
-					 "amended", "ims_rejected")  # fmt: skip
+PURCHASE_STATUSES = ("matched", "probable", "mismatch", "missing_in_2b", "2b_not_out", "missing_in_books",
+					 "period_mismatch", "amended", "ims_rejected")  # fmt: skip
 SALES_STATUSES = ("matched", "mismatch", "missing_in_gstr1", "missing_in_books", "missing_irn", "in_summary",
 				  "not_filed", "filed_no_data")  # fmt: skip
 REVERSAL_STATUSES = ("warning", "due", "draft", "booked", "reclaim_due", "reclaimed")
 STATUSES = {"purchases": PURCHASE_STATUSES, "sales": SALES_STATUSES, "reversals": REVERSAL_STATUSES}
+SCOPES = ("period", "open")
+UNDECIDED = ("pending", "not_decided")
 IMS_STATUS = {"Accepted": "accepted", "Rejected": "rejected", "Pending": "pending", "No Action": "not_decided"}
 IMS_FILTERS = {"ims_accepted": ("accepted",), "ims_pending": ("pending", "not_decided"), "ims_not_decided": ("not_decided",)}
 # preset: (kind, statuses or IMS filters, extra row test)
 PRESETS = {
-	"claimable": ("purchases", ("matched",), lambda r: r["ims_status"] in (None, "accepted")),
+	"claimable": ("purchases", ("matched",), lambda r: claimable(r)),
 	"needs_fix": ("purchases", ("mismatch", "probable", "period_mismatch", "amended", "ims_rejected"),
 				  lambda r: r["tone"] != "ok"),
 	"follow_up": ("purchases", ("missing_in_2b",), None),
+	"ims_decide": ("purchases", ("ims_pending",), lambda r: to_decide(r)),
 	"reversal_due": ("reversals", ("warning", "due", "draft"), None),
 }  # fmt: skip
 TONES = {"red": 0, "amber": 1, "ok": 2}
@@ -108,19 +129,28 @@ def default_period() -> str:
 
 
 def portal_period(doc) -> str | None:
-	"""The month a supplier document is of: its GSTR-2B period, else its supplier's return period (IMS)."""
+	"""The one month a supplier document is of: its GSTR-2B period once it is in a GSTR-2B, else its supplier's return
+	period (an IMS document no GSTR-2B carries yet). A document in GSTR-2B of Sep that its supplier filed for May is
+	Sep's: never listed under May too (views' Portal only tab reads it the same way)."""
 	return doc.return_period_2b if doc.is_downloaded_from_2b and doc.return_period_2b else doc.sup_return_period
 
 
+# portal_period in SQL
+PORTAL_PERIOD = (
+	"(case when is_downloaded_from_2b = 1 and ifnull(return_period_2b, '') != '' then return_period_2b "
+	"else sup_return_period end)"
+)
+
+
 def supplier_documents(gstin: str, months) -> list:
-	"""The GSTIN's supplier documents of the months: in GSTR-2B of one of them, or in IMS by GSTR-2B or supplier return
-	period (the IMS page's period filter)."""
+	"""The GSTIN's supplier documents (in GSTR-2B or IMS) of the months, each by its one month (portal_period)."""
+	if not months:
+		return []
 	return frappe.db.sql(
 		f"""
 		select {", ".join(FIELDS)} from `tabGST Inward Supply`
-		where company_gstin = %(gstin)s and (
-			(is_downloaded_from_2b = 1 and return_period_2b in %(months)s)
-			or (is_downloaded_from_ims = 1 and (return_period_2b in %(months)s or sup_return_period in %(months)s)))
+		where company_gstin = %(gstin)s and (is_downloaded_from_2b = 1 or is_downloaded_from_ims = 1)
+			and {PORTAL_PERIOD} in %(months)s
 		order by bill_date, name
 		""",
 		{"gstin": gstin, "months": list(months)},
@@ -128,34 +158,94 @@ def supplier_documents(gstin: str, months) -> list:
 	)
 
 
-def _bills_of(gstin: str, period: str, months, docs) -> dict:
-	"""{(doctype, name): bill} of the period: claimed in its return, or posted in its months and unclaimed, of a class
-	that needs a supplier document; and every bill a document of the months is linked to."""
-	company = gst.site_company()
-	start, end = periods.to_date(months[0]), get_last_day(periods.to_date(months[-1]))
+def grid_months(gstin: str, period: str, scope: str = "period") -> list[str]:
+	"""The months of the return period's grid; scope "open": every month from the GST start period to its end."""
+	months = tieout.months(gstin, period)
+	if scope != "open":
+		return months
+	found, month = [], gst.start_period()
+	while periods.key(month) <= periods.key(months[-1]):
+		found.append(month)
+		month = periods.shift(month, 1)
+	return found
+
+
+def scope_label(period: str, scope: str = "open") -> str:
+	if scope != "open":
+		return _month(period)
+	return f"Open up to {_month(period)} (from {_month(gst.start_period())})"
+
+
+def _settled(docs) -> set[str]:
+	"""Scope "open": documents with nothing left to do — linked to a submitted bill that is not unclaimed (claimed, or
+	not claimable), their IMS action decided or not in IMS (is_open would leave each of their rows out)."""
 	linked = {}
 	for d in docs:
 		if d.link_doctype in gst.DOCTYPES and d.link_name:
 			linked.setdefault(d.link_doctype, set()).add(d.link_name)
-	found = {}
+	status = {}
+	for doctype, names in linked.items():
+		for bill in frappe.get_all(doctype, filters={"name": ["in", list(names)]}, fields=["name", "docstatus", "ai_itc_status"]):
+			status[(doctype, bill.name)] = bill
+	found = set()
+	for d in docs:
+		bill = status.get((d.link_doctype, d.link_name))
+		if not bill or bill.docstatus != 1 or bill.ai_itc_status == gst.STATUS_UNCLAIMED:
+			continue
+		if d.is_downloaded_from_ims and d.ims_action in ("No Action", "Pending"):
+			continue
+		found.add(d.name)
+	return found
+
+
+def _bill_names(gstin: str, period: str, months, docs, scope) -> tuple[dict, dict]:
+	"""({doctype: names} of the grid's bills, {doctype: names its documents are linked to}): claimed in the return
+	(scope "period"), or posted in its months and unclaimed, and every bill a document of the months is linked to."""
+	company = gst.site_company()
+	start, end = periods.to_date(months[0]), get_last_day(periods.to_date(months[-1]))
+	linked, wanted = {}, {}
+	for d in docs:
+		if d.link_doctype in gst.DOCTYPES and d.link_name:
+			linked.setdefault(d.link_doctype, set()).add(d.link_name)
 	for doctype in gst.DOCTYPES:
 		base = {"company": company, "company_gstin": gstin, "docstatus": 1}
-		names = set(frappe.get_all(doctype, filters={**base, "ai_itc_status": gst.STATUS_CLAIMED,
-													 "ai_itc_claimed_in": period}, pluck="name"))  # fmt: skip
+		names = set(linked.get(doctype, ()))
+		if scope != "open":
+			names |= set(frappe.get_all(doctype, filters={**base, "ai_itc_status": gst.STATUS_CLAIMED,
+														   "ai_itc_claimed_in": period}, pluck="name"))  # fmt: skip
 		names |= set(frappe.get_all(doctype, filters={**base, "ai_itc_status": gst.STATUS_UNCLAIMED,
 													  "posting_date": ["between", [start, end]]}, pluck="name"))  # fmt: skip
-		names |= linked.get(doctype, set())
+		if names:
+			wanted[doctype] = names
+	return wanted, linked
+
+
+def _load_bills(wanted: dict) -> dict:
+	"""{(doctype, name): bill with doctype and taxable} of {doctype: names}, one load per doctype whatever the GSTINs."""
+	from accounts_intelligence.gst import breakup
+
+	found = {}
+	for doctype, names in wanted.items():
 		if not names:
 			continue
-		from accounts_intelligence.gst import breakup
-
 		taxable = breakup._taxable(doctype, names)
 		for name, row in bills.load(doctype, names).items():
-			if row.docstatus != 1:
+			row.doctype, row.taxable = doctype, taxable.get(name)
+			found[(doctype, name)] = row
+	return found
+
+
+def _bills_of(wanted: dict, linked: dict, loaded: dict) -> dict:
+	"""{(doctype, name): bill} of the grid: submitted, of a class that needs a supplier document unless a document of
+	the months is linked to it."""
+	found = {}
+	for doctype, names in wanted.items():
+		for name in names:
+			row = loaded.get((doctype, name))
+			if not row or row.docstatus != 1:
 				continue
 			if name not in linked.get(doctype, ()) and row.cls not in views.NEEDS_DOCUMENT:
 				continue
-			row.doctype, row.taxable = doctype, taxable.get(name)
 			found[(doctype, name)] = row
 	return found
 
@@ -228,11 +318,13 @@ def match(bill, doc, tolerance=None) -> tuple[str, list[str]]:
 	return rule, fields
 
 
-def _probable(bill, doc, tolerance) -> bool:
+def _probable(bill, doc, tolerance, by_number=False) -> bool:
 	if _supplier_gstin(bill) != doc.supplier_gstin or bool(cint(bill.get("is_return"))) != (doc.doc_type == "Credit Note"):
 		return False
 	if _clean(_bill_no(bill), _bill_date(bill)) == _clean(doc.bill_no, doc.bill_date):
 		return True
+	if by_number:
+		return False
 	signed = red.signed(doc)
 	same_tax = all(abs(flt(bill.tax.get(h)) - signed[h]) < tolerance for h in HEADS)
 	return same_tax and bool(doc.bill_date) and abs(date_diff(_bill_date(bill), doc.bill_date)) <= 7
@@ -250,7 +342,7 @@ def _portal(doc) -> dict:
 	return {"name": doc.name, "bill_no": doc.bill_no, "date": str(doc.bill_date) if doc.bill_date else None,
 			"taxable": flt(sign * flt(doc.taxable_value), 2), "tax": _sum(red.signed(doc)), "heads": red.signed(doc),
 			"period": portal_period(doc), "in_2b": bool(doc.is_downloaded_from_2b),
-			"itc_available": doc.itc_availability != "No", "classification": doc.classification,
+			"itc_available": doc.itc_availability != "No", "classification": doc.classification, "doc_type": doc.doc_type,
 			"gstr1_filed": bool(doc.gstr_1_filled), "gstr3b_filed": bool(doc.gstr_3b_filled)}  # fmt: skip
 
 
@@ -263,7 +355,8 @@ def _ims(doc) -> dict | None:
 			"pending_upload": ims._pending_upload(doc), "pending_allowed": bool(doc.is_pending_action_allowed)}  # fmt: skip
 
 
-def _purchase_row(gstin, period, bill, doc, probable=False, tolerance=None) -> dict:
+def _purchase_row(gstin, period, bill, doc, probable=False, tolerance=None, waiting=None) -> dict:
+	"""waiting: why the GSTR-2B of the bill's period is not here yet (a bill with no document is then 2b_not_out)."""
 	tolerance = gst.tolerance() if tolerance is None else tolerance
 	rule, fields, status, why = None, [], None, None
 	ims_status = IMS_STATUS.get(doc.ims_action) if doc and doc.is_downloaded_from_ims else None
@@ -284,6 +377,8 @@ def _purchase_row(gstin, period, bill, doc, probable=False, tolerance=None) -> d
 			status, why = "period_mismatch", f"In GSTR-2B of {_month(doc.return_period_2b)}; the bill is of {_month(bill_period)}."
 		else:
 			status = "matched"
+	elif bill and waiting:
+		status, why = "2b_not_out", f"No supplier document for {_bill_no(bill)} yet: {waiting}"
 	elif bill:
 		status, why = "missing_in_2b", f"No supplier document for {_bill_no(bill)}: the supplier has not filed it."
 	else:
@@ -318,22 +413,170 @@ def _purchase_row(gstin, period, bill, doc, probable=False, tolerance=None) -> d
 		"party_gstin": (_supplier_gstin(bill) if bill else None) or (doc.supplier_gstin if doc else None),
 		"erp": erp, "portal": portal, "ims": _ims(doc), "status": status, "ims_status": ims_status,
 		"match_rule": rule, "mismatch_fields": fields, "suggested_ims": suggested, "gap": gap, "tone": tone,
-		"why": why, "auto": False,
+		"why": why, "auto": False, "autopilot_next": False,
 	}  # fmt: skip
 
 
-def purchase_rows(gstin: str, period: str) -> list[dict]:
+def to_decide(row) -> bool:
+	"""The one test of an IMS document a person decides (Home's Needs you "IMS documents to decide", its bucket "IMS
+	action pending" and Compare's preset ims_decide): in IMS, No Action or Pending, linked to a bill (a document with no
+	bill is missing_in_books: book it, or reject it), and not one the autopilot accepts on its next run."""
+	return bool(row["ims_status"] in UNDECIDED and row["erp"] and row["status"] != "probable" and not row["autopilot_next"])
+
+
+def claimable(row) -> bool:
+	"""Claimable now: matched, accepted in IMS (or not in IMS), the bill not claimed yet."""
+	return bool(row["ims_status"] in (None, "accepted") and row["erp"] and row["erp"]["itc_status"] == gst.STATUS_UNCLAIMED)
+
+
+def is_open(row) -> bool:
+	"""Scope "open": a bill not claimed yet, a supplier document with no bill not Rejected in IMS, an IMS document to
+	decide."""
+	if row["erp"] and row["erp"]["itc_status"] == gst.STATUS_UNCLAIMED:
+		return True
+	if not row["erp"]:
+		return row["status"] != "ims_rejected"
+	return to_decide(row)
+
+
+def autopilot_on() -> bool:
+	try:
+		from accounts_intelligence.gst import autopilot
+	except ImportError:
+		return False
+	return bool(autopilot.enabled())
+
+
+def taken_back(gstin: str, names=None) -> set[str]:
+	"""Supplier documents (of names) the autopilot accepted once: open again only because a person took them back (Undo,
+	or reset by hand), so theirs — the autopilot never accepts them again (autopilot.exact_documents leaves them out by
+	the same rows: an autopilot IMS row about the document, undone or not)."""
+	meta = frappe.get_meta(LOG)
+	if not meta.has_field("source"):
+		return set()
+	filters = {"source": "Autopilot", "action": "IMS", "reference_doctype": INWARD, "message": ["like", f"{gstin}:%"]}
+	if meta.has_field("document"):
+		if names is not None:
+			filters["document"] = ["in", list(names) or [""]]
+		return set(frappe.get_all(LOG, filters=filters, pluck="document")) - {None, ""}
+	found = set()  # a log before it had `document`: the rows' details
+	for raw in frappe.get_all(LOG, filters=filters, pluck="details") if meta.has_field("details") else []:
+		try:
+			details = json.loads(raw or "{}")
+		except ValueError:
+			continue
+		if details.get("kind") == "accept" and details.get("inward"):
+			found.add(details["inward"])
+	return found if names is None else found & set(names)
+
+
+def autopilot_takes(gstin: str, names) -> set[str]:
+	"""The IMS documents (of names) the autopilot accepts on its next run, by its own rule (autopilot._accept's selection
+	and autopilot.exact_documents): "No Action" here and on the portal, an invoice or debit note of B2B / CDNR, no
+	amendment, no declaration waiting, never accepted by it before (taken_back), linked to one submitted B2B
+	bill under control that matches it exactly, not deferred for another reason, its IMS period open, the guards
+	allowing."""
+	from accounts_intelligence.gst import autopilot
+
+	names = set(names) - taken_back(gstin, names) if names else set()
+	if not names:
+		return set()
+	docs = [
+		d
+		for d in frappe.get_all(INWARD, filters={"name": ["in", list(names)], "company_gstin": gstin,
+							   "ims_action": "No Action", "link_doctype": autopilot.PI, "link_name": ["is", "set"]},
+							   fields=autopilot.INWARD_FIELDS)  # fmt: skip
+		if (d.previous_ims_action or "No Action") == "No Action" and d.classification in autopilot.ACCEPT_CLASSES
+		and d.doc_type in autopilot.ACCEPT_TYPES and not d.is_amended and not d.is_declaration_pending_upload
+	]
+	return {d.name for d in autopilot.exact_documents(gstin, docs)}
+
+
+def _mark_autopilot(gstin, rows):
+	"""autopilot_next: the autopilot accepts the row's IMS document on its next run (autopilot on)."""
+	if not autopilot_on():
+		return
+	names = [r["portal"]["name"] for r in rows
+			 if r["portal"] and r["ims_status"] == "not_decided" and r["erp"] and r["status"] != "probable"]  # fmt: skip
+	taken = autopilot_takes(gstin, names)
+	for r in rows:
+		if r["portal"] and r["portal"]["name"] in taken:
+			r["autopilot_next"] = True
+
+
+def gstr2b_state(gstin: str, months) -> tuple[str | None, str | None]:
+	"""(None, None) when GSTR-2B of every month is downloaded; ("na", why) while a month's is not out yet (the 14th of
+	the next month); ("unknown", why) when one that is out is not downloaded."""
+	from accounts_intelligence.gst import missing
+
+	downloaded = set(frappe.get_all("GSTR Import Log", filters={"gstin": gstin, "return_type": "GSTR2b",
+							  "return_period": ["in", list(months)], "request_id": ["in", ["", None]]},
+							  pluck="return_period"))  # fmt: skip
+	waiting = [m for m in months if m not in downloaded]
+	if not waiting:
+		return None, None
+	label = lambda found: ", ".join(_month(m) for m in found)
+	late = [m for m in waiting if getdate() > missing._following(m, 14)]
+	if late:
+		return "unknown", f"GSTR-2B {label(late)} is not downloaded."
+	return "na", f"GSTR-2B {label(waiting)} comes on {missing._following(waiting[-1], 14).strftime('%d %b %Y')}."
+
+
+def _waiting(gstin):
+	"""bill -> why the GSTR-2B of its period (claimed in, else posted in) is not out yet, or None (out: a bill with no
+	document is missing from it; one out and not downloaded is a data item, D5, and the bill still missing as known)."""
+	known = {}
+
+	def why(bill):
+		period = bill.ai_itc_claimed_in if periods.is_valid(bill.ai_itc_claimed_in) else periods.return_period(
+			gstin, periods.period_of(bill.posting_date))  # fmt: skip
+		if period not in known:
+			state, text = gstr2b_state(gstin, tieout.months(gstin, period))
+			known[period] = text if state == "na" else None
+		return known[period]
+
+	return why
+
+
+def purchase_rows(gstin: str, period: str, scope: str = "period") -> list[dict]:
+	"""Every row of the purchases grid of one GSTIN's return period (scope "open": what is open up to it)."""
+	return purchase_rows_of([gstin], period, scope)
+
+
+def purchase_rows_of(gstins, period: str, scope: str = "period") -> list[dict]:
+	"""The purchases grid of the GSTINs' return period, the bills of every GSTIN loaded at once."""
+	if scope not in SCOPES:
+		frappe.throw(_("{0} is not a scope: period or open.").format(scope))
+	plans, wanted = [], {}
+	for gstin in gstins:
+		rp = periods.return_period(gstin, period)
+		months = grid_months(gstin, rp, scope)
+		docs = supplier_documents(gstin, months)
+		if scope == "open":
+			settled = _settled(docs)
+			docs = [d for d in docs if d.name not in settled]
+		names, linked = _bill_names(gstin, rp, months, docs, scope) if months else ({}, {})
+		for doctype, found in names.items():
+			wanted.setdefault(doctype, set()).update(found)
+		plans.append((gstin, rp, docs, names, linked))
+	loaded = _load_bills(wanted)
+	rows = []
+	for gstin, rp, docs, names, linked in plans:
+		found = _bills_of(names, linked, loaded)
+		mine = _rows(gstin, rp, docs, found)
+		_mark_autopilot(gstin, mine)
+		rows += [r for r in mine if is_open(r)] if scope == "open" else mine
+	return rows
+
+
+def _rows(gstin: str, period: str, docs, found: dict) -> list[dict]:
 	"""Every row of the purchases grid of one GSTIN's return period."""
-	period = periods.return_period(gstin, period)
-	months = tieout.months(gstin, period)
-	docs = supplier_documents(gstin, months)
-	found = _bills_of(gstin, period, months, docs)
 	others = _other_documents(found, docs)
-	tolerance = gst.tolerance()
+	tolerance, waiting = gst.tolerance(), _waiting(gstin)
 	rows, used = [], set()
 	by_link = {(d.link_doctype, d.link_name): d for d in docs if d.link_name}
 	alone_bills = []
-	for key, bill in found.items():
+	for key, bill in sorted(found.items(), key=lambda item: (str(item[1].posting_date), item[0])):
 		doc = by_link.get(key) or others.get(key)
 		if doc:
 			used.add(doc.name)
@@ -344,11 +587,16 @@ def purchase_rows(gstin: str, period: str) -> list[dict]:
 	for doc in docs:
 		if doc.name in used:
 			continue
-		candidate = next((b for b in alone_bills if b.name not in paired and _probable(b, doc, tolerance)), None)
+		free = [b for b in alone_bills if b.name not in paired]
+		# a bill with the same cleaned number first, then one with the same tax within 7 days
+		candidate = next((b for b in free if _probable(b, doc, tolerance, by_number=True)), None) or next(
+			(b for b in free if _probable(b, doc, tolerance)), None
+		)
 		if candidate:
 			paired.add(candidate.name)
 		rows.append(_purchase_row(gstin, period, candidate, doc, probable=bool(candidate), tolerance=tolerance))
-	rows += [_purchase_row(gstin, period, b, None, tolerance=tolerance) for b in alone_bills if b.name not in paired]
+	rows += [_purchase_row(gstin, period, b, None, tolerance=tolerance, waiting=waiting(b))
+			 for b in alone_bills if b.name not in paired]  # fmt: skip
 	return rows
 
 
@@ -434,7 +682,7 @@ def _sales_row(gstin, period, invoice, filed, status, why, tone, rule=None, fiel
 		"party_gstin": (invoice.billing_address_gstin or None) if invoice else (filed or {}).get("party_gstin"),
 		"erp": erp, "portal": portal, "ims": None, "status": status, "ims_status": None, "match_rule": rule,
 		"mismatch_fields": fields or [], "suggested_ims": None, "gap": gap, "tone": tone, "why": why, "auto": False,
-		"einvoice": {"status": invoice.einvoice_status or None, "irn": invoice.irn or None} if invoice else None,
+		"autopilot_next": False, "einvoice": {"status": invoice.einvoice_status or None, "irn": invoice.irn or None} if invoice else None,
 	}  # fmt: skip
 
 
@@ -527,17 +775,35 @@ def _reversal_row(gstin, r, state, tone, why) -> dict:
 				"itc_heads": None, "itc_status": None, "claimed_in": None},  # fmt: skip
 		"portal": None, "ims": None, "status": state, "ims_status": None, "match_rule": None, "mismatch_fields": [],
 		"suggested_ims": None, "gap": _sum(amounts) if state in ("warning", "due", "draft") else None, "tone": tone,
-		"why": why, "auto": False, "rule": r["rule"], "type": "temporary" if temporary else "permanent",
+		"why": why, "auto": False, "autopilot_next": False, "rule": r["rule"], "type": "temporary" if temporary else "permanent",
 		"table": "4(B)(2)" if temporary else "4(B)(1)", "period_due": r.get("period_due"),
 		"day_180": r.get("day_180"), "journal_entry": r.get("journal_entry"),
 	}  # fmt: skip
 
 
-def reversal_rows(gstin: str, period: str, today=None, listed=None) -> list[dict]:
+def up_to(row, period: str) -> bool:
+	"""A reversal row of the period or before (by the period it is due in): the one scope of Home and Compare."""
+	return not (periods.is_valid(row.get("period_due")) and periods.key(row["period_due"]) > periods.key(period))
+
+
+def warnings(gstins, today=None) -> dict[str, list]:
+	"""{GSTIN: Rule 37 bills whose day 180 comes within WARNING_DAYS, no register row, judged (unpaid as of today)}, of
+	one rule37.work_out run for every GSTIN (ahead WARNING_DAYS: the run as of today with the next days' bills too)."""
+	from accounts_intelligence.gst.reversal import rule37
+
+	today = getdate(today) if today else getdate()
+	found = {g: [] for g in gstins}
+	for bill in rule37.work_out(list(gstins), today, ahead=WARNING_DAYS):
+		if bill.gstin in found and not bill.register and bill.state is not None and getdate(bill.day_180) > today:
+			found[bill.gstin].append(bill)
+	return found
+
+
+def reversal_rows(gstin: str, period: str, today=None, listed=None, warned=None) -> list[dict]:
 	"""The Reversals page's rows of the GSTIN (listed: its rows when already read): due, draft and reclaim due up to the
-	period, booked and reclaimed of the period's return (by the period booked in, else due in); and Rule 37 bills whose
-	day 180 comes within WARNING_DAYS, as warning (rule37.work_out run as of that day: unpaid as of today)."""
-	from accounts_intelligence.gst.reversal import DRAFT, RULE_37, rule37
+	period, booked and reclaimed of the period's return (by the period booked in, else due in); and Rule 37 bills
+	whose day 180 comes within WARNING_DAYS, as warning (warned: warnings() of the GSTIN when already worked out)."""
+	from accounts_intelligence.gst.reversal import DRAFT, RULE_37
 	from accounts_intelligence.gst.reversal import view as reversal_view
 
 	period = periods.return_period(gstin, period)
@@ -545,7 +811,7 @@ def reversal_rows(gstin: str, period: str, today=None, listed=None) -> list[dict
 	rows, seen = [], set()
 	listed = reversal_view.reversals(gstin, None, "all", today)["rows"] if listed is None else listed
 	for r in listed:
-		if periods.is_valid(r.get("period_due")) and periods.key(r["period_due"]) > periods.key(period):
+		if not up_to(r, period):
 			continue
 		state = "draft" if r.get("register_status") == DRAFT else STATE_OF.get(r["state"], r["state"])
 		if state in ("booked", "reclaimed"):
@@ -556,8 +822,8 @@ def reversal_rows(gstin: str, period: str, today=None, listed=None) -> list[dict
 		rows.append(_reversal_row(gstin, r, state, tone, r.get("why")))
 		if r["rule"] == RULE_37 and r.get("reference_name"):
 			seen.add(r["reference_name"])
-	for bill in rule37.work_out([gstin], add_days(today, WARNING_DAYS)):
-		if bill.name in seen or bill.register or bill.state is None or getdate(bill.day_180) <= today:
+	for bill in warnings([gstin], today)[gstin] if warned is None else warned:
+		if bill.name in seen:
 			continue
 		r = {"rule": RULE_37, "reference_doctype": "Purchase Invoice", "reference_name": bill.name, "bill_no": bill.bill_no,
 			 "invoice_date": str(bill.invoice_date), "supplier": bill.supplier, "supplier_name": bill.supplier_name,
@@ -571,18 +837,25 @@ def reversal_rows(gstin: str, period: str, today=None, listed=None) -> list[dict
 
 # ── the grid ────────────────────────────────────────────────────────────────
 
-BUILDERS = {"purchases": purchase_rows, "sales": sales_rows, "reversals": reversal_rows}
+BUILDERS = {"sales": sales_rows, "reversals": reversal_rows}
 
 
-def auto_names() -> set[str]:
-	"""Bills and supplier documents an autopilot GST Log row names (agent A's source = "Autopilot")."""
-	if not frappe.get_meta(LOG).has_field("source"):
+def auto_names(gstins, since=None) -> set[str]:
+	"""Bills and supplier documents the autopilot's standing GST Log rows (source "Autopilot", not undone) of the GSTINs
+	name, written from since on (the grid's first month: nothing of it was acted on before)."""
+	meta = frappe.get_meta(LOG)
+	if not meta.has_field("source") or not gstins:
 		return set()
-	filters = {"source": "Autopilot", "result": ["in", ["Done", "Partly done"]]}
-	if frappe.get_meta(LOG).has_field("undone"):
-		filters["undone"] = 0  # taken back by the user (api.autopilot_undo)
+	conditions = ["source = 'Autopilot'", "result in ('Done', 'Partly done')",
+				  "(" + " or ".join(["message like %s"] * len(gstins)) + ")"]  # fmt: skip
+	values = [f"{g}:%" for g in gstins]
+	if meta.has_field("undone"):
+		conditions.append("ifnull(undone, 0) = 0")  # taken back by the user (api.autopilot_undo)
+	if since:
+		conditions.append("creation >= %s")
+		values.append(since)
 	names = set()
-	for value in frappe.get_all(LOG, filters=filters, pluck="documents"):
+	for (value,) in frappe.db.sql(f"select documents from `tab{LOG}` where {' and '.join(conditions)}", values):
 		try:
 			names |= set(frappe.parse_json(value or "[]") or [])
 		except Exception:
@@ -590,13 +863,18 @@ def auto_names() -> set[str]:
 	return names
 
 
-def rows_of(kind: str, gstins, period: str) -> list[dict]:
-	"""Every row of the kind for the GSTINs' return period, auto marked."""
-	rows = []
+def rows_of(kind: str, gstins, period: str, scope: str = "period") -> list[dict]:
+	"""Every row of the kind for the GSTINs' return period (scope "open": purchases open up to it), auto marked."""
+	gstins = list(gstins)
 	with periods.cached():
-		for g in gstins:
-			rows += BUILDERS[kind](g, period)
-	auto = auto_names()
+		if kind == "purchases":
+			rows = purchase_rows_of(gstins, period, scope)
+		else:
+			rows = [r for g in gstins for r in BUILDERS[kind](g, period)]
+	since = periods.to_date(gst.start_period())
+	if kind == "purchases" and scope == "period":  # nothing of a grid's months is acted on before its first month
+		since = min(periods.to_date(tieout.months(g, periods.return_period(g, period))[0]) for g in gstins) if gstins else since
+	auto = auto_names(gstins, since) if rows else set()
 	if auto:
 		for r in rows:
 			r["auto"] = bool(auto & {(r["erp"] or {}).get("name"), (r["portal"] or {}).get("name"),
@@ -650,7 +928,7 @@ def filtered(rows, kind, supplier=None, status=None, head=None, min_gap=None, ap
 def _gap(r, head=None) -> float:
 	if not head:
 		return flt(r["gap"])
-	value = lambda side: flt(((side or {}).get("heads") or {}).get(head))  # noqa: E731
+	value = lambda side: flt(((side or {}).get("heads") or {}).get(head))
 	return flt(value(r["erp"]) - value(r["portal"]), 2)
 
 
@@ -699,7 +977,7 @@ def group(kind, rows, gstin, period, filters) -> list[dict]:
 			g["ims_accepted"] = flt(g["ims_accepted"] + flt(portal.get("tax")), 2)
 		if r["status"] in ("missing_in_2b", "missing_in_books", "mismatch", "probable"):
 			g[r["status"]] += 1
-		if r["ims_status"] in ("pending", "not_decided"):
+		if to_decide(r):
 			g["ims_pending"] += 1
 		if TONES[r["tone"]] < TONES[g["tone"]]:
 			g["tone"] = r["tone"]
@@ -707,7 +985,13 @@ def group(kind, rows, gstin, period, filters) -> list[dict]:
 			g["_suppliers"].add(erp["supplier"])
 		if portal.get("period") and (g["_latest"] is None or periods.key(portal["period"]) > periods.key(g["_latest"][0])):
 			g["_latest"] = (portal["period"], portal.get("gstr1_filed"), portal.get("gstr3b_filed"))
-	followed = last_followups({s for g in groups.values() for s in g["_suppliers"]})
+	everyone = {s for g in groups.values() for s in g["_suppliers"]}
+	followed = last_followups(everyone)
+	own = gstin or (lambda found: found[0] if len(found) == 1 else None)(return_gstins())
+	if kind == "purchases" and own:
+		rp = periods.return_period(own, period)
+		to, sent = recipients(everyone), last_sent(everyone, rp)
+		gate = gstr2b_state(own, tieout.months(own, rp))[0]
 	out = []
 	for g in groups.values():
 		g["gap"] = flt(g["erp"] - g["portal"], 2)
@@ -716,23 +1000,37 @@ def group(kind, rows, gstin, period, filters) -> list[dict]:
 		g["gstr3b_filed"] = latest[2] if latest and latest[2] is not None else None
 		if kind != "purchases":
 			g["gstr1_filed"] = g["gstr3b_filed"] = None
-		times = [followed[s] for s in g.pop("_suppliers") if s in followed]
+		suppliers = sorted(g.pop("_suppliers"))
+		times = [followed[s] for s in suppliers if s in followed]
 		g["last_followup"] = max(times) if times else None
+		g["followup_to"] = g["followup_why"] = None
+		if kind == "purchases":
+			# whom a follow-up would go to, and why it cannot go now (None: it can): the confirmation names the address
+			supplier = suppliers[0] if suppliers else None
+			if not own:
+				g["followup_why"] = _("Pick a GSTIN: a follow-up is of one GSTIN's GSTR-2B.")
+			else:
+				recipient = to.get(supplier) if supplier else None
+				g["followup_to"] = recipient[0] if recipient else None
+				g["followup_why"] = followup_refusal(own, rp, supplier, recipient, sent.get(supplier), g["missing_in_2b"], gate)
 		party = g["party_gstin"] or g["party"] or ""
 		args = {"kind": kind, "supplier": party, **{k: v for k, v in filters.items() if v not in (None, "")}}
 		extra = ";".join(f"{k}={v}" for k, v in args.items())
 		sides = ("erp", "portal", "ims") if kind == "purchases" else ("erp", "portal") if kind == "sales" else ("erp",)
 		g["drill"] = {side: {**breakup.drill("compare.documents", gstin or "", period), "extra": f"{extra};side={side}"}
 					  for side in sides}  # fmt: skip
-		g["filter"] = {"kind": kind, "gstin": gstin, "period": period, "supplier": party}
+		g["filter"] = {"kind": kind, "gstin": gstin, "period": period, "supplier": party,
+					   **({"scope": filters["scope"]} if filters.get("scope") else {})}  # fmt: skip
 		out.append(g)
 	out.sort(key=lambda g: (TONES[g["tone"]], -abs(g["gap"]), g["party"] or ""))
 	return out
 
 
 def compare(kind: str, gstin: str | None = None, period: str | None = None, view: str = "gaps", group_by=None,
-			supplier=None, status=None, head=None, min_gap=None, apply_suggested=None, preset=None) -> dict:  # fmt: skip
-	"""The grid (module docstring): {"kind", "period", "gstins", "rows", "counts", "truncated", "note"}."""
+			supplier=None, status=None, head=None, min_gap=None, apply_suggested=None, preset=None,
+			scope=None) -> dict:  # fmt: skip
+	"""The grid (module docstring): {"kind", "period", "scope", "scope_label", "gstins", "rows", "counts", "truncated",
+	"note"}."""
 	if kind not in KINDS:
 		frappe.throw(_("{0} is not a kind of comparison: {1}.").format(kind, ", ".join(KINDS)))
 	view = view or "gaps"
@@ -743,14 +1041,18 @@ def compare(kind: str, gstin: str | None = None, period: str | None = None, view
 	period = period or default_period()
 	if not periods.is_valid(period):
 		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
+	scope = scope or "period"
+	if scope not in SCOPES:
+		frappe.throw(_("{0} is not a scope: period or open.").format(scope))
 	gstins = return_gstins(gstin)
 	note = None
 	if gstin and gst.enabled() and gst.is_isd(gstin):
 		note = _("{0} is an input service distributor: it files no GSTR-1 / GSTR-3B (its credit is on the ISD page).").format(gstin)
-	rows = filtered(rows_of(kind, gstins, period), kind, supplier, status, head, min_gap, apply_suggested, preset)
+	rows = filtered(rows_of(kind, gstins, period, scope), kind, supplier, status, head, min_gap, apply_suggested, preset)
 	total = counts(rows)
 	if group_by:
-		filters = {"status": status, "head": head, "min_gap": min_gap, "preset": preset}
+		filters = {"status": status, "head": head, "min_gap": min_gap, "preset": preset,
+				   "scope": scope if scope != "period" else None}  # fmt: skip
 		rows = group(kind, rows, gstin, period, filters)
 		total = {"all": len(rows), "matched": sum(1 for g in rows if g["tone"] == "ok"),
 				 "gaps": sum(1 for g in rows if g["tone"] != "ok"), "by_status": total["by_status"]}  # fmt: skip
@@ -758,13 +1060,13 @@ def compare(kind: str, gstin: str | None = None, period: str | None = None, view
 		_sort(rows)
 	if view == "gaps":
 		rows = [r for r in rows if r["tone"] != "ok"]
-	return {"kind": kind, "period": period, "gstins": gstins, "rows": rows[:CAP], "counts": total,
-			"truncated": len(rows) > CAP, "note": note}  # fmt: skip
+	return {"kind": kind, "period": period, "scope": scope, "scope_label": scope_label(period, scope), "gstins": gstins,
+			"rows": rows[:CAP], "counts": total, "truncated": len(rows) > CAP, "note": note}  # fmt: skip
 
 
 def figure(ask) -> dict:
 	"""breakup figure "compare.documents": one side (erp, portal, ims) of the grid's rows the filters keep (kind,
-	supplier, status, head, min_gap, preset in extra)."""
+	supplier, status, head, min_gap, preset, scope in extra)."""
 	from accounts_intelligence.gst import breakup
 
 	a = ask.args
@@ -772,8 +1074,8 @@ def figure(ask) -> dict:
 	if kind not in KINDS or side not in ("erp", "portal", "ims"):
 		frappe.throw(_("{0} {1} is not a side of the comparison.").format(kind, side))
 	period = ask.period or default_period()
-	rows = filtered(rows_of(kind, ask.gstins, period), kind, a.get("supplier"), a.get("status"), a.get("head"),
-					a.get("min_gap"), None, a.get("preset"))  # fmt: skip
+	rows = filtered(rows_of(kind, ask.gstins, period, a.get("scope") or "period"), kind, a.get("supplier"), a.get("status"),
+					a.get("head"), a.get("min_gap"), None, a.get("preset"))  # fmt: skip
 	out = []
 	for r in rows:
 		if side == "erp" and r["erp"]:
@@ -798,28 +1100,137 @@ def figure(ask) -> dict:
 # ── supplier follow-up ──────────────────────────────────────────────────────
 
 
-def _email(supplier: str) -> str | None:
-	email = frappe.db.get_value("Supplier", supplier, "email_id")
-	if email:
-		return email
-	from frappe.contacts.doctype.contact.contact import get_default_contact
+def _contact_emails(contacts) -> dict[str, str]:
+	"""{contact: its email}: the contact's own email_id, else its primary email row, else its first; an unsubscribed
+	contact has none."""
+	contacts = list(dict.fromkeys(c for c in contacts if c))
+	if not contacts:
+		return {}
+	rows = frappe.get_all("Contact", filters={"name": ["in", contacts]}, fields=["name", "email_id", "unsubscribed"])
+	found = {c.name: c.email_id for c in rows if c.email_id and not c.unsubscribed}
+	rest = [c.name for c in rows if not c.email_id and not c.unsubscribed]
+	if rest:
+		for row in frappe.get_all("Contact Email", filters={"parenttype": "Contact", "parent": ["in", rest]},
+								  fields=["parent", "email_id"], order_by="is_primary desc, idx asc"):  # fmt: skip
+			if row.email_id and row.parent not in found:
+				found[row.parent] = row.email_id
+	return found
 
-	contact = get_default_contact("Supplier", supplier)
-	return frappe.db.get_value("Contact", contact, "email_id") if contact else None
+
+def recipients(suppliers) -> dict[str, tuple[str, str] | None]:
+	"""{supplier: (email, contact) or None} a follow-up goes to: the supplier's primary contact
+	(Supplier.supplier_primary_contact) when it has an email — never one that is another supplier's primary contact
+	unless it is linked to this one too — else the first contact linked to the supplier that has an email (primary
+	contacts first, then oldest, then by name). Unsubscribed contacts are left out. Supplier.email_id is not read on its
+	own: it is the primary contact's, fetched."""
+	suppliers = [s for s in dict.fromkeys(suppliers or []) if s]
+	if not suppliers:
+		return {}
+	has_primary = frappe.get_meta("Supplier").has_field("supplier_primary_contact")
+	primary = {
+		r.name: r.supplier_primary_contact
+		for r in frappe.get_all("Supplier", filters={"name": ["in", suppliers]},
+								fields=["name", "supplier_primary_contact"] if has_primary else ["name"])  # fmt: skip
+		if has_primary and r.supplier_primary_contact
+	}
+	links = frappe.db.sql(
+		"""
+		select dl.link_name as supplier, c.name as contact
+		from `tabDynamic Link` dl join `tabContact` c on c.name = dl.parent
+		where dl.parenttype = 'Contact' and dl.link_doctype = 'Supplier' and dl.link_name in %(suppliers)s
+		order by c.is_primary_contact desc, c.creation asc, c.name asc
+		""",
+		{"suppliers": suppliers},
+		as_dict=True,
+	)
+	linked = {}
+	for row in links:
+		linked.setdefault(row.supplier, []).append(row.contact)
+	others = {}
+	if primary:
+		for r in frappe.get_all("Supplier", filters={"supplier_primary_contact": ["in", list(set(primary.values()))]},
+								fields=["name", "supplier_primary_contact"]):  # fmt: skip
+			others.setdefault(r.supplier_primary_contact, set()).add(r.name)
+	emails = _contact_emails([*primary.values(), *(c for cs in linked.values() for c in cs)])
+	found = {}
+	for supplier in suppliers:
+		own = primary.get(supplier)
+		mine = linked.get(supplier, [])
+		usable = own and emails.get(own) and (own in mine or not (others.get(own, set()) - {supplier}))
+		if usable:
+			found[supplier] = (emails[own], own)
+			continue
+		found[supplier] = next(((emails[c], c) for c in mine if emails.get(c)), None)
+	return found
+
+
+FOLLOWUP_HOURS = 24
+
+
+def last_sent(suppliers, period: str) -> dict[str, tuple]:
+	"""{supplier: (when, to)} of its latest follow-up for the period within FOLLOWUP_HOURS."""
+	since = add_to_date(now_datetime(), hours=-FOLLOWUP_HOURS)
+	found = {}
+	for log in frappe.get_all(LOG, filters={"action": ["in", list(FOLLOWUP_ACTIONS)], "reference_doctype": "Supplier",
+											"period": period, "creation": [">=", since]},
+							  fields=["documents", "creation", "message"], order_by="creation desc"):  # fmt: skip
+		to = (log.message or "").rsplit(" sent to ", 1)[-1] if " sent to " in (log.message or "") else None
+		for name in frappe.parse_json(log.documents or "[]") or []:
+			if name in suppliers and name not in found:
+				found[name] = (log.creation, to)
+	return found
+
+
+def followup_refusal(gstin: str, period: str, supplier: str | None, recipient, sent, missing=None, state=False) -> str | None:
+	"""Why a follow-up of the supplier for the GSTIN's return period cannot go now, or None: its GSTR-2B not out or not
+	downloaded, nothing missing from it (missing 0), no email, one sent within FOLLOWUP_HOURS. state: gstr2b_state's,
+	when already read."""
+	period = periods.return_period(gstin, period)
+	if state is False:
+		state = gstr2b_state(gstin, tieout.months(gstin, period))[0]
+	if state == "na":
+		return _("GSTR-2B {0} is not out yet: nothing can be missing from it.").format(_month(period))
+	if state:
+		return _("GSTR-2B {0} is not downloaded: download it first; nothing is known missing from it before.").format(
+			_month(period)
+		)
+	if missing == 0:
+		return _("Nothing of it is missing in GSTR-2B {0}.").format(_month(period))
+	if not supplier or not recipient:
+		return _("No email on {0}: add one to its primary contact, or to a contact linked to it.").format(supplier or "the supplier")
+	if sent:
+		when, to = sent
+		after = add_to_date(when, hours=FOLLOWUP_HOURS)
+		return _("A follow-up for GSTR-2B {0} went to {1} on {2}: the next can go after {3}.").format(
+			_month(period), to or supplier, _clock(when), _clock(after)
+		)
+	return None
+
+
+def _clock(moment) -> str:
+	return get_datetime(moment).strftime("%d %b %Y %H:%M")
 
 
 def followup(gstin: str, supplier_gstin: str, period: str) -> dict:
-	"""E-mail the supplier its bills missing in GSTR-2B of the period (document, date, taxable, tax) at its primary
-	contact, and log it (a GST Log row of action Follow-up on the Supplier, read back as last_followup)."""
+	"""E-mail the supplier its bills missing in GSTR-2B of the period (document, date, taxable, tax) at its recipient
+	(recipients), and log it (a GST Log row of action Follow-up on the Supplier, read back as last_followup). Refused
+	while the period's GSTR-2B is not downloaded (nothing can be missing from it), without an email, and within
+	FOLLOWUP_HOURS of the last follow-up of the supplier for the period."""
 	from accounts_intelligence.gst import register
 
-	rows = [r for r in purchase_rows(gstin, period) if r["status"] == "missing_in_2b" and r["party_gstin"] == supplier_gstin]
+	rp = periods.return_period(gstin, period)
+	state, _why = gstr2b_state(gstin, tieout.months(gstin, rp))
+	if state:
+		frappe.throw(followup_refusal(gstin, rp, None, None, None))
+	rows = [r for r in purchase_rows(gstin, rp) if r["status"] == "missing_in_2b" and r["party_gstin"] == supplier_gstin]
 	if not rows:
-		frappe.throw(_("No bill of {0} is missing in GSTR-2B {1}.").format(supplier_gstin, _month(period)))
+		frappe.throw(_("No bill of {0} is missing in GSTR-2B {1}.").format(supplier_gstin, _month(rp)))
 	supplier = next((r["erp"]["supplier"] for r in rows if r["erp"].get("supplier")), None) or supplier_gstin
-	email = _email(supplier) if frappe.db.exists("Supplier", supplier) else None
-	if not email:
-		frappe.throw(_("No email on {0}").format(supplier))
+	recipient = recipients([supplier]).get(supplier) if frappe.db.exists("Supplier", supplier) else None
+	why = followup_refusal(gstin, rp, supplier, recipient, last_sent([supplier], rp).get(supplier), len(rows), state)
+	if why:
+		frappe.throw(why)
+	email, contact = recipient
 	lines = "".join(
 		f"<tr><td>{frappe.utils.escape_html(r['document'])}</td><td>{r['date']}</td>"
 		f"<td style='text-align:right'>{gst.money(r['erp']['taxable'])}</td><td style='text-align:right'>{gst.money(r['erp']['tax'])}</td></tr>"
@@ -828,13 +1239,15 @@ def followup(gstin: str, supplier_gstin: str, period: str) -> dict:
 	company = gst.site_company()
 	message = (
 		f"<p>Dear {frappe.utils.escape_html(supplier)},</p><p>These invoices of yours to {frappe.utils.escape_html(company)} "
-		f"(GSTIN {gstin}) are not in our GSTR-2B for {_month(periods.return_period(gstin, period))}. Please file them "
+		f"(GSTIN {gstin}) are not in our GSTR-2B for {_month(rp)}. Please file them "
 		"in your GSTR-1 / IFF, or tell us if they were reported under another GSTIN or period.</p>"
 		"<table border='1' cellpadding='4' cellspacing='0'><tr><th>Invoice</th><th>Date</th><th>Taxable</th>"
 		f"<th>Tax</th></tr>{lines}</table>"
 	)
-	frappe.sendmail(recipients=[email], subject=_("Invoices missing in GSTR-2B {0}: {1}").format(_month(period), company),
+	frappe.sendmail(recipients=[email], subject=_("Invoices missing in GSTR-2B {0}: {1}").format(_month(rp), company),
 					message=message, reference_doctype="Supplier", reference_name=supplier)  # fmt: skip
-	register.log(FOLLOWUP_ACTION, "Supplier", [supplier], period=periods.return_period(gstin, period),
+	register.log(FOLLOWUP_ACTION, "Supplier", [supplier], period=rp,
 				 message=f"Follow-up: {supplier_gstin}: {len(rows)} document(s) missing in GSTR-2B sent to {email}")  # fmt: skip
-	return {"sent_to": email, "documents": len(rows), "supplier": supplier}
+	n = len(rows)
+	return {"sent_to": email, "contact": contact, "documents": n, "supplier": supplier,
+			"message": f"{n} {'bill' if n == 1 else 'bills'} missing in GSTR-2B {_month(rp)} sent to {email} ({contact})."}  # fmt: skip

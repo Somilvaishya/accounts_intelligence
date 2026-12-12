@@ -13,6 +13,11 @@ a side should be here and is not, never 0):
 	ledger     the credit ledger's books input | closing rebuilt from the filed returns, after the latest return filed
 	           up to the period (the Credit ledger page's row)
 	reversals  the Reversals page's due rows (Rules 37, 37A, 42 / 43; drafts of Rules 42 / 43 included, as it shows them)
+	           due up to the period (Compare's scope)
+Each compare row's note is short (at most NOTE_MAX characters); note_detail has the whole text (per GSTIN for the
+company).
+One scope for the buckets and Needs you: what is open up to the period, from the GST start period (header.scope_label;
+Compare's scope "open"); each bucket's and Needs-you item's filter / link opens exactly the rows it counts.
 """
 
 import frappe
@@ -26,6 +31,7 @@ RED, AMBER = "red", "amber"
 HEADS = red.HEADS
 COVERED = frozenset({"R6", "R7", "R8", "V1", "V3", "V4"})  # issues another needs-you item lists
 DUE_SOON = 5  # days
+NOTE_MAX = 80
 DID = ("linked", "accepted", "uploaded", "claimed", "drafts")
 API = "accounts_intelligence.gst.api."
 
@@ -78,39 +84,41 @@ def autopilot_status(gstin: str | None = None) -> dict:
 # ── compare rows, per GSTIN ─────────────────────────────────────────────────
 
 
-def _part(label, erp=None, portal=None, ims=None, state=None, note=None, drill=None, link=None) -> dict:
+def _short(text) -> str | None:
+	"""A note in at most NOTE_MAX characters."""
+	if not text:
+		return None
+	text = " ".join(str(text).split())
+	return text if len(text) <= NOTE_MAX else text[: NOTE_MAX - 1].rstrip(" ,;:.") + "…"
+
+
+def _part(label, erp=None, portal=None, ims=None, state=None, note=None, drill=None, link=None, detail=None,
+		  unknown=()) -> dict:  # fmt: skip
+	"""A compare row of one GSTIN. note: the short note; detail: the whole text (None when the note says it all);
+	unknown: the sides that should be here and are not (a side None for another reason does not apply)."""
 	gap = flt(erp - portal, 2) if erp is not None and portal is not None else None
 	if state is None:
 		state = "gap" if gap is not None and abs(gap) >= gst.tolerance() else ("ok" if gap is not None else "unknown")
-	return {"label": label, "erp": erp, "portal": portal, "ims": ims, "gap": gap, "state": state, "note": note,
-			"drill": drill or {}, "link": link}  # fmt: skip
+	short = _short(note)
+	detail = detail or (note if note and note != short else None)
+	return {"label": label, "erp": erp, "portal": portal, "ims": ims, "gap": gap, "state": state, "note": short,
+			"note_detail": detail if detail != short else None, "drill": drill or {}, "link": link,
+			"_unknown": set(unknown) | ({"erp", "portal"} - {k for k, v in (("erp", erp), ("portal", portal)) if v is not None}
+										if state == "unknown" else set())}  # fmt: skip
 
 
 def gstr2b_state(gstin: str, months) -> tuple[str | None, str | None]:
-	"""(None, None) when GSTR-2B of every month is downloaded; ("na", why) while a month's is not out yet (the 14th of
-	the next month); ("unknown", why) when one that is out is not downloaded."""
-	from accounts_intelligence.gst import missing
-
-	downloaded = set(frappe.get_all("GSTR Import Log", filters={"gstin": gstin, "return_type": "GSTR2b",
-								  "return_period": ["in", list(months)], "request_id": ["in", ["", None]]},
-								  pluck="return_period"))  # fmt: skip
-	waiting = [m for m in months if m not in downloaded]
-	if not waiting:
-		return None, None
-	label = lambda found: ", ".join(compare._month(m) for m in found)  # noqa: E731
-	late = [m for m in waiting if getdate() > missing._following(m, 14)]
-	if late:
-		return "unknown", f"GSTR-2B {label(late)} is not downloaded."
-	return "na", f"GSTR-2B {label(waiting)} comes on {missing._following(waiting[-1], 14).strftime('%d %b %Y')}."
+	return compare.gstr2b_state(gstin, months)
 
 
 def ims_accepted(gstin: str, months) -> list:
-	"""The GSTIN's IMS documents of the months (the IMS page's period filter) whose action is Accepted."""
+	"""The GSTIN's IMS documents of the months, each by its one month (compare.portal_period), whose action is
+	Accepted."""
 	return frappe.db.sql(
 		f"""
 		select {", ".join(compare.FIELDS)} from `tabGST Inward Supply`
 		where company_gstin = %(gstin)s and is_downloaded_from_ims = 1 and ims_action = 'Accepted'
-			and (return_period_2b in %(months)s or sup_return_period in %(months)s)
+			and {compare.PORTAL_PERIOD} in %(months)s
 		order by bill_date, name
 		""",
 		{"gstin": gstin, "months": list(months)},
@@ -133,18 +141,22 @@ def gstr2b_total(gstin: str, months) -> dict:
 def purchases(gstin: str, period: str) -> dict:
 	months = tieout.months(gstin, period)
 	erp = _sum(tieout.books(gstin, period)["4A"]["OTH"])
-	state, note = gstr2b_state(gstin, months)
+	state, why = gstr2b_state(gstin, months)
 	portal = None if state else _sum(gstr2b_total(gstin, months))
-	ims = _sum(_ims_sum(gstin, months)) if _ims_known(gstin) else None
+	known = _ims_known(gstin)
+	ims = _sum(_ims_sum(gstin, months)) if known else None
 	drill = {"erp": _drill("table4.books", gstin, period, part="4A:OTH")}
 	if portal is not None:
 		drill["portal"] = _drill("home.compare", gstin, period, row="purchases", side="portal")
 	if ims is not None:
 		drill["ims"] = _drill("home.compare", gstin, period, row="purchases", side="ims")
-	if ims is None:
-		note = " ".join(x for x in (note, "IMS is not downloaded.") if x)
-	return _part("Purchases: ITC claimed (4(A)(5)) · GSTR-2B · IMS accepted", erp, portal, ims, state, note, drill,
-				 _link("compare", kind="purchases", gstin=gstin, period=period))  # fmt: skip
+	notes = [why] if why else []
+	if not known:
+		notes.append("IMS is not downloaded.")
+	short = " · ".join(_short(n).rstrip(".") for n in notes) if notes else None
+	return _part("Purchases: ITC claimed (4(A)(5)) · GSTR-2B · IMS accepted", erp, portal, ims, state, short, drill,
+				 _link("compare", kind="purchases", gstin=gstin, period=period), " ".join(notes) or None,
+				 unknown=(("portal",) if state == "unknown" else ()) + (() if known else ("ims",)))  # fmt: skip
 
 
 def _ims_sum(gstin, months) -> dict:
@@ -166,24 +178,30 @@ def sales(gstin: str, period: str, rows=None) -> dict:
 					 "ok" if status == gstr1.TIES else "gap", None, drill, link)  # fmt: skip
 	books = _sum(row["books"]) if row.get("books") else None
 	if status in (gstr1.FILED_NO_DATA, gstr1.NOT_COMPUTED):
-		note = (f"GSTR-1 {month} is filed; its figures are not downloaded." if status == gstr1.FILED_NO_DATA
-				else f"GSTR-1 {month} is not compared with the books yet: recompute it.")  # fmt: skip
-		return _part("Sales: books · GSTR-1 filed", books, None, None, "unknown", note,
-					 {"erp": _drill("gstr1.books", gstin, period)} if books is not None else {}, link)  # fmt: skip
+		if status == gstr1.FILED_NO_DATA:
+			short, note = f"GSTR-1 {month} filed: figures not downloaded", f"GSTR-1 {month} is filed; its figures are not downloaded."
+		else:
+			short, note = f"GSTR-1 {month}: recompute it", f"GSTR-1 {month} is not compared with the books yet: recompute it."
+		return _part("Sales: books · GSTR-1 filed", books, None, None, "unknown", short,
+					 {"erp": _drill("gstr1.books", gstin, period)} if books is not None else {}, link, note,
+					 unknown=("portal",))  # fmt: skip
 	rows = compare.sales_rows(gstin, period) if rows is None else rows
 	einvoiced = [r for r in rows if r["status"] in ("matched", "missing_irn")]
-	due = f"due {getdate(row['due_date']).strftime('%d %b %Y')}" if row.get("due_date") else ""
+	day = getdate(row["due_date"]) if row.get("due_date") else None
+	due = f"due {day.strftime('%d %b %Y')}" if day else ""
 	if not einvoiced:
 		return _part("Sales: books · GSTR-1 filed", books, None, None, "na",
-					 f"GSTR-1 {month} not filed yet ({status.lower()}{', ' + due if due else ''}); no e-invoice applies.",
-					 {"erp": _drill("gstr1.books", gstin, period)} if books is not None else {}, link)  # fmt: skip
+					 f"GSTR-1 {month} not filed yet ({status.lower()})" + (f", due {day.strftime('%d %b')}" if day else ""),
+					 {"erp": _drill("gstr1.books", gstin, period)} if books is not None else {}, link,
+					 f"GSTR-1 {month} not filed yet ({status.lower()}{', ' + due if due else ''}); no e-invoice applies.")  # fmt: skip
 	erp = flt(sum(r["erp"]["tax"] for r in einvoiced), 2)
 	portal = flt(sum(r["erp"]["tax"] for r in einvoiced if r["status"] == "matched"), 2)
 	without = sum(1 for r in einvoiced if r["status"] == "missing_irn")
 	drill = {side: _drill("home.compare", gstin, period, row="sales", side=side) for side in ("erp", "portal")}
 	note = f"GSTR-1 {month} not filed yet{' (' + due + ')' if due else ''}: invoices e-invoicing applies to against their IRN"
 	note += f"; {_plural(without, 'invoice')} without one." if without else "."
-	return _part("Sales: e-invoices · IRN generated", erp, portal, None, None, note, drill, link)
+	short = f"GSTR-1 {month} not filed: e-invoices vs IRN" + (f", {without} without" if without else "")
+	return _part("Sales: e-invoices · IRN generated", erp, portal, None, None, short, drill, link, note)
 
 
 def gstr3b(gstin: str, period: str) -> dict:
@@ -194,15 +212,20 @@ def gstr3b(gstin: str, period: str) -> dict:
 	link = _link("gstr3b", gstin=gstin, period=period)
 	if not row["filed"]:
 		if row["status"] == three.UNKNOWN:
-			return _part(label, state="unknown", note=f"GSTR-3B {month}: filing status not known.", link=link)
+			return _part(label, state="unknown", note=f"GSTR-3B {month}: filing status not known", link=link,
+						 detail=f"GSTR-3B {month}: filing status not known.")  # fmt: skip
 		late = row.get("days_late")
-		note = f"GSTR-3B {month} not filed yet: due {getdate(row['due_date']).strftime('%d %b %Y')}"
+		day = getdate(row["due_date"])
+		note = f"GSTR-3B {month} not filed yet: due {day.strftime('%d %b %Y')}"
 		note += f" ({_plural(late, 'day')} late)." if late else "."
-		return _part(label, state="na", note=note, link=link)
+		short = f"GSTR-3B {month} due {day.strftime('%d %b')}" + (f", {_plural(late, 'day')} late" if late else "")
+		return _part(label, state="na", note=short, link=link, detail=note)
 	if row["status"] in (three.NOT_WORKED_OUT, three.AWAITING):
-		note = (f"GSTR-3B {month} is being worked out." if row["status"] == three.NOT_WORKED_OUT
-				else f"GSTR-3B {month} is filed; its figures are not downloaded.")  # fmt: skip
-		return _part(label, state="unknown", note=note, link=link)
+		if row["status"] == three.NOT_WORKED_OUT:
+			short, note = f"GSTR-3B {month} being worked out", f"GSTR-3B {month} is being worked out."
+		else:
+			short, note = f"GSTR-3B {month} filed: figures not downloaded", f"GSTR-3B {month} is filed; its figures are not downloaded."
+		return _part(label, state="unknown", note=short, link=link, detail=note)
 	table = row["tables"].get("6.1") or {}
 	erp = _sum(table["books"]) if table.get("books") else None
 	portal = _sum(table["filed"]) if table.get("filed") else None
@@ -219,11 +242,11 @@ def ledger(gstin: str, period: str) -> dict:
 	from accounts_intelligence.gst.liability import ledger as credit
 
 	link = _link("ledger", gstin=gstin)
-	rows = [r for r in credit.credit_ledger(gstin)["rows"] if periods.key(r["period"]) <= periods.key(period)]
-	if not rows:
+	r = credit.latest_row(gstin, period)
+	if not r:
 		return _part("Credit ledger: books · rebuilt from the filed returns", state="na",
-					 note="No GSTR-3B filed yet: the credit ledger starts with the first.", link=link)  # fmt: skip
-	r = rows[-1]
+					 note="No GSTR-3B filed yet", link=link,
+					 detail="No GSTR-3B filed yet: the credit ledger starts with the first.")  # fmt: skip
 	erp = _sum(r["books_input"]) if r.get("books_input") is not None else None
 	portal = _sum(r["closing"]) if r.get("closing") is not None else None
 	state = {credit.T_TIES: "ok", credit.T_DIFFERS: "gap", credit.T_NA: "na"}.get(r["state"], "unknown")
@@ -232,8 +255,10 @@ def ledger(gstin: str, period: str) -> dict:
 		drill["erp"] = _drill("ledger.books_input", gstin, r["period"])
 	if portal is not None:
 		drill["portal"] = _drill("ledger.closing", gstin, r["period"])
+	why = r.get("why")
+	short = {credit.NO_OPENING: "Opening balance not entered", credit.FILED_LATE: "Filed late: compared at the next return"}.get(why, why)
 	return _part(f"Credit ledger after GSTR-3B {compare._month(r['period'])}: books · rebuilt", erp, portal, None, state,
-				 r.get("why"), drill, link)  # fmt: skip
+				 short, drill, link, (why[:1].upper() + why[1:] + ".") if why else None)  # fmt: skip
 
 
 def reversals(gstin: str | None, due_rows: list, period: str) -> dict:
@@ -244,30 +269,49 @@ def reversals(gstin: str | None, due_rows: list, period: str) -> dict:
 		_add(total, r)
 	erp = _sum(total)
 	drafts = sum(1 for r in due_rows if r.get("register_status") == DRAFT)
-	note = f"{_plural(len(due_rows), 'reversal')} due" + (f" ({drafts} in draft)." if drafts else ".") if due_rows else None
+	note = detail = None
+	if due_rows:
+		note = f"{_plural(len(due_rows), 'reversal')} due" + (f" ({drafts} in draft)" if drafts else "")
+		rules = {}
+		for r in due_rows:
+			rules[r["rule"]] = rules.get(r["rule"], 0) + 1
+		detail = (f"{note} up to {compare._month(period)}: "
+				  + ", ".join(f"{rule} ({n})" for rule, n in sorted(rules.items())) + ".")  # fmt: skip
 	state = "gap" if erp >= gst.tolerance() else "ok"
 	return {"label": "Reversals due (Rules 37, 37A, 42 / 43)", "erp": erp, "portal": None, "ims": None,
-			"gap": erp if state == "gap" else 0.0, "state": state, "note": note,
+			"gap": erp if state == "gap" else 0.0, "state": state, "note": note, "note_detail": detail,
 			"drill": {"erp": _drill("home.compare", gstin or "", period, row="reversals", side="erp")},
-			"link": _link("reversals", gstin=gstin, state="due")}  # fmt: skip
+			"link": _link("compare", kind="reversals", gstin=gstin, period=period, view="all", status="due,draft")}  # fmt: skip
+
+
+def _public(part: dict) -> dict:
+	return {k: v for k, v in part.items() if not k.startswith("_")}
 
 
 def _combine(key: str, parts: dict, gstin: str | None, period: str) -> dict:
 	"""One compare row of the GSTINs' parts: one GSTIN's as it is; several summed side by side (a side not known for
-	a GSTIN whose comparison applies is not known for the company), each GSTIN's in gstins."""
+	one GSTIN is not known for the company, a side that does not apply to one is left out), each GSTIN's in
+	gstins; the note short, note_detail each GSTIN's."""
 	if len(parts) == 1:
 		(_g, p), = parts.items()
-		return {"key": key, **p, "gstins": []}
+		return {"key": key, **_public(p), "gstins": []}
 	out = {"key": key, "label": next(iter(parts.values()))["label"]}
 	for side in ("erp", "portal", "ims"):
 		values = [p[side] for p in parts.values() if p[side] is not None]
-		missing = any(p[side] is None and p["state"] != "na" for p in parts.values())
+		missing = any(side in p["_unknown"] for p in parts.values())
 		out[side] = None if missing or not values else flt(sum(values), 2)
 	out["gap"] = flt(out["erp"] - out["portal"], 2) if out["erp"] is not None and out["portal"] is not None else None
 	states = {p["state"] for p in parts.values()}
 	out["state"] = next((s for s in ("unknown", "gap", "ok") if s in states), "na")
-	notes = [f"{g}: {p['note']}" for g, p in parts.items() if p.get("note")]
-	out["note"] = " ".join(notes) or None
+	pieces = {}  # each short note's parts, with how many GSTINs say it when not all do
+	for p in parts.values():
+		for piece in (p.get("note") or "").split(" · "):
+			if piece:
+				pieces[piece] = pieces.get(piece, 0) + 1
+	shorts = [piece if n == len(parts) else f"{piece} ({n} of {len(parts)})" for piece, n in pieces.items()]
+	out["note"] = _short(" · ".join(shorts)) if shorts else None
+	details = [f"{g}: {p.get('note_detail') or p['note']}" for g, p in parts.items() if p.get("note")]
+	out["note_detail"] = "\n".join(details) or None
 	drill = {}
 	if key == "purchases":
 		drill = {side: _drill("home.compare", "", period, row="purchases", side=side) for side in ("erp", "portal", "ims")
@@ -275,7 +319,7 @@ def _combine(key: str, parts: dict, gstin: str | None, period: str) -> dict:
 	out["drill"] = drill
 	link = dict(next(iter(parts.values()))["link"] or {})
 	out["link"] = {"page": link.get("page"), "params": {k: v for k, v in (link.get("params") or {}).items() if k != "gstin"}}
-	out["gstins"] = [{"gstin": g, **p} for g, p in parts.items()]
+	out["gstins"] = [{"gstin": g, **_public(p)} for g, p in parts.items()]
 	return out
 
 
@@ -294,9 +338,47 @@ def _tax_of(rows) -> float:
 	return _sum(total)
 
 
-def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls) -> list[dict]:
-	"""Only what autopilot cannot settle, grouped; red first, then by amount."""
-	from accounts_intelligence.gst import cache, ims, pull, verdict
+def _deferred_link(gstin, period, held) -> dict:
+	"""The Claims rows of the bills deferred by a person: their tab (Ready, Missed or Stuck; "unclaimed": all three)
+	with deferred=1 (only a person's defer reason), or the Stuck tab's defer-reason group when they are all stuck for
+	one reason."""
+	tabs = {("ready" if r["ready_kind"] != "filed" else "missed") if r["ready_for"] else "stuck" for r in held}
+	reasons = {r["defer_reason"] for r in held}
+	if tabs == {"stuck"} and len(reasons) == 1:
+		return _link("claims", gstin=gstin, tab="stuck", group=f"defer:{reasons.pop()}", to=period)
+	return _link("claims", gstin=gstin, tab=tabs.pop() if len(tabs) == 1 else "unclaimed", deferred=1, to=period)
+
+
+def _left_why(row, on: bool, undone: set) -> str:
+	"""Why an IMS document to decide is a person's: what the autopilot never does."""
+	ims, portal = row["ims"] or {}, row["portal"] or {}
+	if row["ims_status"] != "not_decided" or (ims.get("on_portal") or "No Action") != "No Action":
+		return "pending or decided on the portal"
+	if portal.get("doc_type") not in ("Invoice", "Debit Note") or portal.get("classification") not in ("B2B", "CDNR"):
+		return "credit notes, amendments or e-commerce"
+	if portal.get("name") in undone:
+		return "taken back from the autopilot"
+	return "the bill does not match exactly" if on else "the autopilot is off"
+
+
+def pending_uploads(rgs) -> dict[str, int]:
+	"""{GSTIN: IMS actions decided here and not on the portal yet} (India Compliance's pending upload; every period:
+	an upload sends them all)."""
+	from accounts_intelligence.gst import ims
+
+	found = dict.fromkeys(rgs, 0)
+	for d in frappe.get_all(compare.INWARD, filters={"company_gstin": ["in", list(rgs) or [""]], "is_downloaded_from_ims": 1,
+													 "previous_ims_action": ["is", "set"]},
+							fields=["company_gstin", "ims_action", "previous_ims_action", "is_declaration_pending_upload"]):  # fmt: skip
+		if ims._pending_upload(d):
+			found[d.company_gstin] += 1
+	return found
+
+
+def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls, purchases_rows=(), uploads=None) -> list[dict]:
+	"""Only what autopilot cannot settle, grouped; red first, then by amount. Open up to the period (the buckets' scope):
+	each item's link opens the rows it counts."""
+	from accounts_intelligence.gst import cache, pull, verdict
 	from accounts_intelligence.gst import missing as missing_data
 	from accounts_intelligence.gst.reversal import DOCTYPE, DRAFT
 
@@ -338,7 +420,7 @@ def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls) -> list[
 				reasons[r["defer_reason"]] = reasons.get(r["defer_reason"], 0) + 1
 			items.append(_need("deferred", f"{_plural(len(held), 'bill')} deferred by a person", len(held), _tax_of(held),
 							   AMBER, "; ".join(f"{w} ({n})" for w, n in reasons.items()) + ": the autopilot never claims them.",
-							   None, _link("claims", gstin=gstin, tab="stuck", to=period)))  # fmt: skip
+							   None, _deferred_link(gstin, period, held)))  # fmt: skip
 		late = [r for r in rows if r["ready_kind"] == "filed" and r["late_ok"] and (r["doctype"], r["name"]) not in held_keys]
 		if late:
 			doctypes = {r["doctype"] for r in late}
@@ -363,25 +445,22 @@ def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls) -> list[
 							   _tax_of(alone), AMBER,
 							   f"In GSTR-2B or IMS up to {month} with no bill: book the bill, or reject it in IMS.", None,
 							   _link("claims", gstin=gstin, tab="portal", to=period)))  # fmt: skip
-	decide, upload = [], {}
-	for g in rgs:
-		found_ims = ims.rows(g, "all")
-		rows = [r for r in found_ims["rows"] if ims._view(r, "decide")]
-		if status.get("on"):
-			taken = autopilot_takes(g, [r["name"] for r in rows])
-			rows = [r for r in rows if r["name"] not in taken]
-		decide += rows
-		if found_ims["counts"]["upload"]:
-			upload[g] = found_ims["counts"]["upload"]
+	decide = compare.filtered(list(purchases_rows), "purchases", preset="ims_decide")
 	if decide:
-		why = {}
+		on, why = compare.autopilot_on(), {}
+		undone = set().union(*(compare.taken_back(g, [r["portal"]["name"] for r in decide if r["gstin"] == g])
+							   for g in {r["gstin"] for r in decide}))  # fmt: skip
 		for r in decide:
-			why[_left_why(r)] = why.get(_left_why(r), 0) + 1
+			reason = _left_why(r, on, undone)
+			why[reason] = why.get(reason, 0) + 1
 		items.append(_need("ims_decide", f"{_plural(len(decide), 'IMS document')} to decide", len(decide),
-						   _tax_of(decide), AMBER,
+						   _tax_of(r["portal"]["heads"] for r in decide), AMBER,
 						   "; ".join(f"{n} {w}" for w, n in why.items()) + ": accept, keep pending or reject each.", None,
-						   _link("ims", gstin=gstin, view="decide")))  # fmt: skip
-	for g, n in upload.items():
+						   _link("compare", **IMS_DECIDE, gstin=gstin, period=period)))  # fmt: skip
+	uploads = pending_uploads(rgs) if uploads is None else uploads
+	for g, n in uploads.items():
+		if not n:
+			continue
 		action = ({"label": "Upload to IMS", "method": API + "ims_upload", "args": {"gstin": g}}
 				  if pulls and pull.session_valid(g) else None)  # fmt: skip
 		items.append(_need("ims_upload", f"{_plural(n, 'IMS action')} of {g} to upload", n, None, AMBER,
@@ -398,8 +477,8 @@ def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls) -> list[
 	if due:
 		items.append(_need("reversals_due", f"{_plural(len(due), 'reversal')} to book", len(due), _tax_of(due),
 						   RED if any(r.get("severity") == RED for r in due) else AMBER,
-						   "Due and not drafted: " + ", ".join(sorted({r["rule"] for r in due})) + ".", None,
-						   _link("reversals", gstin=gstin, state="due")))  # fmt: skip
+						   f"Due up to {month} and not drafted: " + ", ".join(sorted({r["rule"] for r in due})) + ".", None,
+						   _link("compare", kind="reversals", gstin=gstin, period=period, view="all", status="due")))  # fmt: skip
 	issues = [i for i in found if i["area"] != "data" and i["code"] not in COVERED and not i["explained"]
 			  and i["severity"] == RED]  # fmt: skip
 	if issues:
@@ -423,39 +502,13 @@ def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls) -> list[
 	return items
 
 
-def autopilot_takes(gstin: str, names) -> set[str]:
-	"""The IMS documents (of names) the autopilot accepts on its next run, by its own rule (autopilot._accept's selection
-	and autopilot.exact_documents): "No Action" here and on the portal, an invoice or debit note of B2B / CDNR, no
-	amendment, no declaration waiting, linked to one submitted B2B bill under control that matches it exactly, not
-	deferred for another reason, its IMS period open, the guards allowing."""
-	from accounts_intelligence.gst import autopilot
-
-	docs = [
-		d
-		for d in frappe.get_all(compare.INWARD, filters={"name": ["in", list(names) or [""]], "company_gstin": gstin,
-							   "ims_action": "No Action", "link_doctype": autopilot.PI, "link_name": ["is", "set"]},
-							   fields=autopilot.INWARD_FIELDS)  # fmt: skip
-		if (d.previous_ims_action or "No Action") == "No Action" and d.classification in autopilot.ACCEPT_CLASSES
-		and d.doc_type in autopilot.ACCEPT_TYPES and not d.is_amended and not d.is_declaration_pending_upload
-	]
-	return {d.name for d in autopilot.exact_documents(gstin, docs)}
-
-
-def _left_why(row) -> str:
-	"""Why a document to decide is a person's: what the autopilot never does."""
-	if row["ims_action"] != "No Action" or (row.get("previous_ims_action") or "No Action") != "No Action":
-		return "pending or decided on the portal"
-	if row["doc_type"] not in ("Invoice", "Debit Note") or row["classification"] not in ("B2B", "CDNR"):
-		return "credit notes, amendments or e-commerce"
-	return "the bill does not match exactly"
-
-
 # ── buckets, header, alerts ─────────────────────────────────────────────────
 
+IMS_DECIDE = {"kind": "purchases", "view": "all", "scope": "open", "preset": "ims_decide"}
 BUCKETS = (
 	("claimable_now", "Claimable now", "purchases", {"preset": "claimable"}),
 	("claimable_after_fix", "Claimable after a fix", "purchases", {"preset": "needs_fix"}),
-	("ims_pending", "IMS action pending", "purchases", {"status": "ims_pending"}),
+	("ims_pending", "IMS action pending", "purchases", {"preset": "ims_decide"}),
 	("missing_in_2b", "Missing in GSTR-2B", "purchases", {"status": "missing_in_2b"}),
 	("missing_in_books", "Missing in the books", "purchases", {"status": "missing_in_books"}),
 	("reversed_ineligible", "Reversed or ineligible", "reversals", {"status": "booked,reclaim_due"}),
@@ -463,9 +516,9 @@ BUCKETS = (
 
 
 def buckets(grid: dict, gstin, period) -> list[dict]:
-	"""The period's documents in the order the accountant acts on them; filter: the compare arguments that list exactly
-	these rows."""
-	out = []
+	"""Where the ITC stands, open up to the period (grid: Compare's scope "open" purchases, the reversals of the
+	period), in the order the accountant acts on it; filter: the compare arguments that list exactly these rows."""
+	out, note = [], compare.scope_label(period)
 	for key, label, kind, args in BUCKETS:
 		rows = compare.filtered(grid[kind], kind, status=args.get("status"), preset=args.get("preset"))
 		itc, taxable = {}, 0.0
@@ -477,15 +530,15 @@ def buckets(grid: dict, gstin, period) -> list[dict]:
 				_add(itc, r["portal"]["heads"])
 				taxable += flt(r["portal"]["taxable"])
 		out.append({"key": key, "label": label, "count": len(rows), "taxable": flt(taxable, 2),
-					"itc": {h: flt(itc.get(h), 2) for h in HEADS},
-					"filter": {"kind": kind, "gstin": gstin, "period": period, "view": "all", **args}})  # fmt: skip
+					"itc": {h: flt(itc.get(h), 2) for h in HEADS}, "note": note,
+					"filter": {"kind": kind, "gstin": gstin, "period": period, "view": "all", "scope": "open", **args}})  # fmt: skip
 	return out
 
 
-def header(rgs, period) -> dict:
-	from accounts_intelligence.gst import due, filing, ims
+def header(rgs, period, uploads=None) -> dict:
+	from accounts_intelligence.gst import due, filing
 
-	generated, filed, dues, pushed = [], [], [], 0
+	generated, filed, dues = [], [], []
 	for g in rgs:
 		rp = periods.return_period(g, period)
 		months = tieout.months(g, rp)
@@ -499,14 +552,13 @@ def header(rgs, period) -> dict:
 			filed.append(True)
 		else:
 			filed.append(False if filing.is_known(g, "GSTR-3B", rp, due_on, False, getdate()) else "unknown")
-		pushed += sum(1 for d in frappe.get_all(compare.INWARD, filters={"company_gstin": g, "is_downloaded_from_ims": 1,
-												 "previous_ims_action": ["is", "set"]},
-												 fields=["ims_action", "previous_ims_action", "is_declaration_pending_upload"])
-					  if ims._pending_upload(d))  # fmt: skip
+	uploads = pending_uploads(rgs) if uploads is None else uploads
 	return {
 		"period": period,
+		"scope": "open",
+		"scope_label": compare.scope_label(period),
 		"gstr2b_generated_on": str(min(generated)) if generated and None not in generated else None,
-		"ims_not_pushed": pushed,
+		"ims_not_pushed": sum(uploads.values()),
 		"gstr3b_filed": ("unknown" if "unknown" in filed else all(filed)) if filed else False,
 		"due_date": str(min(dues)) if dues else None,
 	}
@@ -560,48 +612,56 @@ def home(gstin: str | None = None, period: str | None = None) -> dict:
 	"""The Home screen (module docstring)."""
 	from accounts_intelligence.gst import breakup, cache, views
 	from accounts_intelligence.gst import verdict as answer
-	from accounts_intelligence.gst.reversal import RULES
+	from accounts_intelligence.gst.reversal import RULES, rule37
 	from accounts_intelligence.gst.reversal import view as reversal_view
 
 	period = period or compare.default_period()
 	if not periods.is_valid(period):
 		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
 	enabled = gst.enabled()
-	verdict = breakup.mark_verdict(answer.verdict(gstin), gstin)
-	own, rgs = views._gstins(gstin), compare.return_gstins(gstin)
-	status = autopilot_status(gstin)
-	note = None
-	if gstin and enabled and gst.is_isd(gstin):
-		note = _("{0} is an input service distributor: it files no GSTR-1 / GSTR-3B; its credit is on the ISD page.").format(gstin)
-	result = {"verdict": verdict, "period": period, "compare": [], "needs_you": [], "autopilot": status, "note": note,
-			  "buckets": [], "header": None, "alerts": []}  # fmt: skip
-	if not enabled:
-		return result
-	found = [i for items in cache.issues_of(own).values() for i in items] if own else []
-	pulls = bool(cint(frappe.db.get_single_value(gst.SETTINGS, "gst_pull_enabled")))
-	page_rows, grid, parts = [], {"purchases": [], "sales": [], "reversals": []}, {}
-	with periods.cached():
+	with periods.once():
+		if enabled:
+			# read-only: each reversal rule worked out once for the issues behind the verdict, the reversal rows and the
+			# warnings, Rule 37 with the warnings' days ahead first so that its one run serves every call (periods.once)
+			rule37.work_out(gst.company_gstins(gst.site_company()), None, ahead=compare.WARNING_DAYS)
+		verdict = breakup.mark_verdict(answer.verdict(gstin), gstin)
+		own, rgs = views._gstins(gstin), compare.return_gstins(gstin)
+		status = autopilot_status(gstin)
+		note = None
+		if gstin and enabled and gst.is_isd(gstin):
+			note = _("{0} is an input service distributor: it files no GSTR-1 / GSTR-3B; its credit is on the ISD page.").format(gstin)
+		result = {"verdict": verdict, "period": period, "compare": [], "needs_you": [], "autopilot": status, "note": note,
+				  "buckets": [], "header": None, "alerts": []}  # fmt: skip
+		if not enabled:
+			return result
+		found = [i for items in cache.issues_of(own).values() for i in items] if own else []
+		pulls = bool(cint(frappe.db.get_single_value(gst.SETTINGS, "gst_pull_enabled")))
+		page_rows, grid, parts = [], {"purchases": [], "sales": [], "reversals": []}, {}
+		if rgs:
+			listed_all = reversal_view.reversals(gstin if len(rgs) == 1 and gstin else None, None, "all")["rows"]
+			warned = compare.warnings(rgs)
+			grid["purchases"] = compare.rows_of("purchases", rgs, period, "open")
 		for g in rgs:
 			rp = periods.return_period(g, period)
-			listed = reversal_view.reversals(g, None, "all")["rows"]
-			due_rows = [r for r in listed if r["state"] == "due" and r["rule"] in RULES]
+			listed = [r for r in listed_all if r.get("gstin") == g]
+			due_rows = [r for r in listed if r["state"] == "due" and r["rule"] in RULES and compare.up_to(r, rp)]
 			page_rows += due_rows
-			grid["purchases"] += compare.rows_of("purchases", [g], rp)
 			sales_rows = compare.sales_rows(g, rp)
 			grid["sales"] += sales_rows
-			grid["reversals"] += compare.reversal_rows(g, rp, listed=listed)
+			grid["reversals"] += compare.reversal_rows(g, rp, listed=listed, warned=warned[g])
 			for key, fn in (("purchases", lambda: purchases(g, rp)), ("sales", lambda: sales(g, rp, sales_rows)),
 							("gstr3b", lambda: gstr3b(g, rp)), ("ledger", lambda: ledger(g, rp)),
 							("reversals", lambda: reversals(g, due_rows, rp))):  # fmt: skip
 				parts.setdefault(key, {})[g] = fn()
-	if rgs:
-		result["compare"] = [_combine(key, parts[key], gstin, period) for key in ("purchases", "sales", "gstr3b", "ledger")]
-		row = reversals(rgs[0] if len(rgs) == 1 else None, page_rows, period)
-		result["compare"].append({"key": "reversals", **row, "gstins": []})
-		result["buckets"] = buckets(grid, gstin, period)
-		result["header"] = header(rgs, period)
-		result["alerts"] = alerts(rgs, period, parts, found)
-	result["needs_you"] = needs_you(gstin, period, rgs, own, status, found, page_rows, pulls)
+		uploads = pending_uploads(rgs)
+		if rgs:
+			result["compare"] = [_combine(key, parts[key], gstin, period) for key in ("purchases", "sales", "gstr3b", "ledger")]
+			row = reversals(rgs[0] if len(rgs) == 1 else None, page_rows, period)
+			result["compare"].append({"key": "reversals", **row, "gstins": []})
+			result["buckets"] = buckets(grid, gstin, period)
+			result["header"] = header(rgs, period, uploads)
+			result["alerts"] = alerts(rgs, period, parts, found)
+		result["needs_you"] = needs_you(gstin, period, rgs, own, status, found, page_rows, pulls, grid["purchases"], uploads)
 	return result
 
 
@@ -611,7 +671,7 @@ def home(gstin: str | None = None, period: str | None = None) -> dict:
 def figure(ask) -> dict:
 	"""The documents behind a home compare figure (row, side in extra): purchases erp (the register's 4(A)(5)),
 	portal (GSTR-2B), ims (IMS accepted); sales erp / portal (invoices e-invoicing applies to / with a live IRN);
-	reversals erp (the Reversals page's due rows)."""
+	reversals erp (the Reversals page's due rows up to the period)."""
 	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.reversal import RULES
 	from accounts_intelligence.gst.reversal import view as reversal_view
@@ -620,8 +680,9 @@ def figure(ask) -> dict:
 	rows, total = [], {}
 	if row == "reversals" and side == "erp":
 		for g in ask.gstins:
+			rp = periods.return_period(g, ask.period) if periods.is_valid(ask.period) else None
 			for r in reversal_view.reversals(g, None, "due")["rows"]:
-				if r["rule"] not in RULES:
+				if r["rule"] not in RULES or (rp and not compare.up_to(r, rp)):
 					continue
 				doctype = r["reference_doctype"] or ("Journal Entry" if r["journal_entry"] else "")
 				rows.append(breakup.row(doctype, r["reference_name"] or r["journal_entry"] or r["period_due"], r.get("invoice_date"),

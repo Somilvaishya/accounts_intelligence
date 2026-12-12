@@ -1014,8 +1014,9 @@ def home(gstin: str | None = None, period: str | None = None) -> dict:
 def compare(kind: str, gstin: str | None = None, period: str | None = None, view: str | None = "gaps",
 			group_by: str | None = None, supplier: str | None = None, status: str | None = None, head: str | None = None,
 			min_gap: str | float | None = None, apply_suggested: str | int | None = None,
-			preset: str | None = None) -> dict:  # fmt: skip
-	"""The document grid ERP | GST portal | IMS of a return period (purchases, sales, reversals; gst/compare.py)."""
+			preset: str | None = None, scope: str | None = None) -> dict:  # fmt: skip
+	"""The document grid ERP | GST portal | IMS of a return period (purchases, sales, reversals; scope "open": what is
+	open up to it; gst/compare.py)."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
 	if period:
@@ -1023,12 +1024,14 @@ def compare(kind: str, gstin: str | None = None, period: str | None = None, view
 	from accounts_intelligence.gst import compare as grid
 
 	return grid.compare(kind, gstin or None, period or None, view or "gaps", group_by or None, supplier, status, head,
-						min_gap, apply_suggested, preset)  # fmt: skip
+						min_gap, apply_suggested, preset, scope or None)  # fmt: skip
 
 
 @frappe.whitelist(methods=["POST"])
 def supplier_followup(gstin: str, supplier_gstin: str, period: str) -> dict:
-	"""E-mail the supplier its bills missing in GSTR-2B of the period, at its primary contact; logged ("Follow-up")."""
+	"""E-mail the supplier its bills missing in GSTR-2B of the period, at its primary contact (else the first linked
+	contact with an email); refused before the period's GSTR-2B is downloaded and within 24 h of the last; logged
+	("Follow-up"). Returns {sent_to, contact, documents, supplier, message}."""
 	require(ACT_ROLES)
 	_own_gstin(gstin)
 	_period_arg(period)

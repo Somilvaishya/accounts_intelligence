@@ -42,14 +42,15 @@ from accounts_intelligence.gst.reversal import (
 	DOCTYPE,
 	DRAFT,
 	REASON_RULES,
-	REVERSAL_VOUCHER,
-	REVERSED,
 	RECLAIM_DUE,
 	RECLAIMED,
+	REVERSAL_VOUCHER,
+	REVERSED,
 	RULE_42,
 	RULE_43,
 	add,
 	issue,
+	remembered,
 	zero,
 )
 from accounts_intelligence.gst.reversal.rule37 import _heads_text, section, severity
@@ -302,7 +303,13 @@ def work_out(gstin: str, year: int, cache: dict | None = None, lazy: bool = Fals
 	"""Rules 42 / 43 for the GSTIN's financial year starting in year: every period's figures, the annual true-up, and
 	whether the rules apply (exempt turnover in the year). lazy (issues and booking): a period with no exempt sales, no
 	common credit, no capital-good month and nothing booked is not worked out (India Compliance's report is the slow
-	part): nothing can be required or booked in it."""
+	part): nothing can be required or booked in it. Lazy, once per GSTIN and year inside reversal.once()."""
+	if lazy:
+		return remembered(("rule42", gstin, year), lambda: _work_out(gstin, year, cache, lazy))
+	return _work_out(gstin, year, cache, lazy)
+
+
+def _work_out(gstin: str, year: int, cache: dict | None, lazy: bool) -> dict:
 	cache = {} if cache is None else cache
 	listed = return_periods(gstin, year)
 	bills = common_bills(gstin)
