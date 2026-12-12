@@ -52,6 +52,29 @@ class TestRule42(Rule42Case):
 	def v4(self, period="112026"):
 		return [i for i in rule42.issues(COMPANY_GSTIN, today="2026-12-12") if i["code"] == "V4" and i["period"] == period]
 
+	def test_marking_common_credit_after_submit_is_logged(self):
+		"""Round 3 (deferred minor): Common credit changes a period's Rule 42/43 reversal; the change is kept in the
+		GST Log like every other GST change of a bill."""
+		bill = self.make_pi(posting_date=NOV, set_posting_time=1, bill_date=NOV)
+		bill.reload()
+		before = frappe.db.count("Accounts Intelligence GST Log", {"documents": ["like", f"%{bill.name}%"]})
+		bill.ai_itc_common = 1
+		bill.save()
+		logs = frappe.get_all(
+			"Accounts Intelligence GST Log", filters={"documents": ["like", f"%{bill.name}%"]},
+			fields=["action", "message", "result"], order_by="creation desc",
+		)  # fmt: skip
+		self.assertEqual(len(logs), before + 1)
+		self.assertEqual((logs[0].action, logs[0].result), ("Reversal", "Done"))
+		self.assertIn("Common credit (Rules 42/43) marked", logs[0].message)
+		bill.ai_itc_common = 0
+		bill.save()
+		self.assertIn(
+			"cleared",
+			frappe.get_all("Accounts Intelligence GST Log", filters={"documents": ["like", f"%{bill.name}%"]},
+						   pluck="message", order_by="creation desc", limit=1)[0],
+		)  # fmt: skip
+
 	def test_exempt_share_of_common_credit_is_required(self):
 		self.sales()
 		self.common()
