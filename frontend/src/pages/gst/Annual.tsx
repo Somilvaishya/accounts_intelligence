@@ -303,7 +303,7 @@ function Table({ title, lines, openFirst, canEdit, onEdit, tolerance }: {
                     {shown.map((c) => (
                       <td key={c} className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${l[c] == null ? "text-ink-3" : off && Math.abs(l[c] ?? 0) > tolerance ? "font-semibold text-rose-700 dark:text-rose-400" : l[c] ? "" : "text-ink-3"}`}>
                         {l[c] == null ? <span className="text-[11px] text-amber-700 dark:text-amber-400" title={NOT_KNOWN}>not known</span>
-                          : l[c] && drillOf(l.drill, "amounts") ? <Figure drill={drillOf(l.drill, "amounts")} label={`GSTR-9 ${l.key} ${COL_LABEL[c]}`}>{amount(l[c])}</Figure>
+                          : l[c] && drillOf(l.drill, "amounts") ? <Figure drill={drillOf(l.drill, "amounts")} shown={l} label={`GSTR-9 ${l.key} ${COL_LABEL[c]}`}>{amount(l[c])}</Figure>
                             : amount(l[c])}
                       </td>
                     ))}

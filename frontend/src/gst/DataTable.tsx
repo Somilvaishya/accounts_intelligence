@@ -50,6 +50,9 @@ interface Props<T> {
   rowNote?: (row: T) => ReactNode;
   /** The CSV comes from the server (every row, also those not listed): a link instead of the rows on screen. */
   csvHref?: string;
+  /** The server CSV link's text and title, such as "CSV · all 2,431 rows". */
+  csvLabel?: string;
+  csvTitle?: string;
   /** The search text lives in the address under this name, so a link or a reload keeps it. */
   searchParam?: string;
 }
@@ -84,7 +87,7 @@ export function amountTest(text: string): Test | null | "invalid" {
 
 export default function DataTable<T>({
   rows, columns, rowKey, search, searchPlaceholder = "Search", csvName, onRowClick, rowClass, actions, toolbar, empty,
-  resetKey, minWidth = "1100px", selection, rowNote, csvHref, searchParam,
+  resetKey, minWidth = "1100px", selection, rowNote, csvHref, csvLabel, csvTitle, searchParam,
 }: Props<T>) {
   const [params, setParams] = useSearchParams();
   const [own, setOwn] = useState("");
@@ -206,8 +209,8 @@ export default function DataTable<T>({
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {toolbar}
           {csvHref ? (
-            <a className="btn" href={csvHref} download title="Every row, as CSV">
-              <Icon name="download" /> CSV
+            <a className="btn" href={csvHref} download title={csvTitle ?? "Every row, as CSV, whatever the search"}>
+              <Icon name="download" /> {csvLabel ?? "CSV · every row"}
             </a>
           ) : (
             <button className="btn" disabled={!shown.length} onClick={exportCsv}>
@@ -314,7 +317,9 @@ export default function DataTable<T>({
       </div>
       {shown.length > limit && (
         <div className="flex flex-wrap items-center justify-center gap-3 border-t border-line px-4 py-3 text-sm">
-          <span className="text-ink-3">{count(limit)} of {count(shown.length)} rows on screen; totals and CSV count all of them.</span>
+          <span className="text-ink-3">
+            {count(limit)} of {count(shown.length)} rows on screen; {csvHref ? "the totals count all of them, and the CSV has every row." : "totals and CSV count all of them."}
+          </span>
           <button className="btn" onClick={() => setLimit((l) => l + PAGE * 5)}>Show {count(Math.min(PAGE * 5, shown.length - limit))} more</button>
           <button className="btn" onClick={() => setLimit(shown.length)}>Show all</button>
         </div>

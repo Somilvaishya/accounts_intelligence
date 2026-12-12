@@ -215,7 +215,7 @@ function TabTotal({ tiles, tab }: { tiles: Tiles; tab: ClaimTab }) {
   const d = taxOf(tile) ? drillOf(tiles.drill, TILE_OF[tab]) : undefined;
   return (
     <p className="-mt-2 text-sm text-ink-2">
-      {bills(tile.count)} · <b className="tabular-nums">{d ? <Figure drill={d} label={`${TAB_LABEL[tab]}: tax`}>{rupees(taxOf(tile))}</Figure> : rupees(taxOf(tile))}</b> tax
+      {bills(tile.count)} · <b className="tabular-nums">{d ? <Figure drill={d} shown={tile} label={`${TAB_LABEL[tab]}: tax`}>{rupees(taxOf(tile))}</Figure> : rupees(taxOf(tile))}</b> tax
       <span className="text-ink-3"> in this tab (the overview's tile)</span>
     </p>
   );
@@ -266,9 +266,10 @@ function Dialogs({ dialog, shell, onClose }: { dialog: Dialog; shell: GstShell; 
 }
 
 /** "Claim all ready": the server claims every bill of the GSTIN ready for the period, whatever range is shown, so
- * the totals come from the register's Table 4 for that GSTIN and period, not from the rows on screen. */
+ * the totals come from the register's Table 4 for that GSTIN and period, not from the rows on screen; worked out
+ * live (live=1), never the cached answer: it is the amount confirmed before the write. */
 function ClaimReadyDialog({ shell, gstin, period, onClose }: { shell: GstShell; gstin: string; period: string; onClose: () => void }) {
-  const table = useGstLoad(() => getTable4(gstin, period), `${gstin}|${period}`, { track: false });
+  const table = useGstLoad(() => getTable4(gstin, period, true), `${gstin}|${period}|live`, { track: false });
   const state = shell.boot?.gstins.find((g) => g.gstin === gstin)?.state;
   const total = table.data ? ROWS_4A.reduce((t, r) => t + taxOf(table.data!.ready[r]), 0) : null;
   const label = periodLabel(period);
@@ -287,7 +288,7 @@ function ClaimReadyDialog({ shell, gstin, period, onClose }: { shell: GstShell; 
       <p className="mt-2">
         {table.error ? <span className="text-rose-700 dark:text-rose-400">{table.error}</span>
           : total == null ? <span className="text-ink-3">Working out the tax they carry…</span>
-          : <>Together they carry <b className="tabular-nums">{rupees(total)}</b> of ITC (Table 4A from the register).</>}
+          : <>Together they carry <b className="tabular-nums">{rupees(total)}</b> of ITC (Table 4A from the register, worked out now).</>}
       </p>
       <p className="mt-2 text-ink-3">Each bill is checked again; any the server refuses are listed afterwards with why.</p>
     </ConfirmDialog>

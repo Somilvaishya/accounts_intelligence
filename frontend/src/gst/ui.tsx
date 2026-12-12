@@ -189,7 +189,7 @@ export function TileCard({ label, tile, to, tone, caption, drill }: {
         <div className={`mt-1.5 text-2xl font-semibold tracking-tight tabular-nums ${text}`}>{count(tile.count)}</div>
       </Link>
       <div className="relative mt-0.5 w-fit text-xs tabular-nums text-ink-2" title={`IGST ${rupees(tile.igst)} · CGST ${rupees(tile.cgst)} · SGST ${rupees(tile.sgst)} · Cess ${rupees(tile.cess)}`}>
-        {drill && taxOf(tile) ? <Figure drill={drill} label={`${label}: tax`}>{rupees(taxOf(tile))}</Figure> : rupees(taxOf(tile))} tax
+        {drill && taxOf(tile) ? <Figure drill={drill} shown={tile} label={`${label}: tax`}>{rupees(taxOf(tile))}</Figure> : rupees(taxOf(tile))} tax
       </div>
       {caption && <div className="mt-0.5 text-xs text-ink-3">{caption}</div>}
     </div>
@@ -326,6 +326,14 @@ export interface PeriodFilter {
   label: string;
   /** Whether a month ("MMYYYY") falls in the period and the range; always true when neither is set. */
   has: (month: string | null | undefined) => boolean;
+  /** The period alone: true when none is set. */
+  inPeriod: (month: string | null | undefined) => boolean;
+  /** The shared range alone: true when none is set. */
+  inRange: (month: string | null | undefined) => boolean;
+  /** Whether any month from `first` to `last` falls in the shared range (true when none is set). */
+  overlapsRange: (first: string, last: string) => boolean;
+  /** The shared range is set. */
+  ranged: boolean;
   /** The period or the range narrows the rows. */
   active: boolean;
   /** Show every period again (the range stays: its chip clears it). */
@@ -339,23 +347,30 @@ export function usePeriodFilter(): PeriodFilter {
   const quarterly = !!period && params.get("quarter") === "1";
   const from = isPeriod(params.get("from")) ? params.get("from") : null;
   const to = isPeriod(params.get("to")) ? params.get("to") : null;
-  // The same function while the period and range stay: pages memoise their rows on it.
-  const has = useMemo(() => {
+  // The same functions while the period and range stay: pages memoise their rows on them.
+  const { has, inPeriod, inRange: ranged, overlapsRange } = useMemo(() => {
     const months = new Set(!period ? [] : quarterly ? periodsBetween(quarter(period).from, period) : [period]);
     const low = from ? periodKey(from) : null;
     const high = to ? periodKey(to) : null;
-    return (month: string | null | undefined) => {
-      if (period && (!month || !months.has(month))) return false;
+    const inPeriod = (month: string | null | undefined) => !period || (!!month && months.has(month));
+    const inRange = (month: string | null | undefined) => {
       if (!low && !high) return true;
       if (!isPeriod(month)) return false;
       const k = periodKey(month);
       return (!low || k >= low) && (!high || k <= high);
     };
+    const overlapsRange = (first: string, last: string) =>
+      (!low && !high) || ((!high || periodKey(first) <= high) && (!low || periodKey(last) >= low));
+    return { has: (month: string | null | undefined) => inPeriod(month) && inRange(month), inPeriod, inRange, overlapsRange };
   }, [period, quarterly, from, to]);
   return {
     period,
     label: !period ? "" : quarterly ? `${quarter(period).label} (quarter)` : periodLabel(period),
     has,
+    inPeriod,
+    inRange: ranged,
+    overlapsRange,
+    ranged: !!from || !!to,
     active: !!period || !!from || !!to,
     clear: () => setParams((p) => {
       const n = new URLSearchParams(p);

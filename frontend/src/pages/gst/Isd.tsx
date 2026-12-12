@@ -116,7 +116,7 @@ function HeadsCell({ h, strong, drill, label = "" }: { h: Heads | null | undefin
   return (
     <td className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${off ? "font-semibold text-rose-700 dark:text-rose-400" : strong ? "text-ink-3" : ""}`}
       title={h ? HEADS.map((k) => `${HEAD_LABEL[k]} ${amount(h[k])}`).join(" · ") : undefined}>
-      {drill && total ? <Figure drill={drill} label={label}>{amount(total)}</Figure> : amount(total)}
+      {drill && total ? <Figure drill={drill} shown={h} label={label}>{amount(total)}</Figure> : amount(total)}
     </td>
   );
 }

@@ -53,7 +53,7 @@ export default function Suppliers() {
   return (
     <div className="space-y-5">
       <PageHead title="Suppliers" caption="Each supplier GSTIN, with what could make its credit unsafe: a cancelled GSTIN, bills missing from its GSTR-1, an unfiled GSTR-3B."
-        shown={loaded.data && (only.period || show !== "all") ? [rows.length, loaded.data.rows.length] : null}
+        range={!!only.period} shown={loaded.data && (only.period || show !== "all") ? [rows.length, loaded.data.rows.length] : null}
         filters={[periodChip(only), show !== "all" && { key: "show", label: show === "problems" ? "With a problem" : "Not known", params: ["show"], title: "Every supplier" }]}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
@@ -72,8 +72,13 @@ export default function Suppliers() {
       {loaded.data?.source && <p className="text-xs text-ink-3">From: {humanize(loaded.data.source)}.</p>}
       {only.period && (
         <p className="-mt-3 text-xs text-ink-3">
-          Only suppliers with a bill of {only.label} from a cancelled GSTIN. Bills counts those not explained (what Month close
-          counts); the other counts are of every period.
+          Only suppliers with a bill of {only.label}{only.ranged ? " (within the period range)" : ""} from a cancelled GSTIN. Bills
+          counts those not explained (what Month close counts); the other counts are of every period.
+        </p>
+      )}
+      {!only.period && only.ranged && (
+        <p className="-mt-3 text-xs text-ink-3">
+          The period range does not narrow this page: each supplier's counts are of every period since the start.
         </p>
       )}
 
@@ -154,13 +159,13 @@ function supplierColumns(only: PeriodFilter | null): Column<SupplierRow>[] {
       : {
         key: "bills", label: "Bills", amount: true, value: (r) => r.bills, total: (rows) => count(sum(rows, (r) => r.bills)),
         render: (r) => (r.bills && drillOf(r.drill, "bills")
-          ? <Figure drill={drillOf(r.drill, "bills")} label={`Bills of ${r.supplier_name || r.supplier_gstin}`}>{count(r.bills)}</Figure>
+          ? <Figure drill={drillOf(r.drill, "bills")} shown={r.bills} label={`Bills of ${r.supplier_name || r.supplier_gstin}`}>{count(r.bills)}</Figure>
           : <span className="tabular-nums">{count(r.bills)}</span>),
       },
     {
       key: "claimed_tax", label: "Claimed tax", amount: true, value: (r) => r.claimed_tax,
       render: (r) => (r.claimed_tax && drillOf(r.drill, "claimed_tax")
-        ? <Figure drill={drillOf(r.drill, "claimed_tax")} label={`Tax claimed on ${r.supplier_name || r.supplier_gstin}'s bills`}>{amount(r.claimed_tax)}</Figure>
+        ? <Figure drill={drillOf(r.drill, "claimed_tax")} shown={r.claimed_tax} label={`Tax claimed on ${r.supplier_name || r.supplier_gstin}'s bills`}>{amount(r.claimed_tax)}</Figure>
         : <Amount value={r.claimed_tax} />),
     },
     {

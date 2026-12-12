@@ -1,7 +1,7 @@
 // Credit ledger: the electronic credit ledger rebuilt from the filed returns, per GSTIN and period. ITC in is the
 // filed Table 4C, used is what 6.1 paid with credit, closing carries forward from the opening. Against it, the input
 // tax balance of the books at each period end: judged only when the books record the GST set-off.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Message } from "../../Layout";
 import { HEADS, getCreditLedger, setLedgerOpening, type CreditLedger, type Heads, type LedgerRow } from "../../gst/api";
@@ -125,7 +125,7 @@ export default function Ledger() {
         </div>
       )}
 
-      {editing && data && <OpeningDialog shell={shell} gstin={gstin} opening={data.opening} onClose={() => setEditing(false)} />}
+      {editing && data && <OpeningDialog shell={shell} gstin={gstin} onClose={() => setEditing(false)} />}
     </div>
   );
 }
@@ -137,7 +137,7 @@ function Row({ row: r, pick, judged, shell, gstin }: { row: LedgerRow; pick: (h:
   // A figure the server can break up opens its documents; one that cannot be read is never a button.
   const cell = (h: Heads | null | undefined, extra = "", field?: string, label?: string) => (
     <td className={`whitespace-nowrap px-3 py-2.5 text-right tabular-nums ${h ? extra : "text-ink-3"}`} title={h ? heads(h) : "Cannot be read from the filed return"}>
-      {h && field ? <Figure drill={drillOf(r.drill, field)} label={`${label} ${periodLabel(r.period)}`}>{amount(pick(h))}</Figure> : amount(pick(h))}
+      {h && field ? <Figure drill={drillOf(r.drill, field)} shown={h} label={`${label} ${periodLabel(r.period)}`}>{amount(pick(h))}</Figure> : amount(pick(h))}
     </td>
   );
   return (
@@ -161,11 +161,24 @@ function Row({ row: r, pick, judged, shell, gstin }: { row: LedgerRow; pick: (h:
   );
 }
 
-function OpeningDialog({ shell, gstin, opening, onClose }: { shell: GstShell; gstin: string; opening: Heads | null; onClose: () => void }) {
-  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(HEADS.map((h) => [h, opening?.[h] ? String(opening[h]) : ""])));
-  const valueOf = (text: string) => (text.trim() === "" ? 0 : Number(text.replace(/,/g, "")));
-  const invalid = HEADS.some((h) => Number.isNaN(valueOf(values[h])));
-  const heads = Object.fromEntries(HEADS.map((h) => [h, valueOf(values[h])])) as Heads;
+/** The opening as saved now (live=1, not the page's cached answer): the form starts from it. */
+function OpeningDialog({ shell, gstin, onClose }: { shell: GstShell; gstin: string; onClose: () => void }) {
+  const live = useGstLoad(() => getCreditLedger(gstin, true), `${gstin}|live`, { track: false });
+  const [values, setValues] = useState<Record<string, string> | null>(null);
+  const opening: Heads | null | undefined = live.data?.opening;
+  useEffect(() => {
+    if (live.data && !values) setValues(Object.fromEntries(HEADS.map((h) => [h, opening?.[h] ? String(opening[h]) : ""])));
+  }, [live.data]);
+  const valueOf = (text: string | undefined) => (!text || text.trim() === "" ? 0 : Number(text.replace(/,/g, "")));
+  const invalid = !values || HEADS.some((h) => Number.isNaN(valueOf(values[h])));
+  const heads = Object.fromEntries(HEADS.map((h) => [h, valueOf(values?.[h])])) as Heads;
+  if (!values) {
+    return (
+      <ConfirmDialog title={`Opening credit · ${gstin}`} confirm="Save the opening" disabled onClose={onClose} run={async () => {}}>
+        <p className={live.error ? "text-rose-700 dark:text-rose-400" : "text-ink-3"}>{live.error ? humanize(live.error) : "Reading the opening saved now…"}</p>
+      </ConfirmDialog>
+    );
+  }
   return (
     <ConfirmDialog title={`Opening credit · ${gstin}`} confirm="Save the opening" disabled={invalid} onClose={onClose}
       run={async () => {

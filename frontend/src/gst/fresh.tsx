@@ -3,16 +3,40 @@
 // page's loads register here; the page head shows "Worked out 10:42 · 3 records changed since · Refresh". A load
 // asks the server to work its answer out again (refresh=1) only when the person clicks Refresh or after a write
 // (claim, IMS action, explanation…), never on a plain visit. A page reloads by itself, silently, when the server
-// says a fresher answer is ready: the ai_gst_fresh realtime event, or, where no realtime connection can be made
-// (a bench's own web server), a check every minute while the page is in view.
+// says a fresher answer is ready (the ai_gst_fresh realtime event, where a realtime connection can be made), and
+// checks its cached answers every two minutes while the tab is in view, connected or not: an event can be missed,
+// and without a background worker none comes. A background tab never asks; coming back to it catches up.
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { withScope, type GstMeta } from "../api";
 import Icon from "../components/Icon";
 import { count } from "./format";
 
 /** "load": a visit or new arguments; "refresh": work it out again now; "silent": a background check that changes
- * nothing on screen unless the answer did. */
-export type LoadMode = "load" | "refresh" | "silent";
+ * nothing on screen unless the answer did; "event": a silent check because the server said a fresher answer is
+ * ready, which asks once more 30 s later if that answer still has records changed since. */
+export type LoadMode = "load" | "refresh" | "silent" | "event";
+
+/** How often the page checks its cached answers while the tab is in view. */
+export const POLL_MS = 120_000;
+/** After an ai_gst_fresh event whose answer still has records changed since: one more check this much later. */
+const FOLLOW_UP_MS = 30_000;
+
+const visible = () => typeof document === "undefined" || document.visibilityState === "visible";
+
+/** Run `run` now if the tab is in view, else once when it comes back into view; the answer cancels the wait. */
+function whenVisible(run: () => void) {
+  if (visible()) {
+    run();
+    return () => {};
+  }
+  const onChange = () => {
+    if (!visible()) return;
+    document.removeEventListener("visibilitychange", onChange);
+    run();
+  };
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
 
 interface Entry {
   metas: GstMeta[];
@@ -32,6 +56,8 @@ export interface FreshSummary {
   newSince: number;
   /** The server is working a fresher answer out. */
   refreshing: boolean;
+  /** Since when (ISO, the oldest of the page's answers being worked out); null when not known. */
+  refreshingSince: string | null;
   /** A load the person sees is on its way. */
   loading: boolean;
   /** When the page's data arrived (browser clock): shown when the server sends no gst_meta. */
@@ -42,9 +68,12 @@ export interface FreshSummary {
   loaded: number;
 }
 
-const EMPTY: FreshSummary = { asOf: null, newSince: 0, refreshing: false, loading: false, loadedAt: null, cached: false, loaded: 0 };
+const EMPTY: FreshSummary = {
+  asOf: null, newSince: 0, refreshing: false, refreshingSince: null, loading: false, loadedAt: null, cached: false, loaded: 0,
+};
 
 const stamp = (iso: string) => new Date(iso.replace(" ", "T")).getTime();
+const oldestOf = (values: string[]) => values.reduce<string | null>((a, v) => (!a || stamp(v) < stamp(a) ? v : a), null);
 
 /** Every load of the page in view, and what the page head says about them. */
 export class FreshRegistry {
@@ -56,6 +85,8 @@ export class FreshRegistry {
   version = 0;
   /** A realtime connection is up: the server tells the page when a fresher answer is ready. */
   live = false;
+  /** Keys the server said are fresh while the tab was in the background: asked for on coming back. */
+  private pending = new Set<string>();
 
   add(entry: Entry) {
     const id = this.next++;
@@ -89,14 +120,26 @@ export class FreshRegistry {
     for (const entry of this.entries.values()) if (entry.hasData) entry.reload("refresh");
   }
 
-  /** The server says the answer under `key` is fresh: the loads that showed it fetch it again, silently. */
+  /** The server says the answer under `key` is fresh: the loads that showed it fetch it again, silently; in a
+   * background tab, once the tab is back in view. */
   fresh(key: string) {
-    for (const entry of this.entries.values()) if (entry.metas.some((m) => m.key === key)) entry.reload("silent");
+    if (!visible()) {
+      this.pending.add(key);
+      return;
+    }
+    for (const entry of this.entries.values()) if (entry.metas.some((m) => m.key === key)) entry.reload("event");
   }
 
-  /** The check every minute without a realtime connection: only answers from the cache are asked again (a cached
-   * answer costs the server one read), never one that is worked out on every call. */
+  /** Something to ask on coming back into view before the next poll is due: a key said fresh, or an answer the server
+   * was working out. */
+  owed() {
+    return this.pending.size > 0 || this.snapshot.refreshing;
+  }
+
+  /** The check every two minutes while in view: only answers from the cache are asked again (a cached answer costs
+   * the server one read), never one that is worked out on every call. It covers the keys said fresh meanwhile. */
   poll() {
+    this.pending.clear();
     for (const entry of this.entries.values()) if (entry.hasData && entry.metas.length && !entry.loading) entry.reload("silent");
   }
 
@@ -104,11 +147,13 @@ export class FreshRegistry {
     const withData = [...this.entries.values()].filter((e) => e.hasData);
     const metas = withData.flatMap((e) => e.metas);
     const oldest = metas.reduce<GstMeta | null>((a, m) => (!a || stamp(m.as_of) < stamp(a.as_of) ? m : a), null);
+    const refreshing = metas.filter((m) => m.refreshing);
     const loadedAt = withData.reduce<number | null>((a, e) => (e.loadedAt == null ? a : a == null ? e.loadedAt : Math.min(a, e.loadedAt)), null);
     const next: FreshSummary = {
       asOf: oldest?.as_of ?? null,
       newSince: metas.reduce((a, m) => Math.max(a, Number(m.new_since) || 0), 0),
-      refreshing: metas.some((m) => m.refreshing),
+      refreshing: refreshing.length > 0,
+      refreshingSince: oldestOf(refreshing.flatMap((m) => (m.refreshing_since ? [m.refreshing_since] : []))),
       loading: withData.some((e) => e.loading),
       loadedAt,
       cached: metas.length > 0,
@@ -154,12 +199,17 @@ export function useGstLoad<T>(load: () => Promise<T>, key: string, options: { tr
   keyRef.current = key;
   const seen = useRef(registry?.version ?? 0);
   const backoff = useRef(0);
+  // The one check 30 s after an ai_gst_fresh event whose answer still had records changed since.
+  const followUp = useRef<() => void>(() => {});
 
   const start = useCallback((mode: LoadMode) => {
     const id = ++latest.current;
     const forKey = keyRef.current;
     const metas: GstMeta[] = [];
-    if (mode !== "silent") setState((s) => ({ ...s, loading: true }));
+    followUp.current();
+    followUp.current = () => {};
+    const quiet = mode === "silent" || mode === "event";
+    if (!quiet) setState((s) => ({ ...s, loading: true }));
     let promise: Promise<T>;
     try {
       promise = withScope({ refresh: mode === "refresh", meta: (m) => metas.push(m) }, () => loadRef.current());
@@ -169,18 +219,32 @@ export function useGstLoad<T>(load: () => Promise<T>, key: string, options: { tr
     promise.then(
       (data) => {
         if (id !== latest.current) return;
-        setState((s) => (mode === "silent" && s.data !== undefined && s.key === forKey && sameAnswer(s.metas, metas)
+        setState((s) => (quiet && s.data !== undefined && s.key === forKey && sameAnswer(s.metas, metas)
           ? { ...s, metas }
           : { data, loading: false, key: forKey, metas, loadedAt: Date.now() }));
+        // The server said it was fresh, yet records changed since (saved while it was worked out): ask once more.
+        if (mode === "event" && metas.some((m) => Number(m.new_since) > 0)) {
+          let cancel = () => {};
+          const timer = window.setTimeout(() => {
+            cancel = whenVisible(() => {
+              if (id === latest.current) start("silent");
+            });
+          }, FOLLOW_UP_MS);
+          followUp.current = () => {
+            window.clearTimeout(timer);
+            cancel();
+          };
+        }
       },
       (e: Error) => {
         if (id !== latest.current) return;
         // A background check that fails leaves the page as it is.
-        if (mode === "silent") return;
+        if (quiet) return;
         setState((s) => ({ error: e.message, loading: false, key: forKey, metas: [], loadedAt: s.loadedAt }));
       },
     );
   }, []);
+  useEffect(() => () => followUp.current(), []);
 
   useEffect(() => {
     const wrote = !!registry && registry.version !== seen.current;
@@ -190,18 +254,25 @@ export function useGstLoad<T>(load: () => Promise<T>, key: string, options: { tr
     // `key` stands for everything `load` depends on.
   }, [key]);
 
-  // While the server works a fresher answer out (refreshing), look again soon: 3 s, 6 s, 12 s… up to a minute. With a
-  // realtime connection the server says when it is ready instead.
+  // While the server works a fresher answer out (refreshing), look again: 3 s, 6 s, 12 s… up to a minute; with a
+  // realtime connection, which should say when it is ready, 15 s, 30 s… up to two minutes, in case it never does (no
+  // worker, a lost event). Only while the tab is in view: a background tab asks once it is back.
   const refreshing = state.metas.some((m) => m.refreshing);
   useEffect(() => {
-    if (!refreshing || registry?.live) {
-      if (!refreshing) backoff.current = 0;
+    if (!refreshing) {
+      backoff.current = 0;
       return;
     }
-    const wait = Math.min(60_000, 3_000 * 2 ** backoff.current);
+    const wait = registry?.live ? Math.min(POLL_MS, 15_000 * 2 ** backoff.current) : Math.min(60_000, 3_000 * 2 ** backoff.current);
     backoff.current += 1;
-    const timer = window.setTimeout(() => start("silent"), wait);
-    return () => window.clearTimeout(timer);
+    let cancel = () => {};
+    const timer = window.setTimeout(() => {
+      cancel = whenVisible(() => start("silent"));
+    }, wait);
+    return () => {
+      window.clearTimeout(timer);
+      cancel();
+    };
   }, [refreshing, state.metas, registry, start]);
 
   const entryId = useRef<number | null>(null);
@@ -239,8 +310,9 @@ export function Freshness() {
   const registry = useContext(FreshContext);
   const summary = useSyncExternalStore(registry?.subscribe ?? noSubscribe, registry?.summary ?? emptySummary);
   if (!registry || (!summary.loaded && !summary.loading)) return null;
-  const how = registry.live ? "The page updates by itself when the server has newer figures."
-    : "The page checks for newer figures every minute while it is open.";
+  const how = registry.live
+    ? "The page updates by itself when the server has newer figures, and checks every two minutes while it is in view."
+    : "The page checks for newer figures every two minutes while it is in view.";
   // A load on its way replaces the line; a fresher answer worked out in the background keeps it, said at its end.
   if (summary.loading) {
     return (
@@ -264,17 +336,19 @@ export function Freshness() {
           </span>
         ) : <span>· nothing changed since</span>
       )}
-      <span aria-hidden="true">·</span>
-      {summary.refreshing ? (
+      {summary.refreshing && (
         <span className="inline-flex items-center gap-1 text-ink-2" title={`The server is working newer figures out. ${how}`}>
-          <Icon name="refresh" className="h-3.5 w-3.5 animate-spin" /> updating in the background
+          <span aria-hidden="true">·</span>
+          <Icon name="refresh" className="h-3.5 w-3.5 animate-spin" />
+          {summary.refreshingSince ? `updating since ${clock(summary.refreshingSince)}` : "updating in the background"}
         </span>
-      ) : (
-        <button type="button" className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
-          onClick={() => registry.refreshAll()} title="Work this page's figures out again now">
-          <Icon name="refresh" className="h-3.5 w-3.5" /> Refresh
-        </button>
       )}
+      <span aria-hidden="true">·</span>
+      <button type="button" className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+        onClick={() => registry.refreshAll()}
+        title={summary.refreshing ? "Work this page's figures out now, without waiting for the background update" : "Work this page's figures out again now"}>
+        <Icon name="refresh" className="h-3.5 w-3.5" /> Refresh
+      </button>
     </p>
   );
 }
@@ -327,17 +401,19 @@ export function useRealtime(registry: FreshRegistry) {
     };
   }, [registry]);
 
-  // Without a realtime connection: a check every minute while the page is in view, and one on coming back to it.
+  // Connected or not: a check every two minutes while the tab is in view (never in a background tab), and one on coming
+  // back to it when a check is due, a key was said fresh meanwhile or an answer was being worked out.
   useEffect(() => {
     let last = Date.now();
     const check = () => {
-      if (registry.live || document.visibilityState !== "visible") return;
+      if (!visible()) return;
       last = Date.now();
       registry.poll();
     };
-    const timer = window.setInterval(check, 60_000);
+    const timer = window.setInterval(check, POLL_MS);
     const onVisible = () => {
-      if (document.visibilityState === "visible" && Date.now() - last >= 60_000) check();
+      if (!visible()) return;
+      if (Date.now() - last >= POLL_MS || registry.owed()) check();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {

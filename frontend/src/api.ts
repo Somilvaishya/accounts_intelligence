@@ -261,6 +261,9 @@ export interface GstMeta {
   as_of: string;
   new_since: number;
   refreshing: boolean;
+  /** When the fresher answer being worked out was asked for (ISO); null or absent when none is, or on an older
+   * server. */
+  refreshing_since?: string | null;
 }
 
 /** How the calls a loader starts are made: with refresh=1 (work it out now) or not, and where their gst_meta goes. */

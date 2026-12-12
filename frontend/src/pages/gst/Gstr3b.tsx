@@ -10,7 +10,7 @@ import { Message } from "../../Layout";
 import {
   GSTR3B_STATUSES, GSTR3B_TABLES, HEADS, ROWS_4A, STATUS_UNKNOWN, ROWS_4B, getFiledPeriods, getGstr3bPeriods, getGstr3bPrepare, setDueDate,
   setFiledTables, type DueVsPaid, type FiledPeriod, type Gstr3bPeriod, type Gstr3bPrepare, type Gstr3bTable, type HandTables,
-  type Drill, type Heads, type PosRow, type TaxableHeads, type Warning,
+  type Drill, type Heads, type PosRow, type Shown, type TaxableHeads, type Warning,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
@@ -188,8 +188,8 @@ function DueCell({ value, filed, what }: { value: DueVsPaid | null; filed: boole
   const text = { good: "", warn: "text-amber-700 dark:text-amber-400", bad: "font-semibold text-rose-700 dark:text-rose-400", explained: "", muted: "text-ink-3" }[tone];
   return (
     <div className={`whitespace-nowrap tabular-nums ${text}`} title={humanize(value.why || value.note) || label}>
-      {due == null ? "—" : <Figure drill={drillOf(value.drill, "due")} label={`${what} due`}>{rupees(due)}</Figure>} ·{" "}
-      {paid == null ? "—" : <Figure drill={drillOf(value.drill, "paid")} label={`${what} paid`}>{rupees(paid)}</Figure>}
+      {due == null ? "—" : <Figure drill={drillOf(value.drill, "due")} shown={value.due} label={`${what} due`}>{rupees(due)}</Figure>} ·{" "}
+      {paid == null ? "—" : <Figure drill={drillOf(value.drill, "paid")} shown={paidOf(value)} label={`${what} paid`}>{rupees(paid)}</Figure>}
       <div className="text-[11px] font-normal text-ink-3">{label}{value.gstr1 ? " · GSTR-1 late" : ""}</div>
     </div>
   );
@@ -329,7 +329,7 @@ function TablesView({ period: p, keys, canHand, onHand }: { period: Gstr3bPeriod
             // A books or filed line that sums documents opens them from any of its figures.
             const line = (label: string, v: Partial<TaxableHeads> | null, strong = false, why?: string, side?: string) => {
               const d = side ? drillOf(t.drill, side) : undefined;
-              const fig = (text: string, value: number) => (d && value ? <Figure drill={d} label={`${TABLE_LABEL[k] ?? k}, ${label.toLowerCase()}`}>{text}</Figure> : text);
+              const fig = (text: string, value: number) => (d && value ? <Figure drill={d} shown={v} label={`${TABLE_LABEL[k] ?? k}, ${label.toLowerCase()}`}>{text}</Figure> : text);
               return (
               <tr className={strong ? "font-semibold" : ""}>
                 <td className="px-3 py-1.5 text-xs text-ink-2">{label}</td>
@@ -393,11 +393,11 @@ function InterestCard({ period: p }: { period: Gstr3bPeriod }) {
           <>
             <div className="mt-1 flex flex-wrap items-center gap-2">
               <span className="font-semibold tabular-nums">
-                {total(due) == null ? "—" : <Figure drill={drillOf(v.drill, "due")} label={`${label} due`}>{rupees(total(due))}</Figure>}
+                {total(due) == null ? "—" : <Figure drill={drillOf(v.drill, "due")} shown={due} label={`${label} due`}>{rupees(total(due))}</Figure>}
               </span>
               <span className="text-xs text-ink-3">due</span>
               <span className="font-semibold tabular-nums">
-                {total(paid) == null ? "—" : <Figure drill={drillOf(v.drill, "paid")} label={`${label} paid`}>{rupees(total(paid))}</Figure>}
+                {total(paid) == null ? "—" : <Figure drill={drillOf(v.drill, "paid")} shown={paid} label={`${label} paid`}>{rupees(total(paid))}</Figure>}
               </span>
               <span className="text-xs text-ink-3">paid</span>
               <Badge tone={tone}>{state}</Badge>
@@ -534,8 +534,8 @@ function Warnings({ list, shell }: { list: Warning[]; shell: GstShell }) {
 interface Section {
   title: string;
   columns: string[];
-  /** path: the line's key in the prepared return's `drill`. */
-  rows: { label: string; values: (number | null | undefined)[]; strong?: boolean; path?: string }[];
+  /** path: the line's key in the prepared return's `drill`; shown: the line as the server's breakup totals it. */
+  rows: { label: string; values: (number | null | undefined)[]; strong?: boolean; path?: string; shown?: Shown | null }[];
 }
 
 function SectionTable({ section: s, drill }: { section: Section; drill?: Drill }) {
@@ -556,7 +556,7 @@ function SectionTable({ section: s, drill }: { section: Section; drill?: Drill }
                 const d = v && r.path ? drillOf(drill, r.path) : undefined;
                 return (
                   <td key={j} className={`whitespace-nowrap px-2 py-1.5 text-right tabular-nums ${v ? "" : "text-ink-3"}`}>
-                    {d ? <Figure drill={d} label={`${s.title}: ${r.label}`}>{amount(v)}</Figure> : amount(v)}
+                    {d ? <Figure drill={d} shown={r.shown} label={`${s.title}: ${r.label}`}>{amount(v)}</Figure> : amount(v)}
                   </td>
                 );
               })}
@@ -586,21 +586,23 @@ function prepareSections(d: Gstr3bPrepare): Section[] {
   const s5 = d["5"];
   const s61 = d["6.1"];
   const pos = (label: string, list: PosRow[] | undefined, category: string) =>
-    (list ?? []).map((r) => ({ label: `${label} · ${placeOfSupply(r.pos)}`, values: [r.taxable, r.igst], path: `3.2.${category}.${r.pos}` }));
+    (list ?? []).map((r) => ({
+      label: `${label} · ${placeOfSupply(r.pos)}`, values: [r.taxable, r.igst], path: `3.2.${category}.${r.pos}`, shown: { taxable: r.taxable, igst: r.igst },
+    }));
   const sections: Section[] = [];
   if (s31) {
     sections.push({ title: "3.1 Outward and reverse-charge supplies", columns: ["Taxable", ...HEAD_COLS], rows: [
-      { label: "(a) Outward taxable supplies (not zero-rated, nil-rated or exempt)", values: tv(s31.a), path: "3.1.a" },
-      { label: "(b) Zero-rated supplies", values: tv(s31.b), path: "3.1.b" },
-      { label: "(c) Nil-rated and exempt supplies", values: [s31.c?.taxable, null, null, null, null], path: "3.1.c" },
-      { label: "(d) Inward supplies liable to reverse charge", values: tv(s31.d), path: "3.1.d" },
-      { label: "(e) Non-GST outward supplies", values: [s31.e?.taxable, null, null, null, null], path: "3.1.e" },
+      { label: "(a) Outward taxable supplies (not zero-rated, nil-rated or exempt)", values: tv(s31.a), path: "3.1.a", shown: s31.a },
+      { label: "(b) Zero-rated supplies", values: tv(s31.b), path: "3.1.b", shown: s31.b },
+      { label: "(c) Nil-rated and exempt supplies", values: [s31.c?.taxable, null, null, null, null], path: "3.1.c", shown: { taxable: s31.c?.taxable } },
+      { label: "(d) Inward supplies liable to reverse charge", values: tv(s31.d), path: "3.1.d", shown: s31.d },
+      { label: "(e) Non-GST outward supplies", values: [s31.e?.taxable, null, null, null, null], path: "3.1.e", shown: { taxable: s31.e?.taxable } },
     ] });
   }
   if (s311) {
     sections.push({ title: "3.1.1 Supplies through e-commerce operators (section 9(5))", columns: ["Taxable", ...HEAD_COLS], rows: [
-      { label: "(i) Supplies on which the operator pays the tax", values: tv(s311.i), path: "3.1.1.i" },
-      { label: "(ii) Supplies made through an operator who pays the tax", values: tv(s311.ii), path: "3.1.1.ii" },
+      { label: "(i) Supplies on which the operator pays the tax", values: tv(s311.i), path: "3.1.1.i", shown: s311.i },
+      { label: "(ii) Supplies made through an operator who pays the tax", values: tv(s311.ii), path: "3.1.1.ii", shown: s311.ii },
     ] });
   }
   if (s32) {
@@ -610,26 +612,26 @@ function prepareSections(d: Gstr3bPrepare): Section[] {
   }
   if (t4) {
     sections.push({ title: "4 ITC (from the claim register)", columns: HEAD_COLS, rows: [
-      ...ROWS_4A.map((r) => ({ label: LABEL_4A[r], values: hv(t4.A?.[r]), path: `4.A.${r}` })),
-      ...ROWS_4B.map((r) => ({ label: LABEL_4B[r], values: hv(t4.B?.[r]), path: `4.B.${r}` })),
-      { label: "4(C) Net ITC available (A − B)", values: hv(t4.C), strong: true, path: "4.C" },
-      ...ROWS_4B.map((r) => ({ label: LABEL_4D[r], values: hv(t4.D?.[r]), path: `4.D.${r}` })),
+      ...ROWS_4A.map((r) => ({ label: LABEL_4A[r], values: hv(t4.A?.[r]), path: `4.A.${r}`, shown: t4.A?.[r] })),
+      ...ROWS_4B.map((r) => ({ label: LABEL_4B[r], values: hv(t4.B?.[r]), path: `4.B.${r}`, shown: t4.B?.[r] })),
+      { label: "4(C) Net ITC available (A − B)", values: hv(t4.C), strong: true, path: "4.C", shown: t4.C },
+      ...ROWS_4B.map((r) => ({ label: LABEL_4D[r], values: hv(t4.D?.[r]), path: `4.D.${r}`, shown: t4.D?.[r] })),
     ] });
   }
   if (s5) {
     sections.push({ title: "5 Exempt, nil-rated and non-GST inward supplies", columns: ["Inter-state", "Intra-state"], rows: [
-      { label: "From composition suppliers, exempt and nil-rated", values: [s5.gst?.inter, s5.gst?.intra], path: "5.gst" },
-      { label: "Non-GST supplies", values: [s5.nongst?.inter, s5.nongst?.intra], path: "5.nongst" },
+      { label: "From composition suppliers, exempt and nil-rated", values: [s5.gst?.inter, s5.gst?.intra], path: "5.gst", shown: { taxable: (s5.gst?.inter ?? 0) + (s5.gst?.intra ?? 0) } },
+      { label: "Non-GST supplies", values: [s5.nongst?.inter, s5.nongst?.intra], path: "5.nongst", shown: { taxable: (s5.nongst?.inter ?? 0) + (s5.nongst?.intra ?? 0) } },
     ] });
   }
   if (s61) {
     sections.push({ title: "6.1 Payment of tax", columns: HEAD_COLS, rows: [
-      { label: "Tax payable, other than reverse charge", values: hv(s61.liability?.other), path: "6.1.liability.other" },
-      { label: "Tax payable under reverse charge", values: hv(s61.liability?.rcm), path: "6.1.liability.rcm" },
-      { label: "Credit available", values: hv(s61.itc_available), path: "6.1.itc_available" },
-      ...HEADS.map((h) => ({ label: `${HEAD_LABEL[h]} credit to use against`, values: hv(s61.itc_use?.[h]), path: `6.1.itc_use.${h}` })),
-      { label: "To pay in cash, other than reverse charge", values: hv(s61.cash?.other), strong: true, path: "6.1.cash.other" },
-      { label: "To pay in cash, reverse charge (cash only)", values: hv(s61.cash?.rcm), strong: true, path: "6.1.cash.rcm" },
+      { label: "Tax payable, other than reverse charge", values: hv(s61.liability?.other), path: "6.1.liability.other", shown: s61.liability?.other },
+      { label: "Tax payable under reverse charge", values: hv(s61.liability?.rcm), path: "6.1.liability.rcm", shown: s61.liability?.rcm },
+      { label: "Credit available", values: hv(s61.itc_available), path: "6.1.itc_available", shown: s61.itc_available },
+      ...HEADS.map((h) => ({ label: `${HEAD_LABEL[h]} credit to use against`, values: hv(s61.itc_use?.[h]), path: `6.1.itc_use.${h}`, shown: s61.itc_use?.[h] })),
+      { label: "To pay in cash, other than reverse charge", values: hv(s61.cash?.other), strong: true, path: "6.1.cash.other", shown: s61.cash?.other },
+      { label: "To pay in cash, reverse charge (cash only)", values: hv(s61.cash?.rcm), strong: true, path: "6.1.cash.rcm", shown: s61.cash?.rcm },
     ] });
   }
   return sections;

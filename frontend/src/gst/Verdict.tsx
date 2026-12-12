@@ -57,7 +57,7 @@ function Line({ line: l, shell }: { line: VerdictLine; shell: GstShell }) {
         <span className="shrink-0 font-semibold tabular-nums">
           {l.count != null && count(l.count)}
           {l.count != null && l.amount != null && " · "}
-          {l.amount != null && (amountDrill ? <Figure drill={amountDrill} label={l.text}>{rupees(l.amount)}</Figure> : rupees(l.amount))}
+          {l.amount != null && (amountDrill ? <Figure drill={amountDrill} shown={l.amount} label={l.text}>{rupees(l.amount)}</Figure> : rupees(l.amount))}
         </span>
       )}
       {l.link && (

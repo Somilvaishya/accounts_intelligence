@@ -182,7 +182,7 @@ function ByGstin({ shell, rows }: { shell: GstShell; rows: GstinOverview[] }) {
     <div className="rounded-md px-1 py-0.5 hover:bg-accent-soft">
       <Link to={to} className="block font-semibold tabular-nums" title={rupees(taxOf(tile ?? NONE))}>{count((tile ?? NONE).count)}</Link>
       <span className="block text-[11px] tabular-nums text-ink-3">
-        {drill && taxOf(tile ?? NONE) ? <Figure drill={drill} label="Tax">{rupees(taxOf(tile ?? NONE))}</Figure> : rupees(taxOf(tile ?? NONE))}
+        {drill && taxOf(tile ?? NONE) ? <Figure drill={drill} shown={tile ?? NONE} label="Tax">{rupees(taxOf(tile ?? NONE))}</Figure> : rupees(taxOf(tile ?? NONE))}
       </span>
     </div>
   );

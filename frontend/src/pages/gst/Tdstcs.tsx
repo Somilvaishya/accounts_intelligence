@@ -99,11 +99,11 @@ function Row({ row: r, state }: { row: TdsTcsRow; state: string }) {
                     <td className="py-1 tabular-nums">{o.etin}</td>
                     <td className="py-1 text-right tabular-nums">
                       {o.sales_value && drillOf(o.drill, "sales_value")
-                        ? <Figure drill={drillOf(o.drill, "sales_value")} label={`Sales through ${o.etin}`}>{amount(o.sales_value)}</Figure> : amount(o.sales_value)}
+                        ? <Figure drill={drillOf(o.drill, "sales_value")} shown={o.sales_value} label={`Sales through ${o.etin}`}>{amount(o.sales_value)}</Figure> : amount(o.sales_value)}
                     </td>
                     <td className={`py-1 text-right tabular-nums ${o.credit ? "" : "font-semibold text-amber-700 dark:text-amber-400"}`}>
                       {o.credit == null ? "not known" : o.credit
-                        ? (drillOf(o.drill, "credit") ? <Figure drill={drillOf(o.drill, "credit")} label={`TCS credit from ${o.etin}`}>{amount(o.credit)}</Figure> : amount(o.credit))
+                        ? (drillOf(o.drill, "credit") ? <Figure drill={drillOf(o.drill, "credit")} shown={o.credit} label={`TCS credit from ${o.etin}`}>{amount(o.credit)}</Figure> : amount(o.credit))
                         : "none yet"}
                     </td>
                   </tr>
@@ -126,7 +126,7 @@ function TotalCell({ value, strong, note, missing, drill, label = "" }: {
   const off = strong && value != null && Math.abs(value) >= 1;
   return (
     <td className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${off ? "font-semibold text-rose-700 dark:text-rose-400" : strong ? "text-ink-3" : ""}`} title={note}>
-      {drill && value ? <Figure drill={drill} label={label}>{amount(value)}</Figure> : amount(value)}
+      {drill && value ? <Figure drill={drill} shown={value} label={label}>{amount(value)}</Figure> : amount(value)}
       {note && <div className="text-[10px] text-ink-3">totals only</div>}
     </td>
   );
@@ -138,7 +138,7 @@ function HeadsCell({ h, strong, missing, drill, label = "" }: { h: Heads | null 
   return (
     <td className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${off ? "font-semibold text-rose-700 dark:text-rose-400" : strong ? "text-ink-3" : ""}`}
       title={HEADS.map((k) => `${HEAD_LABEL[k]} ${amount(h[k])}`).join(" · ")}>
-      {drill && taxOf(h) ? <Figure drill={drill} label={label}>{amount(taxOf(h))}</Figure> : amount(taxOf(h))}
+      {drill && taxOf(h) ? <Figure drill={drill} shown={h} label={label}>{amount(taxOf(h))}</Figure> : amount(taxOf(h))}
     </td>
   );
 }

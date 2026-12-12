@@ -7,7 +7,7 @@ import { Link, NavLink, Outlet, useLocation, useOutletContext, useSearchParams }
 import { SERVER_MESSAGE, useLoad } from "../api";
 import Icon, { type IconName } from "../components/Icon";
 import { acronym } from "../format";
-import { getBoot, type Boot, type DrillRef, type PageLink, type Row } from "./api";
+import { getBoot, type Boot, type DrillRef, type PageLink, type Row, type Shown } from "./api";
 import BillDrawer from "./BillDrawer";
 import { BreakupContext, BreakupDrawer } from "./Breakup";
 import { FreshContext, FreshRegistry, useRealtime } from "./fresh";
@@ -70,7 +70,10 @@ export default function GstLayout() {
   const [version, setVersion] = useState(0);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [bill, setBill] = useState<BillRef | null>(null);
-  const [breakup, setBreakup] = useState<DrillRef | null>(null);
+  const [breakup, setBreakup] = useState<{ drill: DrillRef; shown?: Shown | null; shownAt?: string | null } | null>(null);
+  // The figure as the page showed it, and when the page's figures were worked out (the time its head shows).
+  const openBreakup = useCallback((drill: DrillRef, shown?: Shown | null) =>
+    setBreakup({ drill, shown, shownAt: registry.current.summary().asOf }), []);
   // Every load of the page in view registers here: the page head's freshness line, Refresh, realtime and polling.
   const registry = useRef<FreshRegistry>(null as unknown as FreshRegistry);
   if (!registry.current) registry.current = new FreshRegistry();
@@ -156,7 +159,7 @@ export default function GstLayout() {
 
   return (
     <FreshContext.Provider value={registry.current}>
-    <BreakupContext.Provider value={setBreakup}>
+    <BreakupContext.Provider value={openBreakup}>
     <div className="min-h-screen lg:pl-60">
       <Sidebar boot={boot.data} query={query} home={home} open={menu} onClose={() => setMenu(false)} />
 
@@ -191,7 +194,7 @@ export default function GstLayout() {
       </main>
 
       {bill && <BillDrawer bill={bill} shell={shell} onClose={() => setBill(null)} />}
-      {breakup && <BreakupDrawer drill={breakup} onClose={() => setBreakup(null)} />}
+      {breakup && <BreakupDrawer drill={breakup.drill} shown={breakup.shown} shownAt={breakup.shownAt} onClose={() => setBreakup(null)} />}
     </div>
     </BreakupContext.Provider>
     </FreshContext.Provider>

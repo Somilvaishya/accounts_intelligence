@@ -149,7 +149,7 @@ function PeriodRow({ period: p, open, onToggle, portal }: { period: Gstr1Period;
       <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums" title={p.books ? `Taxable ${rupees(p.books.taxable)}` : "Not worked out yet"}>
         {p.books ? (
           <>
-            {drillOf(p.drill, "books") ? <Figure drill={drillOf(p.drill, "books")} label={`GSTR-1 ${periodLabel(p.period)} books`}>{amount(taxOf(p.books))}</Figure> : amount(taxOf(p.books))}
+            {drillOf(p.drill, "books") ? <Figure drill={drillOf(p.drill, "books")} shown={p.books} label={`GSTR-1 ${periodLabel(p.period)} books`}>{amount(taxOf(p.books))}</Figure> : amount(taxOf(p.books))}
             <div className="text-[11px] text-ink-3">taxable {amount(p.books.taxable)}</div>
           </>
         ) : <span className="text-ink-3">—</span>}
@@ -157,7 +157,7 @@ function PeriodRow({ period: p, open, onToggle, portal }: { period: Gstr1Period;
       <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums" title={p.filed ? `Taxable ${rupees(p.filed.taxable)}` : undefined}>
         {p.filed ? (
           <>
-            {drillOf(p.drill, "filed") ? <Figure drill={drillOf(p.drill, "filed")} label={`GSTR-1 ${periodLabel(p.period)} filed`}>{amount(taxOf(p.filed))}</Figure> : amount(taxOf(p.filed))}
+            {drillOf(p.drill, "filed") ? <Figure drill={drillOf(p.drill, "filed")} shown={p.filed} label={`GSTR-1 ${periodLabel(p.period)} filed`}>{amount(taxOf(p.filed))}</Figure> : amount(taxOf(p.filed))}
             <div className="text-[11px] text-ink-3">taxable {amount(p.filed.taxable)}</div>
             {p.filed.amendments && (
               <div className="text-[11px] text-ink-3" title="Net liability from amendments of earlier periods: not in the filed total">
@@ -278,6 +278,12 @@ const SUMMARY_HEADS: [keyof Gstr1SummaryRow, string][] = [
   ["total_cess_amount", "Cess"],
 ];
 
+/** A summary row's figures as heads: what its documents add up to. */
+const summaryHeads = (r: Gstr1SummaryRow) => ({
+  taxable: Number(r.total_taxable_value ?? 0), igst: Number(r.total_igst_amount ?? 0), cgst: Number(r.total_cgst_amount ?? 0),
+  sgst: Number(r.total_sgst_amount ?? 0), cess: Number(r.total_cess_amount ?? 0),
+});
+
 /** India Compliance's summary: each section, and its parts indented under it. */
 function Summary({ title, rows, empty }: { title: string; rows: Gstr1SummaryRow[]; empty: string }) {
   return (
@@ -305,7 +311,7 @@ function Summary({ title, rows, empty }: { title: string; rows: Gstr1SummaryRow[
                     const d = value ? drillOf(r.drill, "amounts") : undefined;
                     return (
                       <td key={label} className={`whitespace-nowrap px-2 py-1.5 text-right tabular-nums ${value ? "" : "text-ink-3"}`}>
-                        {d ? <Figure drill={d} label={`${title}: ${r.description} ${label}`}>{amount(value)}</Figure> : amount(value)}
+                        {d ? <Figure drill={d} shown={summaryHeads(r)} label={`${title}: ${r.description} ${label}`}>{amount(value)}</Figure> : amount(value)}
                       </td>
                     );
                   })}

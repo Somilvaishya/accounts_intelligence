@@ -130,11 +130,11 @@ export function HeadsTable({ lines }: { lines: Line[] }) {
               <td className="px-4 py-2">{l.label}</td>
               {HEADS.map((h) => (
                 <td key={h} className={`px-4 py-2 text-right tabular-nums ${l.heads[h] ? "" : "text-ink-3"}`}>
-                  {l.drill && l.heads[h] ? <Figure drill={l.drill} label={`${l.label} ${HEAD_LABEL[h]}`}>{amount(l.heads[h])}</Figure> : amount(l.heads[h])}
+                  {l.drill && l.heads[h] ? <Figure drill={l.drill} shown={l.heads} label={`${l.label} ${HEAD_LABEL[h]}`}>{amount(l.heads[h])}</Figure> : amount(l.heads[h])}
                 </td>
               ))}
               <td className="px-4 py-2 text-right font-semibold tabular-nums">
-                {l.drill && taxOf(l.heads) ? <Figure drill={l.drill} label={l.label}>{amount(taxOf(l.heads))}</Figure> : amount(taxOf(l.heads))}
+                {l.drill && taxOf(l.heads) ? <Figure drill={l.drill} shown={l.heads} label={l.label}>{amount(taxOf(l.heads))}</Figure> : amount(taxOf(l.heads))}
               </td>
             </tr>
           ))}

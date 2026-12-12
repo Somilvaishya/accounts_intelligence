@@ -157,20 +157,7 @@ export default function Ims() {
         <ActionDialog shell={shell} gstin={gstin} action={dialog.action} rows={dialog.rows} onClose={() => setDialog(null)}
           onDone={(r) => { setRefused(r); setSelected(new Set()); }} />
       )}
-      {dialog?.kind === "upload" && (
-        <ConfirmDialog title={`Upload IMS decisions · ${gstin}`} confirm="Upload to the portal" onClose={() => setDialog(null)}
-          run={async () => {
-            const result = await imsUpload(gstin);
-            shell.notify({ tone: "good", text: result?.message || `The IMS decisions of ${gstin} are sent to the portal.` });
-            shell.refresh();
-          }}>
-          <p>
-            Send the decisions made here{counts?.upload ? <> (<b>{count(counts.upload)}</b> waiting)</> : null} for{" "}
-            <span className="tabular-nums">{gstin}</span> to the GST portal now? This calls the portal with the saved session.
-          </p>
-          <p className="mt-2 text-ink-3">A GSTR-2B generated before the upload does not show them: regenerate it afterwards on Portal data.</p>
-        </ConfirmDialog>
-      )}
+      {dialog?.kind === "upload" && <UploadDialog shell={shell} gstin={gstin} onClose={() => setDialog(null)} />}
       {dialog?.kind === "download" && (
         <ConfirmDialog title={`Download IMS · ${gstin}`} confirm="Download from the portal" onClose={() => setDialog(null)}
           run={async () => {
@@ -474,4 +461,29 @@ function columnsFor(open: GstShell["openBill"], onMatch: (row: ImsRow) => void):
     ...HEADS.map((h): Column<ImsRow> => ({ key: h, label: HEAD_LABEL[h], amount: true, value: (r) => r[h] })),
     { key: "total", label: "Total", amount: true, value: (r) => taxOf(r), render: (r) => <b><Amount value={taxOf(r)} /></b> },
   ];
+}
+
+/** Upload the IMS decisions: how many wait is counted live (live=1), not from the page's cached answer. */
+function UploadDialog({ shell, gstin, onClose }: { shell: GstShell; gstin: string; onClose: () => void }) {
+  const live = useGstLoad(() => getImsRows(gstin, "upload", undefined, true), `${gstin}|upload|live`, { track: false });
+  const waiting = live.data?.counts?.upload;
+  return (
+    <ConfirmDialog title={`Upload IMS decisions · ${gstin}`} confirm="Upload to the portal" onClose={onClose} disabled={!live.data}
+      run={async () => {
+        const result = await imsUpload(gstin);
+        shell.notify({ tone: "good", text: result?.message || `The IMS decisions of ${gstin} are sent to the portal.` });
+        shell.refresh();
+      }}>
+      <p>
+        Send the decisions made here{waiting ? <> (<b>{count(waiting)}</b> waiting)</> : null} for{" "}
+        <span className="tabular-nums">{gstin}</span> to the GST portal now? This calls the portal with the saved session.
+      </p>
+      <p className="mt-2 text-sm">
+        {live.error ? <span className="text-rose-700 dark:text-rose-400">{humanize(live.error)}</span>
+          : !live.data ? <span className="text-ink-3">Counting the decisions waiting…</span>
+          : !waiting ? <span className="text-amber-700 dark:text-amber-400">No decision is waiting to be uploaded now.</span> : null}
+      </p>
+      <p className="mt-2 text-ink-3">A GSTR-2B generated before the upload does not show them: regenerate it afterwards on Portal data.</p>
+    </ConfirmDialog>
+  );
 }

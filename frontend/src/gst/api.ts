@@ -974,6 +974,8 @@ export interface DrillRef {
 export type Drill = Partial<Record<string, DrillRef>>;
 
 export interface BreakupRow {
+  /** Unique within the breakup (a document can be listed twice, such as a bill on two lines). */
+  key?: string;
   doctype: string;
   name: string;
   date: string | null;
@@ -989,6 +991,24 @@ export interface BreakupRow {
 }
 
 export type BreakupHeads = Heads & { taxable?: number };
+
+/** A reconcile line: "bridge" accounts for part of the figure (opening carried, journal entries, a filed figure with
+ * no document list…); "rounding" is paise; "difference" is what nothing accounts for, such as the figure the page
+ * showed against the documents now. Older servers send no kind: a bridge. */
+export type ReconcileKind = "bridge" | "rounding" | "difference";
+
+export interface ReconcileLine {
+  label: string;
+  heads: BreakupHeads;
+  kind?: ReconcileKind;
+  /** A difference with the figure the page showed as one number (heads nil): shown less now. */
+  amount?: number;
+  /** A difference with the count the page showed: shown less now. */
+  count?: number;
+}
+
+/** The figure as the page showed it: its heads, or one number (a count, an amount). */
+export type Shown = number | Partial<Record<keyof BreakupHeads, number | null>>;
 
 /** The documents behind a figure: rows (at most 2,000) whose total plus the reconcile lines (opening carried,
  * journal entries, a filed figure with no document list…) is the figure shown. */
@@ -1006,20 +1026,44 @@ export interface Breakup {
   count: number;
   truncated: boolean;
   rows_total: BreakupHeads;
-  reconcile: { label: string; heads: BreakupHeads }[];
+  reconcile: ReconcileLine[];
+  /** The documents and the lines add up to the figure shown, with no difference line. Absent on older servers. */
+  adds_up?: boolean;
 }
 
-const drillParams = (d: DrillRef) => ({
-  figure: d.figure, gstin: d.gstin, period: d.period, head: d.head ?? undefined, extra: d.extra ?? undefined,
-});
+const KEPT_SHOWN = ["taxable", ...HEADS] as const;
+
+/** `shown` as the server takes it: a number, or the heads as JSON (rounded to paise, only those the page had). */
+export function shownParam(shown: Shown | null | undefined): string | undefined {
+  if (shown == null) return undefined;
+  if (typeof shown === "number") return Number.isFinite(shown) ? String(Math.round(shown * 100) / 100) : undefined;
+  const heads: Record<string, number> = {};
+  for (const k of KEPT_SHOWN) {
+    const v = shown[k];
+    if (typeof v === "number" && Number.isFinite(v)) heads[k] = Math.round(v * 100) / 100;
+  }
+  return Object.keys(heads).length ? JSON.stringify(heads) : undefined;
+}
+
+/** `shownAt`: when the page's answer was worked out (its gst_meta.as_of), sent with `shown` only. */
+const drillParams = (d: DrillRef, shown?: Shown | null, shownAt?: string | null) => {
+  const figure = shownParam(shown);
+  return {
+    figure: d.figure, gstin: d.gstin, period: d.period, head: d.head ?? undefined, extra: d.extra ?? undefined, shown: figure,
+    shown_at: figure ? shownAt ?? undefined : undefined,
+  };
+};
 
 const m = (name: string) => `gst.api.${name}`;
 
-export const getBreakup = (d: DrillRef) => call<Breakup>(m("breakup"), drillParams(d));
+/** `shown`: the figure as the page showed it, worked out at `shownAt`, so the drawer says whether the documents add
+ * up to that. */
+export const getBreakup = (d: DrillRef, shown?: Shown | null, shownAt?: string | null) =>
+  call<Breakup>(m("breakup"), drillParams(d, shown, shownAt));
 /** Every document behind the figure as CSV: a file download, not JSON. */
-export const breakupCsvUrl = (d: DrillRef) => {
+export const breakupCsvUrl = (d: DrillRef, shown?: Shown | null, shownAt?: string | null) => {
   const q = new URLSearchParams();
-  for (const [key, value] of Object.entries(drillParams(d))) if (value) q.set(key, value);
+  for (const [key, value] of Object.entries(drillParams(d, shown, shownAt))) if (value) q.set(key, value);
   return `/api/method/accounts_intelligence.gst.api.breakup_csv?${q}`;
 };
 
@@ -1029,7 +1073,12 @@ export const getOverview = (gstin: string, from?: string, to?: string) =>
 export const getClaims = (tab: Tab, gstin: string, from?: string, to?: string) =>
   call<ClaimsResult>(m("claims"), { tab, gstin, from_period: from, to_period: to });
 export const getBill = (doctype: string, name: string) => call<BillDetail>(m("bill_detail"), { doctype, name });
-export const getTable4 = (gstin: string, period: string) => call<Table4>(m("table4"), { gstin, period });
+/** `live`: worked out now, past the cache, for figures a confirmation shows right before a write. Only the endpoints
+ * that take it (table4, ims_rows, reversals, rule42, gstr3b_periods, credit_ledger); any other refuses live=1. */
+const liveArg = (live: boolean) => (live ? "1" : undefined);
+
+export const getTable4 = (gstin: string, period: string, live = false) =>
+  call<Table4>(m("table4"), { gstin, period, live: liveArg(live) });
 export const getRedList = (gstin: string) => call<{ items: RedItem[]; summary?: RedSummary }>(m("red_list"), { gstin });
 export const getFiledPeriods = (gstin: string) => call<FiledPeriod[]>(m("filed_periods"), { gstin });
 export const getPortal = (gstin: string) => call<PortalStatus[]>(m("portal_status"), { gstin });
@@ -1075,9 +1124,9 @@ export const getGstr1Detail = (gstin: string, period: string) => call<Gstr1Detai
 export const recomputeGstr1 = (gstin: string, period: string) => call<Gstr1Period>(m("gstr1_recompute"), { gstin, period }, true);
 export const getSalesChecks = (gstin?: string, code?: string) => call<SalesChecks>(m("sales_checks"), { gstin, code });
 
-export const getGstr3bPeriods = (gstin?: string) => call<Gstr3bPeriod[]>(m("gstr3b_periods"), { gstin });
+export const getGstr3bPeriods = (gstin?: string, live = false) => call<Gstr3bPeriod[]>(m("gstr3b_periods"), { gstin, live: liveArg(live) });
 export const getGstr3bPrepare = (gstin: string, period: string) => call<Gstr3bPrepare>(m("gstr3b_prepare"), { gstin, period });
-export const getCreditLedger = (gstin: string) => call<CreditLedger>(m("credit_ledger"), { gstin });
+export const getCreditLedger = (gstin: string, live = false) => call<CreditLedger>(m("credit_ledger"), { gstin, live: liveArg(live) });
 export const setLedgerOpening = (gstin: string, values: Heads) =>
   call<{ ok: boolean }>(m("set_ledger_opening"), { gstin, values: JSON.stringify(values) }, true);
 /** A notified extension: the due date the period is judged by (days late, interest, late fee). Empty clears it. */
@@ -1086,14 +1135,15 @@ export const setDueDate = (gstin: string, returnType: string, period: string, du
 export const setFiledTables = (gstin: string, period: string, tables: HandTables) =>
   call<Gstr3bPeriod>(m("set_filed_tables"), { gstin, period, tables: JSON.stringify(tables) }, true);
 
-export const getReversals = (gstin?: string, rule?: string, state = "all") => call<Reversals>(m("reversals"), { gstin, rule, state });
+export const getReversals = (gstin?: string, rule?: string, state = "all", live = false) =>
+  call<Reversals>(m("reversals"), { gstin, rule, state, live: liveArg(live) });
 /** Creates a DRAFT "Reversal Of ITC" journal entry for the period; someone checks and submits it in Desk. */
 export const bookReversal = (rule: string, gstin: string, items: ({ doctype: string; name: string } | { period: string })[], period: string) =>
   call<{ journal_entry: string; rows: string[] }>(m("book_reversal"), { rule, gstin, items: JSON.stringify(items), period }, true);
 /** Creates a DRAFT "Reclaim of ITC Reversal" journal entry for the register rows. */
 export const bookReclaim = (registerNames: string[], period?: string) =>
   call<{ journal_entry: string }>(m("book_reclaim"), { register_names: JSON.stringify(registerNames), period }, true);
-export const getRule42 = (gstin: string, fy: string) => call<Rule42>(m("rule42"), { gstin, fy });
+export const getRule42 = (gstin: string, fy: string, live = false) => call<Rule42>(m("rule42"), { gstin, fy, live: liveArg(live) });
 
 export const getJobwork = (gstin?: string) => call<Jobwork>(m("jobwork"), { gstin });
 export const markItc04Filed = (gstin: string, period: string, filed: boolean) =>
@@ -1115,7 +1165,8 @@ export const getCloseSteps = (gstin: string, period: string) => call<CloseSteps>
 export const getNextActions = (gstin?: string) => call<NextAction[]>(m("next_actions"), { gstin });
 export const getVerdict = (gstin?: string) => call<Verdict>(m("verdict"), { gstin });
 
-export const getImsRows = (gstin: string, view: ImsView, period?: string) => call<ImsRows>(m("ims_rows"), { gstin, view, period });
+export const getImsRows = (gstin: string, view: ImsView, period?: string, live = false) =>
+  call<ImsRows>(m("ims_rows"), { gstin, view, period, live: liveArg(live) });
 /** Saved here; the portal gets it on the next upload. */
 export const imsAction = (gstin: string, names: string[], action: ImsDecision) =>
   call<{ done: string[]; refused: Record<string, string> }>(m("ims_action"), { gstin, names: JSON.stringify(names), action }, true);

@@ -9,7 +9,7 @@ import { date } from "../../format";
 import { Message } from "../../Layout";
 import {
   HEADS, bookReclaim, bookReversal, getGstr3bPeriods, getReversals, getRule42, type Heads, type ReadyBoot, type ReversalRow,
-  type DrillRef, type ReversalTotal, type Rule42,
+  type DrillRef, type ReversalTotal, type Reversals as ReversalsData, type Rule42,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
@@ -148,7 +148,9 @@ export default function Reversals() {
         </section>
       )}
 
-      {loaded.data && !only.active && <Totals totals={loaded.data.totals ?? []} tab={tab} rule={rule} />}
+      {loaded.data && (only.active
+        ? <Totals totals={totalsOf(all)} tab={tab} rule={rule} scope={`Totals of the rows shown (${only.period ? only.label : "the period range"})`} />
+        : <Totals totals={loaded.data.totals ?? []} tab={tab} rule={rule} scope="Totals for every period" />)}
 
       {selectable && ticked.length > 0 && (
         <ActionBar tab={tab} rows={ticked} onClear={() => setSelected(new Set())} onDialog={setDialog} />
@@ -173,45 +175,59 @@ export default function Reversals() {
           onMade={(je, what) => { setMade({ je, what }); setSelected(new Set()); }} />
       )}
       {dialog?.kind === "reclaim" && (
-        <ConfirmDialog title={`Book a reclaim · ${count(dialog.rows.length)} ${dialog.rows.length === 1 ? "reversal" : "reversals"}`} confirm="Make the draft journal entry"
-          disabled={dialog.rows.some((r) => !r.register)} onClose={() => setDialog(null)}
-          run={async () => {
-            const result = await bookReclaim(dialog.rows.map((r) => r.register!));
-            setMade({ je: result.journal_entry, what: "reclaim" });
-            setSelected(new Set());
-            shell.notify({ tone: "good", text: `Draft journal entry ${result.journal_entry} made: check and submit it in Desk.` });
-            shell.refresh();
-          }}>
-          <p>
-            Make a <b>draft</b> journal entry “Reclaim of ITC Reversal” taking back <b>{rupees(dialog.rows.reduce((t, r) => t + taxOf(r), 0))}</b> of
-            reversed credit?
-          </p>
-          <p className="mt-2 text-ink-2">Nothing is submitted here: someone must open the draft in Desk, check it and submit it.</p>
-          {dialog.rows.some((r) => !r.register) && <p className="mt-2 text-rose-700 dark:text-rose-400">A ticked row names no reversal to reclaim: it cannot be booked from here.</p>}
-        </ConfirmDialog>
+        <ReclaimDialog shell={shell} rows={dialog.rows} onClose={() => setDialog(null)}
+          onMade={(je) => { setMade({ je, what: "reclaim" }); setSelected(new Set()); }} />
       )}
     </div>
   );
 }
 
-/** Book a reversal: posted in an open GSTR-3B period (never into a filed one), the latest open one by default. */
+const billOf = (r: ReversalRow) => `${ruleKey(r.rule)}|${r.reference_doctype ?? ""}|${r.reference_name ?? ""}`;
+const sumHeads = (list: Heads[]) => {
+  const t: Heads = { igst: 0, cgst: 0, sgst: 0, cess: 0 };
+  for (const h of list) for (const k of HEADS) t[k] += h[k] ?? 0;
+  return t;
+};
+const never = <T,>() => new Promise<T>(() => {});
+
+/** Book a reversal: posted in an open GSTR-3B period (never into a filed one), the latest open one by default. The
+ * periods and the amount are worked out live (live=1), not taken from the page's cached answer: Rules 37 / 37A the
+ * ticked bills still due, Rules 42 / 43 the month's difference now. */
 function ReverseDialog({ shell, dialog: d, onClose, onMade }: {
   shell: GstShell; dialog: Extract<Dialog, { kind: "reverse" }>; onClose: () => void; onMade: (je: string, what: string) => void;
 }) {
-  const periods = useGstLoad(() => getGstr3bPeriods(d.gstin), d.gstin, { track: false });
+  const periods = useGstLoad(() => getGstr3bPeriods(d.gstin, true), `${d.gstin}|live`, { track: false });
   const open = useMemo(() => (periods.data ?? []).filter((p) => p.gstin === d.gstin && !p.filed).map((p) => p.period)
     .sort((a, b) => periodKey(b).localeCompare(periodKey(a))), [periods.data, d.gstin]);
   const [chosen, setChosen] = useState("");
   const post = chosen || open[0] || "";
   const common = ruleKey(d.rule) === "42";
   // Rules 42/43: the months whose common credit is reversed; Rules 37 / 37A: the bills.
-  const months = d.months ?? [...new Set(d.rows.map((r) => r.period_due).filter(Boolean) as string[])];
+  const asked = d.months ?? [...new Set(d.rows.map((r) => r.period_due).filter(Boolean) as string[])];
+  const fy = common && asked[0] ? financialYear(asked[0]).from.slice(2) : "";
+  const rule42 = useGstLoad(() => (common && fy ? getRule42(d.gstin, `${fy}-${Number(fy) + 1}`, true) : never<Rule42>()),
+    `${d.gstin}|${fy}|live`, { track: false });
+  const due = useGstLoad(() => (common ? never<ReversalsData>() : getReversals(d.gstin, undefined, "due", true)),
+    `${d.gstin}|${d.rule}|live`, { track: false });
+  const live = common ? rule42 : due;
+  // Still due now: the ticked bills found due in the live answer, or the months with more to reverse.
+  const stillRows = useMemo(() => {
+    if (common || !due.data) return [];
+    const now = new Map(due.data.rows.filter((r) => r.state === "due").map((r) => [billOf(r), r]));
+    return d.rows.map((r) => now.get(billOf(r))).filter((r): r is ReversalRow => !!r);
+  }, [common, due.data, d.rows]);
+  const stillMonths = useMemo(() => (rule42.data?.months ?? [])
+    .filter((m) => asked.includes(m.period) && m.state === "due" && m.difference && taxOf(m.difference) > 0), [rule42.data, asked]);
+  const months = stillMonths.map((m) => m.period);
+  const tax = common ? sumHeads(stillMonths.map((m) => m.difference!)) : sumHeads(stillRows);
+  const gone = common ? asked.length - months.length : d.rows.length - stillRows.length;
+  const ready = !!live.data && (common ? months.length > 0 : stillRows.length > 0);
   return (
-    <ConfirmDialog title={`Book a reversal · ${d.rule} · ${d.gstin}`} confirm="Make the draft journal entry" disabled={!post} onClose={onClose}
+    <ConfirmDialog title={`Book a reversal · ${d.rule} · ${d.gstin}`} confirm="Make the draft journal entry" disabled={!post || !ready} onClose={onClose}
       run={async () => {
         const items = common
           ? months.map((p) => ({ period: p }))
-          : d.rows.filter((r) => r.reference_doctype && r.reference_name).map((r) => ({ doctype: r.reference_doctype!, name: r.reference_name! }));
+          : stillRows.filter((r) => r.reference_doctype && r.reference_name).map((r) => ({ doctype: r.reference_doctype!, name: r.reference_name! }));
         const result = await bookReversal(d.rule, d.gstin, items, post);
         onMade(result.journal_entry, `${d.rule}, in GSTR-3B ${periodLabel(post)}`);
         shell.notify({ tone: "good", text: `Draft journal entry ${result.journal_entry} made: check and submit it in Desk.` });
@@ -219,8 +235,15 @@ function ReverseDialog({ shell, dialog: d, onClose, onMade }: {
       }}>
       <p>
         Make a <b>draft</b> journal entry “Reversal Of ITC” for <span className="tabular-nums">{d.gstin}</span> reversing{" "}
-        <b>{rupees(taxOf(d.tax))}</b> of credit ({headsText(d.tax)})?
+        {live.data ? <><b>{rupees(taxOf(tax))}</b> of credit ({headsText(tax)}), worked out now</> : <span className="text-ink-3">the credit still due (working it out now…)</span>}?
       </p>
+      {live.error && <p className="mt-2 text-rose-700 dark:text-rose-400">{humanize(live.error)}</p>}
+      {live.data && gone > 0 && (
+        <p className="mt-2 text-amber-700 dark:text-amber-400">
+          {common ? `${count(gone)} of the months ${gone === 1 ? "has" : "have"} nothing more to reverse now`
+            : `${count(gone)} of the ticked bills ${gone === 1 ? "is" : "are"} no longer due`}: left out.
+        </p>
+      )}
       <label className="mt-3 block space-y-1">
         <span className="caps">Post in GSTR-3B period</span>
         <select className="field w-full" value={post} onChange={(e) => setChosen(e.target.value)} disabled={!open.length}>
@@ -232,17 +255,17 @@ function ReverseDialog({ shell, dialog: d, onClose, onMade }: {
         </span>
       </label>
       <div className="mt-3">
-        <div className="caps mb-1">{common ? "Months of common credit" : `${count(d.rows.length)} ${d.rows.length === 1 ? "bill" : "bills"}`}</div>
+        <div className="caps mb-1">{common ? "Months of common credit" : `${count(stillRows.length)} ${stillRows.length === 1 ? "bill" : "bills"}`}</div>
         <ul className="max-h-40 space-y-0.5 overflow-y-auto text-xs">
           {common
-            ? months.map((p) => <li key={p}>Due in GSTR-3B {periodLabel(p)}</li>)
-            : d.rows.slice(0, 50).map((r) => (
+            ? stillMonths.map((m) => <li key={m.period} className="flex justify-between gap-3"><span>Due in GSTR-3B {periodLabel(m.period)}</span><span className="tabular-nums text-ink-3">{rupees(taxOf(m.difference!))}</span></li>)
+            : stillRows.slice(0, 50).map((r) => (
               <li key={rowKey(r)} className="flex justify-between gap-3">
                 <span className="min-w-0 truncate">{r.reference_name}{r.supplier_name ? ` · ${r.supplier_name}` : ""}</span>
                 <span className="shrink-0 tabular-nums text-ink-3">due {periodLabel(r.period_due)} · {rupees(taxOf(r))}</span>
               </li>
             ))}
-          {!common && d.rows.length > 50 && <li className="text-ink-3">and {count(d.rows.length - 50)} more</li>}
+          {!common && stillRows.length > 50 && <li className="text-ink-3">and {count(stillRows.length - 50)} more</li>}
         </ul>
       </div>
       <p className="mt-3 text-ink-2">
@@ -254,6 +277,42 @@ function ReverseDialog({ shell, dialog: d, onClose, onMade }: {
 }
 
 const headsText = (h: Heads) => HEADS.filter((k) => h[k]).map((k) => `${HEAD_LABEL[k]} ${amount(h[k])}`).join(", ") || "no tax";
+
+/** Book a reclaim of the ticked reversals: the amount taken back is worked out live (live=1) from the reversals still
+ * reclaim due, not from the page's cached answer. */
+function ReclaimDialog({ shell, rows, onClose, onMade }: { shell: GstShell; rows: ReversalRow[]; onClose: () => void; onMade: (je: string) => void }) {
+  const gstins = [...new Set(rows.map((r) => r.gstin))];
+  const live = useGstLoad(() => getReversals(gstins.length === 1 ? gstins[0] : shell.gstin || undefined, undefined, "reclaim", true),
+    `${gstins.join(",")}|reclaim|live`, { track: false });
+  const still = useMemo(() => {
+    if (!live.data) return [];
+    const now = new Map(live.data.rows.filter((r) => r.state === "reclaim due" && r.register).map((r) => [r.register!, r]));
+    return rows.map((r) => (r.register ? now.get(r.register) : undefined)).filter((r): r is ReversalRow => !!r);
+  }, [live.data, rows]);
+  const unnamed = rows.some((r) => !r.register);
+  const gone = rows.length - still.length;
+  return (
+    <ConfirmDialog title={`Book a reclaim · ${count(rows.length)} ${rows.length === 1 ? "reversal" : "reversals"}`} confirm="Make the draft journal entry"
+      disabled={unnamed || !still.length} onClose={onClose}
+      run={async () => {
+        const result = await bookReclaim(still.map((r) => r.register!));
+        onMade(result.journal_entry);
+        shell.notify({ tone: "good", text: `Draft journal entry ${result.journal_entry} made: check and submit it in Desk.` });
+        shell.refresh();
+      }}>
+      <p>
+        Make a <b>draft</b> journal entry “Reclaim of ITC Reversal” taking back{" "}
+        {live.data ? <><b>{rupees(still.reduce((t, r) => t + taxOf(r), 0))}</b> of reversed credit, worked out now</> : <span className="text-ink-3">the reversed credit (working it out now…)</span>}?
+      </p>
+      {live.error && <p className="mt-2 text-rose-700 dark:text-rose-400">{humanize(live.error)}</p>}
+      {live.data && gone > 0 && !unnamed && (
+        <p className="mt-2 text-amber-700 dark:text-amber-400">{count(gone)} of the ticked reversals {gone === 1 ? "is" : "are"} no longer reclaim due: left out.</p>
+      )}
+      <p className="mt-2 text-ink-2">Nothing is submitted here: someone must open the draft in Desk, check it and submit it.</p>
+      {unnamed && <p className="mt-2 text-rose-700 dark:text-rose-400">A ticked row names no reversal to reclaim: it cannot be booked from here.</p>}
+    </ConfirmDialog>
+  );
+}
 
 /** What the ticked rows can become: one reversal per rule and GSTIN, posted in an open period; reclaims together. */
 function ActionBar({ tab, rows, onClear, onDialog }: { tab: Tab; rows: ReversalRow[]; onClear: () => void; onDialog: (d: Dialog) => void }) {
@@ -311,7 +370,7 @@ function reversalColumns(): Column<ReversalRow>[] {
       key: "total", label: "Reversal", amount: true, value: (r) => taxOf(r),
       render: (r) => {
         const d = taxOf(r) ? drillOf(r.drill, "amounts") : undefined;
-        return <b>{d ? <Figure drill={d} label={`${r.rule} reversal ${r.reference_name ?? periodLabel(r.period_due)}`}>{amount(taxOf(r))}</Figure> : <Amount value={taxOf(r)} />}</b>;
+        return <b>{d ? <Figure drill={d} shown={r} label={`${r.rule} reversal ${r.reference_name ?? periodLabel(r.period_due)}`}>{amount(taxOf(r))}</Figure> : <Amount value={taxOf(r)} />}</b>;
       },
     },
     { key: "period", label: "In GSTR-3B", value: (r) => r.period_due ?? "", csv: (r) => (r.period_due ? periodLabel(r.period_due) : ""), render: (r) => <span className="whitespace-nowrap">{periodLabel(r.period_due)}</span> },
@@ -354,17 +413,32 @@ function reversalColumns(): Column<ReversalRow>[] {
 
 /** The tab's reversals per rule: how many, and their tax, which opens the documents behind it. Shown for every
  * period only (the totals are the server's, of every row). */
-function Totals({ totals, tab, rule }: { totals: ReversalTotal[]; tab: Tab; rule: RuleKey }) {
+/** The rows' totals per rule and state, as the server's `totals` are, for rows the page narrowed itself (a period, a
+ * range): the server's cover every period, and their documents with them, so these open none. */
+function totalsOf(rows: ReversalRow[]): ReversalTotal[] {
+  const by = new Map<string, ReversalTotal>();
+  for (const r of rows) {
+    const key = `${r.rule}|${r.state}`;
+    const t = by.get(key) ?? { rule: r.rule, state: r.state, count: 0, igst: 0, cgst: 0, sgst: 0, cess: 0 };
+    t.count += 1;
+    for (const h of HEADS) t[h] += r[h] ?? 0;
+    by.set(key, t);
+  }
+  return [...by.values()];
+}
+
+function Totals({ totals, tab, rule, scope }: { totals: ReversalTotal[]; tab: Tab; rule: RuleKey; scope: string }) {
   const list = totals.filter((t) => (tab === "all" || t.state === tab) && (!rule || ruleKey(t.rule) === rule) && t.count > 0);
   if (!list.length) return null;
   return (
-    <div className="flex flex-wrap gap-2" aria-label="Totals">
+    <div className="flex flex-wrap items-center gap-2" aria-label={scope}>
+      <span className="caps mr-0.5">{scope}</span>
       {list.map((t) => {
         const d = taxOf(t) ? drillOf(t.drill, "amounts") : undefined;
         return (
           <div key={`${t.rule}|${t.state}`} className="rounded-lg border border-line bg-surface px-3 py-1.5 text-xs">
             <span className="font-medium">{t.rule}</span> <span className="text-ink-3">· {t.state} · {count(t.count)}</span>{" "}
-            <b className="tabular-nums">{d ? <Figure drill={d} label={`${t.rule} ${t.state}: tax`}>{rupees(taxOf(t))}</Figure> : rupees(taxOf(t))}</b>
+            <b className="tabular-nums">{d ? <Figure drill={d} shown={t} label={`${t.rule} ${t.state}: tax`}>{rupees(taxOf(t))}</Figure> : rupees(taxOf(t))}</b>
           </div>
         );
       })}
@@ -486,7 +560,7 @@ function HeadsCell({ h, tone = "", title, drill, label = "" }: { h: Heads | null
   return (
     <td className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${tone}`}
       title={title ?? (h ? HEADS.map((k) => `${HEAD_LABEL[k]} ${amount(h[k])}`).join(" · ") : undefined)}>
-      {h ? (drill && taxOf(h) ? <Figure drill={drill} label={label}>{amount(taxOf(h))}</Figure> : amount(taxOf(h))) : "—"}
+      {h ? (drill && taxOf(h) ? <Figure drill={drill} shown={h} label={label}>{amount(taxOf(h))}</Figure> : amount(taxOf(h))) : "—"}
     </td>
   );
 }
@@ -495,7 +569,7 @@ function HeadsCell({ h, tone = "", title, drill, label = "" }: { h: Heads | null
 function TurnoverCell({ value, drill, label }: { value: number | null | undefined; drill?: DrillRef; label: string }) {
   return (
     <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
-      {value != null && value !== 0 && drill ? <Figure drill={drill} label={label}>{amount(value)}</Figure> : amount(value)}
+      {value != null && value !== 0 && drill ? <Figure drill={drill} shown={value} label={label}>{amount(value)}</Figure> : amount(value)}
     </td>
   );
 }
