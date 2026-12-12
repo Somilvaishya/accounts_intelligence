@@ -334,3 +334,30 @@ class TestBookRule42(Rule42Case):
 		)
 		with self.assertRaisesRegex(frappe.ValidationError, "Nothing more to reverse"):
 			api.book_reversal("Rule 43", COMPANY_GSTIN, [{"period": "102026"}], OPEN)
+
+	def test_a_standing_draft_refuses_a_second_rules_42_43_booking(self):
+		"""Round 3, R1: a draft Rules 42/43 journal entry for the period counts as booked (no V4 left to book again) and
+		refuses a new booking for the same period until it is submitted or deleted, as Rules 37 / 37A do."""
+		from accounts_intelligence.gst.reversal import rule42
+
+		self.sales()
+		self.common()
+		first = api.book_reversal("Rule 42", COMPANY_GSTIN, "[]", OPEN)
+		self.assertEqual(rule42.issues(COMPANY_GSTIN, TODAY), [])  # the draft counts as booked
+		due = [r for r in view.reversals(COMPANY_GSTIN, rule="Rule 42", today=TODAY)["rows"] if r["state"] == "due"]
+		self.assertEqual([r["register"] for r in due], first["rows"])  # one row to book: the draft, not the V4 again
+		with self.assertRaisesRegex(frappe.ValidationError, "Nothing to reverse"):
+			api.book_reversal("Rule 42", COMPANY_GSTIN, "[]", OPEN)
+		with self.assertRaisesRegex(
+			frappe.ValidationError, f"112026: .*journal entry {first['journal_entry']} \\(draft\\): submit or delete it"
+		):
+			api.book_reversal("Rule 42", COMPANY_GSTIN, [{"period": "112026"}], OPEN)
+		# more common credit after the draft: still refused while the draft stands, not booked a second time
+		self.common()
+		with self.assertRaisesRegex(frappe.ValidationError, "submit or delete it"):
+			api.book_reversal("Rule 42", COMPANY_GSTIN, "[]", OPEN)
+		self.assertEqual(frappe.db.count(DOCTYPE, {"rule": ["in", ["Rule 42", "Rule 43"]]}), 1)
+		frappe.delete_doc("Journal Entry", first["journal_entry"])
+		self.assertEqual(frappe.db.count(DOCTYPE, {"rule": ["in", ["Rule 42", "Rule 43"]]}), 0)
+		self.assertTrue(api.book_reversal("Rule 42", COMPANY_GSTIN, "[]", OPEN)["rows"])
+

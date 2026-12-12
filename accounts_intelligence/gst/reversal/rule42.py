@@ -18,8 +18,8 @@ As worked out here, per GSTIN and GSTR-3B period (a quarterly filer's quarter):
 	required    D1 + Te per head (each month's Te at the ratio of its own period)
 	booked      submitted "Reversal Of ITC" journal entries with Reversal Type "As per rules 42 & 43 of CGST Rules" posted
 	            in the period, except those booked through the register, which count for the period they were booked
-	            for (the register row's due period); a journal entry cannot tell Rule 42 from Rule 43, so they are
-	            compared together
+	            for (the register row's due period, draft rows included); a journal entry cannot tell Rule 42 from
+	            Rule 43, so they are compared together
 A year with no exempt turnover is "not applicable": nothing is required and no V4 is raised.
 
 V4  a period with exempt turnover whose required reversal is more than the booked one by the tolerance or more on a
@@ -38,6 +38,7 @@ from accounts_intelligence import gst
 from accounts_intelligence.gst import periods
 from accounts_intelligence.gst.reversal import (
 	DOCTYPE,
+	DRAFT,
 	REASON_RULES,
 	REVERSAL_VOUCHER,
 	REVERSED,
@@ -54,7 +55,9 @@ from accounts_intelligence.gst.reversal.rule37 import _heads_text, section, seve
 LIFE = 60
 EXEMPT_TREATMENTS = ("Nil-Rated", "Exempted", "Non-GST")
 JE_HEADS = {"igst": "igst", "cgst": "cgst", "sgst": "sgst", "cess": "cess", "cess_non_advol": "cess"}
-BOOKED_STATUSES = (REVERSED, RECLAIM_DUE, RECLAIMED)
+# A draft counts as booked (round 3, R1): it stands until it is submitted or deleted, and booking the period again
+# would reverse it twice; the Reversals page lists it as due (a draft to submit) and book refuses a second one.
+BOOKED_STATUSES = (DRAFT, REVERSED, RECLAIM_DUE, RECLAIMED)
 
 
 def parse_fy(fy: str) -> int:

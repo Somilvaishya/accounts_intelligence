@@ -339,7 +339,7 @@ def _periods(gstin, items, period):
 
 	from accounts_intelligence import gst
 	from accounts_intelligence.gst import periods
-	from accounts_intelligence.gst.reversal import rule42
+	from accounts_intelligence.gst.reversal import RULE_42, RULE_43, rule42
 
 	named = [i.get("period") for i in items or [] if i.get("period")]
 	if items and len(named) != len(items):
@@ -353,12 +353,27 @@ def _periods(gstin, items, period):
 		result = rule42.work_out(gstin, year, cache, lazy=True)
 		if result["applicable"]:
 			rows.update({row["period"]: row for row in result["rows"]})
+	# round 3, R1: a draft standing for the period counts as booked (rule42.booked); while it stands nothing more is
+	# booked for the period, as a draft Rule 37 / 37A row refuses its bill
+	drafts = {
+		r.due_period: r.journal_entry
+		for r in frappe.get_all(
+			DOCTYPE,
+			filters={"gstin": gstin, "rule": ["in", [RULE_42, RULE_43]], "status": DRAFT},
+			fields=["due_period", "journal_entry"],
+		)
+	}
 	planned, refused = [], {}
 	for due in named or sorted(rows, key=periods.key):
 		row = rows.get(due)
 		if periods.key(due) < periods.key(gst.start_period()) or periods.key(due) > periods.key(last):
 			if named:
 				refused[due] = _("{0} is outside the start period to {1}.").format(due, period)
+			continue
+		if due in drafts and (named or _more(row)):
+			refused[due] = _(
+				"a Rules 42 / 43 reversal for it is already booked in journal entry {0} (draft): submit or delete it."
+			).format(drafts[due])
 			continue
 		if not row or row["difference"] is None:
 			if named:
@@ -375,6 +390,17 @@ def _periods(gstin, items, period):
 		)
 		planned.append((None, None, due, more, note[:1000]))
 	return planned, refused
+
+
+def _more(row) -> bool:
+	"""A Rules 42 / 43 period with more to reverse than booked, by the tolerance or more on a head."""
+	from frappe.utils import flt
+
+	from accounts_intelligence import gst
+
+	return bool(row) and row["difference"] is not None and any(
+		flt(v) >= gst.tolerance() for v in row["difference"].values()
+	)
 
 
 def book_reclaim(register_names, period: str | None = None) -> dict:
