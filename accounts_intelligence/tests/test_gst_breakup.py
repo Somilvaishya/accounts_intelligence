@@ -5,6 +5,7 @@ reconcile line says what it is (a bridge backed by documents, rounding within th
 is false while a difference is left, the figure the page showed is checked against the figure worked out now, rows have
 keys of their own and titles are words, not keys."""
 
+import copy
 import json
 import re
 from unittest.mock import patch
@@ -20,7 +21,7 @@ from accounts_intelligence.tests.test_gst_ledger import filed
 from accounts_intelligence.tests.test_gst_retsum import heads
 from accounts_intelligence.tests.test_gst_rule37 import Rule37Case
 from accounts_intelligence.tests.test_gst_rule42 import Rule42Case
-from accounts_intelligence.tests.test_gst_annual import FY, CreditCase
+from accounts_intelligence.tests.test_gst_annual import FY, GSTR1, CreditCase, SalesCreditCase
 from accounts_intelligence.tests.test_gst_gstr1 import GSTR1TestCase
 from accounts_intelligence.tests.test_gst_jobwork import JobworkCase
 from accounts_intelligence.tests.test_gst_suppliers import SupplierCase
@@ -601,18 +602,67 @@ class TestRule42Breakup(Checks, Rule42Case):
 
 
 class TestRule37Breakup(Checks, Rule37Case):
-	def test_a_rule_37_row_and_its_total_add_up(self):
-		bill = self.bill()
-		self.pay(bill, 59, "2026-06-01")
+	def row_of(self, bill):
 		result = api.reversals(COMPANY_GSTIN, "Rule 37")
-		row = next(r for r in result["rows"] if r["reference_name"] == bill.name)
-		found = open_drill(row["drill"]["amounts"])
+		return next(r for r in result["rows"] if r["reference_name"] == bill.name)
+
+	def test_a_rule_37_row_and_its_total_add_up(self):
+		"""Round 6: the bill and each payment made on it by day 180 are rows (the payment with the ITC on the part it
+		paid, taken off), so what is reversed is document-backed; a payment after day 180 is not a row."""
+		bill = self.bill()
+		payment = self.pay(bill, 59, "2026-06-01")
+		late = self.pay(bill, 10, "2026-10-20")  # after day 180: lowers what is unpaid today only
+		found = self.adds_up(open_drill(self.row_of(bill)["drill"]["amounts"]))
 		self.assertEqual(found["total"], heads(0, 4.5, 4.5))
-		self.assertEqual((found["rows"][0]["name"], found["rows"][0]["cgst"]), (bill.name, 9))
-		self.assertIn("not reversed", found["reconcile"][0]["label"])
-		self.assertIn("payment ledger", found["reconcile"][0]["label"])
-		self.assertEqual((found["reconcile"][0]["heads"]["cgst"], found["reconcile"][0]["kind"]), (-4.5, "bridge"))
-		self.assertTrue(self.adds_up(found)["adds_up"])
+		rows = {r["name"]: r for r in found["rows"]}
+		self.assertEqual(set(rows), {bill.name, payment.name})
+		self.assertNotIn(late.name, rows)
+		self.assertEqual((rows[bill.name]["cgst"], rows[payment.name]["doctype"], rows[payment.name]["cgst"]),
+						 (9, "Payment Entry", -4.5))  # fmt: skip
+		self.assertIn("59.00", rows[payment.name]["note"])
+		self.assertEqual([line["kind"] for line in found["reconcile"] if nonzero(line)], [])
+		[note] = found["reconcile"]
+		self.assertIn("day 180", note["label"])
+		self.assertTrue(found["adds_up"])
+
+	def test_journal_entries_debit_notes_and_unallocated_payments_are_rows(self):
+		"""Round 6: a journal entry and a debit note against the bill by day 180 are rows; so is the part of the
+		supplier's unallocated payments that pays this bill after its older bills (oldest first, as Rule 37 is worked
+		out): the rows make the unpaid share with no difference."""
+		older, bill = self.bill(invoice_date="2026-04-05"), self.bill()
+		self.only(older, bill)
+		advance = self.advance(bill, 150, "2026-06-01")  # 118 pays the older bill first, 32 this one
+		journal_entry = self.journal_payment(bill, 20, "2026-07-01")
+		note = self.make_pi(is_return=1, return_against=bill.name, qty=-1, rate=50, posting_date="2026-08-01",
+							set_posting_time=1, bill_date="2026-08-01")  # fmt: skip
+		self.journal_payment(bill, 30, "2026-11-01", against_bill=False)  # after day 180
+		row = self.row_of(bill)
+		self.assertEqual(row["unpaid"], 7)  # 118 − 20 − 59 − 32
+		found = self.adds_up(open_drill(row["drill"]["amounts"]))
+		self.assertEqual(found["total"], heads(0, 0.53, 0.53))
+		rows = {r["name"]: r for r in found["rows"]}
+		self.assertEqual(set(rows), {bill.name, journal_entry.name, note.name, advance.name})
+		self.assertEqual((rows[journal_entry.name]["doctype"], rows[journal_entry.name]["cgst"]), ("Journal Entry", -1.53))
+		self.assertEqual((rows[note.name]["doctype"], rows[note.name]["cgst"]), ("Purchase Invoice", -4.5))
+		self.assertEqual((rows[advance.name]["doctype"], rows[advance.name]["cgst"]), ("Payment Entry", -2.44))
+		self.assertIn("older bills", rows[advance.name]["note"])
+		self.assertNotIn("difference", [line["kind"] for line in found["reconcile"] if nonzero(line)])
+		self.assertTrue(found["adds_up"])
+
+	def test_a_payment_beyond_the_bill_is_a_bridge(self):
+		"""Round 6: paid more than the bill by day 180 (a debit note after it was paid in full) leaves nothing unpaid; a
+		draft reversal row still opens and the overpaid part is a bridge, not a difference."""
+		bill = self.bill()
+		self.booked(bill, status="Draft")
+		self.journal_payment(bill, 118, "2026-06-01")
+		self.make_pi(is_return=1, return_against=bill.name, qty=-1, rate=50, posting_date="2026-07-01", set_posting_time=1,
+					 bill_date="2026-07-01")  # fmt: skip
+		row = self.row_of(bill)
+		self.assertEqual((row["state"], row["cgst"]), ("due", 0))
+		found = self.adds_up(open_drill(row["drill"]["amounts"]))
+		[over] = [line for line in found["reconcile"] if nonzero(line)]
+		self.assertEqual((over["kind"], over["heads"]["cgst"]), ("bridge", 4.5))
+		self.assertTrue(found["adds_up"])
 
 	def test_a_rule_37_part_the_payment_ledger_does_not_give_is_a_difference(self):
 		bill = self.bill()
@@ -781,3 +831,152 @@ class TestAnnualBreakup(Checks, CreditCase):
 		self.assertEqual(six["rows"][0]["doctype"], "Accounts Intelligence GST Period")
 		self.assertEqual(six["title"], f"GSTR-9 2026-2027: 6A {next(i for i in result['tables']['6'] if i['key'] == '6A')['label']}")
 		self.assertNotIn("drill", next(i for i in result["tables"]["6"] if i["key"] == "6I"))  # a total of lines
+
+
+def hsn_row(hsn, uom, taxable, cgst, sgst, igst=0, rate=18):
+	return {f"{hsn} - {uom} - {float(rate)}": {
+		"document_type": "HSN Summary - B2C", "hsn_code": hsn, "description": "GOODS", "uom": uom, "quantity": 1,
+		"tax_rate": rate, "total_taxable_value": taxable, "total_igst_amount": igst, "total_cgst_amount": cgst,
+		"total_sgst_amount": sgst, "total_cess_amount": 0}}  # fmt: skip
+
+
+class TestAnnualTablesBreakup(Checks, SalesCreditCase):
+	"""Round 6: GSTR-9 Tables 10 / 11 (the next year's amendments and notes), the HSN Tables 17 / 18 and GSTR-9C's books
+	lines open their documents and add up; a summary the portal keeps without its documents is a bridge."""
+
+	def opened(self, item):
+		shown = {c: item[c] for c in ("taxable", "igst", "cgst", "sgst", "cess") if item[c] is not None}
+		return self.adds_up(open_drill(item["drill"]["amounts"]), shown)
+
+	def line_of(self, result, table, key, part="tables"):
+		return next(i for i in result[part][table] if i["key"] == key)
+
+	def year(self):
+		self.compute()
+		return api.annual(COMPANY_GSTIN, FY)
+
+	def test_tables_10_and_11_list_the_notes_and_name_each_summary(self):
+		invoice = self.sale(posting_date="2026-11-10")
+		credit = self.sale(posting_date="2027-05-10", is_return=1, return_against=invoice.name, qty=-1)
+		debit = self.sale(posting_date="2027-06-10", is_debit_note=1, return_against=invoice.name, qty=1, rate=50)
+		self.gstr1("042027")  # amends B2B Regular (+), SEZ without payment of tax (+), B2C others (−): summaries only
+		result = self.year()
+		ten = self.opened(self.line_of(result, "10", "10"))
+		self.assertEqual([(r["doctype"], r["name"]) for r in ten["rows"]], [("Sales Invoice", debit.name)])
+		summaries = [line for line in ten["reconcile"] if nonzero(line)]
+		self.assertEqual(({line["kind"] for line in summaries}, len(summaries)), ({"bridge"}, 2))
+		for line in summaries:
+			self.assertIn("only a summary", line["label"])
+			self.assertIn("no document list", line["label"])
+		b2b = next(line for line in summaries if "B2B Regular" in line["label"])
+		self.assertEqual((b2b["heads"]["taxable"], b2b["heads"]["cgst"]), (50, 4.5))
+		self.assertTrue(ten["adds_up"])
+		eleven = self.opened(self.line_of(result, "11", "11"))
+		self.assertEqual([(r["name"], r["cgst"]) for r in eleven["rows"]], [(credit.name, -9)])
+		self.assertTrue(eleven["adds_up"])
+		self.assertNotIn("difference", [line["kind"] for line in eleven["reconcile"] if nonzero(line)])
+
+	def test_amendment_documents_in_the_filed_return_are_listed(self):
+		data = copy.deepcopy(GSTR1)
+		data["B2B Regular (Amended)"] = {"AMD-1": {
+			"document_number": "AMD-1", "document_date": "2027-04-20", "customer_gstin": "24AABCR6898M1ZN",
+			"total_taxable_value": 50, "total_igst_amount": 0, "total_cgst_amount": 4.5, "total_sgst_amount": 4.5,
+			"total_cess_amount": 0}}  # fmt: skip
+		log = self.gstr1("042027", data=data)
+		result = self.year()
+		ten = self.opened(self.line_of(result, "10", "10"))
+		self.assertEqual([(r["name"], r["cgst"]) for r in ten["rows"]], [("AMD-1", 4.5)])
+		labels = [line["label"] for line in ten["reconcile"] if nonzero(line)]
+		self.assertFalse(any("B2B Regular" in label for label in labels), labels)
+		self.assertTrue(any("SEZ Without Payment of Tax" in label for label in labels), labels)
+		self.assertTrue(ten["adds_up"])
+		data["B2B Regular (Amended)"]["AMD-1"]["total_cgst_amount"] = 4  # the documents no longer make the summary
+		log.update_json_for("filed", copy.deepcopy(data))
+		gap = open_drill(self.line_of(result, "10", "10")["drill"]["amounts"])
+		[line] = [line for line in gap["reconcile"] if line["kind"] == "difference" and nonzero(line)]
+		self.assertIn("summary of B2B Regular (Amended) less its documents", line["label"])
+		self.assertEqual(line["heads"]["cgst"], 0.5)
+		self.assertFalse(gap["adds_up"])
+
+	def test_hsn_lines_from_the_books_open_their_invoices_and_bills(self):
+		one = self.sale(posting_date="2026-10-10")
+		two = self.sale(posting_date="2026-10-11", rate=250)
+		bill = self.bill(status="Unclaimed")
+		result = self.year()
+		[outward] = result["tables"]["17"]
+		self.assertEqual(outward["source"], "Books")
+		found = self.opened(outward)
+		self.assertEqual({(r["doctype"], r["name"]) for r in found["rows"]}, {("Sales Invoice", one.name),
+																			  ("Sales Invoice", two.name)})  # fmt: skip
+		self.assertEqual([line for line in found["reconcile"] if nonzero(line)], [])
+		self.assertIn("HSN", found["title"])
+		[inward] = result["tables"]["18"]
+		found = self.opened(inward)
+		self.assertEqual([(r["doctype"], r["name"]) for r in found["rows"]], [("Purchase Invoice", bill.name)])
+		self.assertTrue(found["adds_up"])
+
+	def test_an_hsn_line_as_filed_opens_the_invoices_of_the_months_filed(self):
+		sale = self.sale(posting_date="2026-10-10")
+		self.sale(posting_date="2026-12-01")  # December: no return filed for it yet
+		for month in range(4, 12):
+			hsn = {}
+			if month == 10:
+				hsn = hsn_row("61149090", "NOS-NUMBERS", 100, 9, 9)
+			elif month == 11:
+				hsn = hsn_row("8471", "NOS-NUMBERS", 1000, 90, 90)  # filed, not in the books
+			self.gstr1(f"{month:02d}2026", data={"HSN Summary - B2C": hsn})
+		result = self.year()
+		lines = {line["key"]: line for line in result["tables"]["17"]}
+		self.assertEqual({line["source"] for line in lines.values()}, {"GSTR-1 filed"})
+		found = self.opened(lines["61149090 NOS-NUMBERS @18%"])
+		self.assertEqual([r["name"] for r in found["rows"]], [sale.name])
+		self.assertTrue(found["adds_up"])
+		missing = self.opened(lines["8471 NOS-NUMBERS @18%"])
+		self.assertEqual(missing["rows"], [])
+		[gap] = [line for line in missing["reconcile"] if nonzero(line)]
+		self.assertEqual((gap["kind"], gap["heads"]["cgst"]), ("difference", 90))
+		self.assertIn("as filed less the books", gap["label"])
+		self.assertFalse(missing["adds_up"])
+
+	def test_gstr9c_books_lines_open_their_documents(self):
+		from india_compliance.gst_india.utils import get_gst_accounts_by_type
+		from india_compliance.gst_india.utils.tests import create_sales_invoice
+
+		from accounts_intelligence.tests.test_gst_reversal_register import journal
+
+		sale = self.sale(posting_date="2026-10-10")
+		with patch("frappe.enqueue"):
+			nil = create_sales_invoice(posting_date="2026-10-11", set_posting_time=1, item_code="_Test Nil Rated Item")
+		rcm = self.bill(is_in_state_rcm=1, is_reverse_charge=1, status="Unclaimed")
+		claimed = self.bill()
+		reversal = journal(amount=2, posting_date="2026-11-30", submit=True)
+		inputs, outputs = get_gst_accounts_by_type(COMPANY, "Input"), get_gst_accounts_by_type(COMPANY, "Output")
+		setoff = frappe.get_doc(
+			{"doctype": "Journal Entry", "company": COMPANY, "company_gstin": COMPANY_GSTIN, "posting_date": "2026-11-30",
+			 "accounts": [{"account": outputs.cgst_account, "debit_in_account_currency": 5},
+						  {"account": inputs.cgst_account, "credit_in_account_currency": 5}]}
+		).insert()  # fmt: skip
+		setoff.submit()
+		result = self.year()
+		opened = {}
+		for lines in result["gstr9c"].values():
+			for item in lines:
+				if "drill" in item:
+					opened[item["key"]] = self.opened(item)
+		self.assertEqual(set(opened), {"5A", "7B", "7C", "7D", "9E", "9F", "12A"})
+		self.assertEqual({r["name"] for r in opened["5A"]["rows"]}, {sale.name, nil.name})
+		self.assertEqual([r["name"] for r in opened["7B"]["rows"]], [nil.name])
+		self.assertEqual([r["name"] for r in opened["9E"]["rows"]], [sale.name])
+		self.assertEqual([(r["doctype"], r["name"]) for r in opened["9F"]["rows"]], [("Purchase Invoice", rcm.name)])
+		vouchers = {r["name"] for r in opened["12A"]["rows"]}
+		self.assertTrue({claimed.name, reversal.name} <= vouchers, vouchers)
+		self.assertNotIn(setoff.name, vouchers)
+		for key, found in opened.items():
+			self.assertTrue(found["adds_up"], key)
+		for key in ("5B", "5P", "7E"):
+			self.assertNotIn("drill", self.line_of(result, "5" if key[0] == "5" else "7", key, "gstr9c"))
+		self.assertNotIn("drill", self.line_of(result, "12", "12D", "gstr9c"))
+		self.sale(posting_date="2026-10-12")  # after the year was worked out
+		moved = open_drill(self.line_of(result, "5", "5A", "gstr9c")["drill"]["amounts"])
+		self.assertTrue(moved["reconcile"][-1]["label"].startswith("The year as worked out on"), moved["reconcile"])
+		self.assertFalse(moved["adds_up"])

@@ -1515,17 +1515,18 @@ def reversal_row(ask):
 		title = f"{rule} reversal for {_month(found['period_due'])}"
 	if rule in (RULE_37, RULE_37A):
 		[bill] = bill_rows("Purchase Invoice", [ref], note=f"ITC claimed in {found.get('period') or ''}".strip())
-		lines = []
+		rows, lines = [bill], []
 		gap = plus(total, heads_of(bill), -1)
-		if any(abs(v) >= 0.005 for v in gap.values()):
-			if found["register"] and found["register_status"] != "Draft":
+		if found["register"] and found["register_status"] != "Draft":
+			if any(abs(v) >= 0.005 for v in gap.values()):
 				booked = f"journal entry {found['journal_entry']}" if found["journal_entry"] else f"register row {found['register']}"
 				lines.append(line(f"Reversal booked ({booked}) less the bill's ITC", gap, kind=BRIDGE))
-			elif rule == RULE_37:
-				lines.append(_paid_by_day_180(ref, bill, found, gap))
-			else:
-				lines.append(line(f"ITC to reverse less the bill's ITC: {NOT_EXPLAINED}", gap, kind=DIFFERENCE))
-		return {"total": total, "rows": [bill], "reconcile": lines, "title": title}
+		elif rule == RULE_37:
+			paid_rows, lines = _paid_by_day_180(ref, bill, found, gap)
+			rows += paid_rows
+		elif any(abs(v) >= 0.005 for v in gap.values()):
+			lines.append(line(f"ITC to reverse less the bill's ITC: {NOT_EXPLAINED}", gap, kind=DIFFERENCE))
+		return {"total": total, "rows": rows, "reconcile": lines, "title": title}
 	if rule == RULE_17_5:
 		rows = section_17_5_rows(ask.gstin, found["period_due"])
 		return {"total": total, "rows": rows, "title": title}
@@ -1543,43 +1544,65 @@ def reversal_row(ask):
 
 
 def rule37_paid(name: str, day) -> frappe._dict | None:
-	"""The bill's payment ledger at the end of day, as Rule 37 reads it (rule37.Ledger): {amount, unpaid, vouchers} (the
-	payments, debit notes and advances on it by then); None when the ledger has no entry for the bill."""
+	"""The bill's payment ledger at the end of day, as Rule 37 reads it (rule37.Ledger.trace): the bill's amount, what
+	was unpaid, the payments, debit notes and journal entries against it by then and the part of the supplier's
+	unallocated payments that paid it; None when the ledger has no entry for the bill."""
 	from accounts_intelligence.gst.reversal import rule37
 
 	supplier = frappe.db.get_value("Purchase Invoice", name, "supplier")
-	paid = rule37.Ledger([supplier])
-	entry = paid.bills.get(name)
-	if not entry:
-		return None
-	unpaid, _covered, advances = paid.unpaid(name, day)
-	if unpaid is None:
-		return None
-	vouchers = frappe.db.sql_list(
-		"""select distinct voucher_no from `tabPayment Ledger Entry` where against_voucher_type = 'Purchase Invoice'
-		and against_voucher_no = %(name)s and voucher_no != %(name)s and delinked = 0 and docstatus = 1
-		and posting_date <= %(day)s order by posting_date, voucher_no""",
-		{"name": name, "day": day},
-	)  # fmt: skip
-	return frappe._dict(amount=entry.amount, unpaid=unpaid, vouchers=list(dict.fromkeys([*vouchers, *advances])))
+	return rule37.Ledger([supplier]).trace(name, getdate(day))
 
 
-def _paid_by_day_180(name, bill, found, gap) -> dict:
-	"""A Rule 37 bill due: its ITC less what is to be reversed is the ITC on the part paid by day 180, a bridge when the
-	payment ledger gives it (the same share Rule 37 reverses); else a difference."""
+def _share_row(doctype, name, date, itc, part, amount, note, tag) -> dict:
+	"""A document that paid part of a Rule 37 bill: the ITC on that part (part ÷ the bill's amount), signed as the
+	ledger has it (a payment is negative: it takes its share off the bill's ITC); its unrounded amounts go with it."""
+	raw = {h: flt(itc[h]) * part / amount for h in HEADS}
+	return dict(row(doctype, name, date, raw, note, line=tag), raw=raw)
+
+
+def _paid_by_day_180(name, bill, found, gap) -> tuple[list, list]:
+	"""A Rule 37 bill due: the payment ledger's documents by day 180 as rows (each payment, debit note and journal entry
+	against the bill, and the part of the supplier's unallocated payments that paid it after its older bills), each
+	with the ITC on the part it paid, so the bill's ITC less them is the ITC on the part unpaid (the reversal); what
+	they paid beyond the bill, or a reversal capped at the bill's ITC, is a bridge. When the ledger cannot give them
+	the gap is a difference."""
 	day = getdate(found["day_180"])
 	paid = rule37_paid(name, day)
 	if paid is None or not paid.amount:
-		return line("Unpaid at day 180 not traced to payments", gap, kind=DIFFERENCE)
-	share = min(1.0, paid.unpaid / paid.amount)
-	kept = {h: flt(bill[h] - flt(bill[h] * share, 2), 2) for h in HEADS}
-	named = ", ".join(paid.vouchers[:3]) + (f" and {len(paid.vouchers) - 3} more" if len(paid.vouchers) > 3 else "")
-	return line(
-		f"Paid to the supplier by day 180 ({day.strftime('%d %b %Y')}): {gst.money(paid.amount - paid.unpaid)} of "
-		f"{gst.money(paid.amount)} (payment ledger{': ' + named if named else ''}); the ITC on the paid part is not "
-		"reversed",
-		kept, -1, kind=BRIDGE,
-	)  # fmt: skip
+		return [], [line("Unpaid at day 180 not traced to payments", gap, kind=DIFFERENCE)]
+	itc, amount, when = heads_of(bill), paid.amount, day.strftime("%d %b %Y")
+	rows = []
+	for doctype, voucher, on, value in paid.entries:
+		if doctype == "Purchase Invoice" and voucher != name:
+			what = "Debit note against the bill"
+		elif voucher == name:
+			what = "Paid on the bill itself"
+		else:
+			what = f"{doctype} against the bill"
+		verb = "paid" if value < 0 else "added to what is owed:"
+		rows.append(_share_row(doctype, voucher, on, itc, value, amount,
+							   f"{what} by day 180, {verb} {gst.money(abs(value))} of {gst.money(amount)}", "paid"))  # fmt: skip
+	for doctype, voucher, on, payment, part in paid.pool:
+		rows.append(_share_row(
+			doctype, voucher, on, itc, -part, amount,
+			f"Payment to the supplier allocated to no bill ({gst.money(payment)}): {gst.money(part)} of it paid this bill, "
+			"after the supplier's older bills (oldest first, as Rule 37 is worked out)", "advance",
+		))  # fmt: skip
+	lines = []
+	if paid.over > 0.005:
+		lines.append(line(f"Paid {gst.money(paid.over)} more than the bill by day 180: nothing is left to reverse",
+						  {h: itc[h] * paid.over / amount for h in HEADS}, kind=BRIDGE))  # fmt: skip
+	beyond = paid.unpaid - amount
+	if beyond > 0.005:
+		lines.append(line(f"Unpaid {gst.money(paid.unpaid)}, more than the bill: the reversal is at most the bill's ITC",
+						  {h: itc[h] * beyond / amount for h in HEADS}, -1, kind=BRIDGE))  # fmt: skip
+	share = min(1.0, max(paid.unpaid, 0.0) / amount)
+	lines.append(line(
+		f"By day 180 ({when}) {gst.money(max(amount - paid.unpaid, 0.0))} of the bill's {gst.money(amount)} was paid "
+		f"(the payment ledger: the rows above), {gst.money(max(paid.unpaid, 0.0))} not: {share * 100:.4g}% of its "
+		"ITC is reversed (Rule 37(1))", {}, kind=BRIDGE,
+	))  # fmt: skip
+	return rows, lines
 
 
 def section_17_5_rows(gstin, period) -> list:
@@ -2233,22 +2256,64 @@ ANNUAL_3B = ("6A", "6H", "4G", "9-payable", "9-cash", "9-itc", "9-interest-payab
 ANNUAL_REGISTER = ("7A", "7C", "7D", "7H", "12", "8A", "8G")
 
 
+ANNUAL_NEXT = ("10", "11")
+HSN_TABLES = {"17": ("Sales Invoice", "outward"), "18": ("Purchase Invoice", "inward")}
+GSTR9C_BOOKS = ("5A", "7B", "7C", "7D", "12A")
+GSTR9C_TOTALS = ("9P", "9Q", "9R")
+
+
 def annual_keys() -> frozenset:
-	"""The GSTR-9 lines built from documents (or returns) that open them; totals of other lines, lines typed by hand,
-	10 / 11 (amendments of the next year) and the HSN tables do not."""
+	"""The GSTR-9 lines built from documents (or returns) that open them (annual.line); totals of other lines and lines
+	typed by hand do not. The HSN tables open by annual.hsn, GSTR-9C's books lines by annual.9c."""
 	from accounts_intelligence.gst.annual import gstr9
 
-	return frozenset({*ANNUAL_3B, *ANNUAL_REGISTER, *gstr9.REGISTER_LINES, *gstr9.OUTWARD_LINES})
+	return frozenset({*ANNUAL_3B, *ANNUAL_REGISTER, *gstr9.REGISTER_LINES, *gstr9.OUTWARD_LINES, *ANNUAL_NEXT})
 
 
-def _annual_line(gstin, fy, key) -> dict:
+def gstr9c_keys(tables: dict) -> frozenset:
+	"""GSTR-9C's lines read from the books that open their documents: 5A, 7B–7D, 12A and Table 9's rate lines."""
+	return frozenset({*GSTR9C_BOOKS, *(line["key"] for line in tables.get("9") or [] if line["key"] not in GSTR9C_TOTALS)})
+
+
+def _annual_line(gstin, fy, key, form="tables", table=None) -> tuple[dict, str, str]:
+	"""(the stored line of the year as the page shows it, when the year was worked out, its table); form "tables"
+	(GSTR-9) or "gstr9c"; table: look only there (17 and 18 can have the same key)."""
 	from accounts_intelligence.gst.annual import year
 
 	result = year.view(gstin, fy)
 	if not result.get("computed_on"):
 		frappe.throw(_("GSTR-9 {0} of {1} is not worked out yet.").format(fy, gstin))
-	found = next((line for lines in result["tables"].values() for line in lines if line["key"] == key), None)
-	return _need(found, f"Line {key} of GSTR-9 {fy}"), result["computed_on"]
+	found = next(((line, t) for t, lines in result[form].items() for line in lines
+				  if line["key"] == key and (table is None or t == table)), None)  # fmt: skip
+	what = "GSTR-9C" if form == "gstr9c" else "GSTR-9"
+	line_, table_ = _need(found, f"Line {key} of {what} {fy}")
+	return line_, result["computed_on"], table_
+
+
+def _shown_total(shown, what) -> dict:
+	total = {c: flt(shown[c], 2) for c in KEYS if shown.get(c) is not None}
+	if not total:
+		frappe.throw(_("{0} is not known.").format(what))
+	return total
+
+
+def raw_row(doctype, name, date, values, note, keys, **kwargs) -> dict:
+	"""row() that keeps the document's unrounded amounts (the books' item values can carry more than two decimals):
+	breakup() works the documents' rounding out from them exactly."""
+	return dict(row(doctype, name, date, values, note, keys=keys, **kwargs),
+				raw={k: flt((values or {}).get(k)) for k in keys})  # fmt: skip
+
+
+def _changed_line(computed_on, total, rows, lines, keys, what="its documents now") -> list:
+	"""The stored figure less what its documents (their unrounded amounts, when they carry them) and lines make now,
+	when beyond the tolerance: what moved since the year was worked out is not known here."""
+	documents = {k: flt(sum(flt(r["raw"][k] if "raw" in r else r[k]) for r in rows), 2) for k in keys}
+	made = plus(documents, {k: sum(flt(item["heads"].get(k)) for item in lines) for k in keys})
+	changed = plus(total, made, -1)
+	if any(abs(v) > tolerance_of(len(rows)) + 1e-9 for v in changed.values()):
+		return [line(f"The year as worked out on {_moment(computed_on)} less {what}: {NOT_EXPLAINED} (recompute the "
+					 "year)", changed, kind=DIFFERENCE)]  # fmt: skip
+	return []
 
 
 @figure("annual.line", "GSTR-9", FILED, period="none")
@@ -2264,14 +2329,16 @@ def annual_line(ask):
 	if key not in annual_keys():
 		frappe.throw(_("Line {0} of GSTR-9 does not open documents.").format(key))
 	year = parse_fy(fy)
-	shown, computed_on = _annual_line(ask.gstin, fy, key)
+	shown, computed_on, _table = _annual_line(ask.gstin, fy, key)
 	title = f"GSTR-9 {fy_label(year)}: {key.split('-')[0]} {shown.get('label') or ''}".strip()
-	total = {c: flt(shown[c], 2) for c in KEYS if shown.get(c) is not None}
-	if not total:
-		frappe.throw(_("Line {0} of GSTR-9 {1} is not known.").format(key, fy))
+	total = _shown_total(shown, f"Line {key} of GSTR-9 {fy}")
 	keys = tuple(total)
 	day = getdate()
 	source = FILED
+	if key in ANNUAL_NEXT:
+		rows, lines = annual_next_rows(ask.gstin, year, key, keys)
+		lines += _changed_line(computed_on, total, rows, lines, keys)
+		return {"total": total, "rows": rows, "reconcile": lines, "source": source, "title": title}
 	if key in ANNUAL_3B:
 		rows = annual_3b_rows(ask.gstin, year, day, key, keys)
 	elif key in gstr9.OUTWARD_LINES:
@@ -2284,14 +2351,179 @@ def annual_line(ask):
 		rows, source = annual_boe_rows(ask.gstin, year, keys), BOOKS
 	else:
 		rows, source = annual_register_rows(ask.gstin, year, key, keys), REGISTER
-	lines = []
-	changed = plus(total, total_of(rows, keys), -1)
-	if any(abs(v) > tolerance_of(len(rows)) + 1e-9 for v in changed.values()):
-		lines.append(line(f"The year as worked out on {_moment(computed_on)} less its documents now: {NOT_EXPLAINED} "
-						  "(recompute the year)", changed, kind=DIFFERENCE))  # fmt: skip
+	lines = _changed_line(computed_on, total, rows, [], keys)
 	if source == FILED and key in ANNUAL_3B:
 		lines.append(line("Each GSTR-3B's filed table: the portal gives the table, not its documents", {}, kind=BRIDGE))
 	return {"total": total, "rows": rows, "reconcile": lines, "source": source, "title": title}
+
+
+def annual_next_rows(gstin, year, key, keys) -> tuple[list, list]:
+	"""Table 10 (key "10": increases) or 11 (reductions): the amendments of the next year's first GSTR-1 (as
+	gstr9.next_year_side counts them, net per section from the return's summary) and the next year's notes on the
+	year's invoices up to October (the books' Sales Invoices, gstr9.year_notes). A section whose amendment documents
+	are in the filed return lists them (their total less the summary, if any, is a difference); the portal keeps the
+	others as a summary only: a bridge line with the summary's amount (the figure is that summary, not a gap)."""
+	from accounts_intelligence.gst.annual import gstr9, heads_of as annual_heads, month_label, next_window
+
+	window = next_window(year)
+	first = window[0]
+	data = gstr9.filed_gstr1(gstin, window, upto=window[-1])["data"].get(first)
+	wanted = ("4K", "5J") if key == "10" else ("4L", "5K")
+	rows, lines = [], []
+	where = f"GSTR-1 {month_label(first)}"
+	for name, target, values in gstr9.amendment_parts((data or {}).get("summary")):
+		if target not in wanted:
+			continue
+		section = f"{name}{gstr9.AMENDED}"
+		listed = []
+		for r in gstr9._rows((data or {}).get(section)):
+			amended = annual_heads(r)
+			if name == "Advances Adjusted" or r.get("transaction_type") == "Credit Note":
+				amended = {c: -abs(flt(v)) for c, v in amended.items()}
+			if target in ("5J", "5K"):
+				amended = {"taxable": amended["taxable"]}
+			listed.append(row("", r.get("document_number") or "", r.get("document_date"), amended, f"{where}: {section}",
+							  party=r.get("customer_name"), party_gstin=r.get("customer_gstin"),
+							  document_no=r.get("document_number"), keys=keys))  # fmt: skip
+		if not listed:
+			lines.append(line(f"{where}: the portal keeps only a summary for {section}: no document list", values,
+							  kind=BRIDGE))  # fmt: skip
+			continue
+		rows += listed
+		gap = plus({k: flt(values.get(k)) for k in keys}, total_of(listed, keys), -1)
+		if any(abs(v) > tolerance_of(len(listed)) + 1e-9 for v in gap.values()):
+			lines.append(line(f"{where}: the portal's summary of {section} less its documents: {NOT_EXPLAINED}", gap,
+							  kind=DIFFERENCE))  # fmt: skip
+	for note in gstr9.year_notes(gstin, year):
+		if note.up != (key == "10"):
+			continue
+		kind = "Debit note" if note.is_debit_note else "Credit note"
+		rows.append(raw_row("Sales Invoice", note.name, note.posting_date, note,
+							f"{kind} on {note.return_against}, an invoice of the year (the books)", keys))  # fmt: skip
+	names = list({r["name"] for r in rows if r["name"] and not r["doctype"]})
+	invoices = set(frappe.get_all("Sales Invoice", filters={"name": ["in", names]}, pluck="name")) if names else set()
+	for r in rows:
+		if not r["doctype"] and r["name"] in invoices:
+			r["doctype"] = "Sales Invoice"
+	return rows, lines
+
+
+@figure("annual.hsn", "GSTR-9 HSN summary", BOOKS, period="none")
+def annual_hsn(ask):
+	"""One HSN line of Table 17 (outward) or 18 (inward) (table, key, fy in extra): the year's Sales / Purchase
+	Invoices with items of the line's HSN, UQC and rate, each with those items' amounts. A Table 17 line from the
+	filed GSTR-1 returns' HSN summaries lists the books' invoices of the months those returns cover (UQC as GSTR-1
+	reports it: the item's unit, a service's "NA" / "OTH-OTHERS"); the filed line less them is a difference."""
+	from accounts_intelligence.gst.annual import GSTR1_FILED, fy_label, gstr9, months, parse_fy
+	from accounts_intelligence.gst.annual import heads_of as annual_heads
+
+	table, key, fy = ask.args.get("table") or "", ask.args.get("key") or "", ask.args.get("fy") or ""
+	if table not in HSN_TABLES:
+		frappe.throw(_("Table {0} of GSTR-9 is not an HSN table.").format(table))
+	year = parse_fy(fy)
+	shown, computed_on, _table = _annual_line(ask.gstin, fy, key, table=table)
+	total = _shown_total(shown, f"HSN line {key} of GSTR-9 {fy}")
+	keys = tuple(total)
+	doctype, side = HSN_TABLES[table]
+	hsn, uqc, rate = _hsn_parts(key)
+	title = f"GSTR-9 {fy_label(year)}: {table} HSN summary of {side} supplies — HSN {hsn}, {uqc.split('-', 1)[-1]}, at {rate}"
+	if shown.get("source") != GSTR1_FILED:
+		rows = _hsn_rows(doctype, gstr9.hsn_items(doctype, ask.gstin, year, by_document=True),
+						 lambda r: gstr9.hsn_key(r.ai_hsn, r.ai_uqc, r.ai_rate) == key, keys)  # fmt: skip
+		return {"total": total, "rows": rows, "reconcile": _changed_line(computed_on, total, rows, [], keys),
+				"source": BOOKS, "title": title}  # fmt: skip
+	found = gstr9.filed_gstr1(ask.gstin, months(year))
+	filed = dict.fromkeys(keys, 0.0)
+	covered = set()
+	for period, data in found["data"].items():
+		covered |= {periods.shift(period, -i) for i in range(3)} if period in found["quarters"] else {period}
+		for section in gstr9.HSN_SECTIONS:
+			for r in gstr9._rows(data.get(section)):
+				if gstr9.hsn_key(r.get("hsn_code"), r.get("uom"), r.get("tax_rate")) == key:
+					filed = plus(filed, {k: v for k, v in annual_heads(r).items() if k in keys})
+	items = gstr9.hsn_items(doctype, ask.gstin, year, by_document=True, months_of=sorted(covered))
+	rows = _hsn_rows(doctype, items, lambda r: key in _filed_keys(r), keys)
+	books = {k: flt(sum(r["raw"][k] for r in rows), 2) for k in keys}
+	lines = [line(f"HSN {hsn} as filed less the books' invoices of the months filed (the year's GSTR-1 HSN summaries): "
+				  f"{NOT_EXPLAINED}", plus(filed, books, -1), kind=DIFFERENCE)]  # fmt: skip
+	lines += _changed_line(computed_on, total, rows, lines, keys, "the filed returns now")
+	return {"total": total, "rows": rows, "reconcile": lines, "source": FILED, "title": title}
+
+
+def _hsn_parts(key: str) -> tuple[str, str, str]:
+	"""(HSN, UQC, rate) of an HSN line's key ("8471 NOS-NUMBERS @18%")."""
+	head, _sep, rate = key.rpartition(" @")
+	hsn, _sep, uqc = head.rpartition(" ")
+	return hsn or head, uqc, rate
+
+
+def _filed_keys(r) -> set:
+	"""The keys a books item can have in a filed GSTR-1 HSN summary: its unit as India Compliance maps it (GST
+	Settings' UOM map), a service's "NA" (the portal) or "OTH-OTHERS" (India Compliance)."""
+	from accounts_intelligence.gst.annual import gstr9
+
+	if str(r.ai_hsn or "").startswith("99"):
+		units = ("NA", "OTH-OTHERS")
+	else:
+		from india_compliance.gst_india.utils import get_full_gst_uom
+
+		units = (get_full_gst_uom(r.ai_uom or ""),)
+	return {gstr9.hsn_key(r.ai_hsn, unit, r.ai_rate) for unit in units}
+
+
+def _hsn_rows(doctype, items, matches, keys) -> list:
+	"""One row per document of the items that match, their amounts summed (a document's items in several units)."""
+	found = {}
+	for r in items:
+		if not matches(r):
+			continue
+		item = found.setdefault(r.name, {"date": r.posting_date, "values": dict.fromkeys(KEYS, 0.0), "qty": 0.0,
+										 "uom": r.ai_uom or r.ai_uqc})  # fmt: skip
+		for k in KEYS:
+			item["values"][k] += flt(r.get(k))
+		item["qty"] += flt(r.ai_qty)
+	return [raw_row(doctype, name, v["date"], v["values"], f"{flt(v['qty'], 3):g} {v['uom']}", keys)
+			for name, v in found.items()]  # fmt: skip
+
+
+@figure("annual.9c", "GSTR-9C", BOOKS, period="none")
+def annual_9c(ask):
+	"""A GSTR-9C line read from the books (key, fy in extra): 5A by Sales Invoice (its net total), 7B / 7C / 7D by
+	Sales Invoice (its items' taxable value in the bucket), a Table 9 rate line by Sales Invoice (or Purchase Invoice
+	under reverse charge) with tax at the rate, 12A by GL voucher on the input tax accounts (set-off entries left
+	out), each as gstr9c works the line out."""
+	from accounts_intelligence.gst.annual import fy_label, gstr9c, parse_fy
+
+	key, fy = ask.args.get("key") or "", ask.args.get("fy") or ""
+	year = parse_fy(fy)
+	shown, computed_on, table = _annual_line(ask.gstin, fy, key, form="gstr9c")
+	if key not in GSTR9C_BOOKS and (table != "9" or key in GSTR9C_TOTALS):
+		frappe.throw(_("Line {0} of GSTR-9C does not open documents.").format(key))
+	total = _shown_total(shown, f"Line {key} of GSTR-9C {fy}")
+	keys = tuple(total)
+	if key in gstr9c.TURNOVER_KEYS:
+		note = "Net total of the invoice" if key == "5A" else "Its items in this line"
+		rows = [raw_row("Sales Invoice", r.name, r.posting_date, {"taxable": r.taxable}, note, keys)
+				for r in gstr9c.turnover_documents(ask.gstin, year, key)]  # fmt: skip
+	elif key == "12A":
+		inputs, entries = gstr9c.itc_entries(ask.gstin, year, by_voucher=True)
+		found = {}
+		for e in entries:
+			item = found.setdefault((e.voucher_type, e.voucher_no), {"date": e.posting_date, "values": {}})
+			item["date"] = min(item["date"], e.posting_date)
+			head = inputs.get(e.account)
+			if head:
+				item["values"][head] = flt(item["values"].get(head)) + flt(e.amount)
+		rows = [raw_row(doctype, name, v["date"], v["values"], "Input tax accounts: debits less credits", keys)
+				for (doctype, name), v in found.items()]  # fmt: skip
+	else:
+		rows = [raw_row(r.doctype, r.name, r.posting_date, r, "Reverse charge: items with tax at this rate" if r.rcm
+						else "Items with tax at this rate", keys)
+				for r in gstr9c.rate_items(ask.gstin, year, by_document=True)
+				if gstr9c.rate_key(r.ai_rate, r.rcm) == key]  # fmt: skip
+	title = f"GSTR-9C {fy_label(year)}: {key} {shown.get('label') or ''}".strip()
+	return {"total": total, "rows": rows, "reconcile": _changed_line(computed_on, total, rows, [], keys),
+			"source": BOOKS, "title": title}  # fmt: skip
 
 
 def annual_3b_rows(gstin, year, day, key, keys) -> list:
@@ -2550,10 +2782,21 @@ def annual_boe_rows(gstin, year, keys) -> list:
 
 
 def mark_annual(result: dict, gstin: str, fy: str) -> dict:
-	"""api.annual: tables[table][].drill {amounts} of each line built from documents or returns, when known."""
+	"""api.annual: drill {amounts} of each line, when known, that opens its documents: tables[table][] (GSTR-9 lines
+	built from documents or returns, 10 and 11 among them; every HSN line of 17 and 18) and gstr9c[table][] (5A,
+	7B–7D, Table 9's rate lines, 12A)."""
 	keys = annual_keys()
-	for lines in (result.get("tables") or {}).values():
+	for table, lines in (result.get("tables") or {}).items():
 		for item in lines:
-			if item.get("key") in keys and any(item.get(c) is not None for c in KEYS):
+			if not any(item.get(c) is not None for c in KEYS):
+				continue
+			if table in HSN_TABLES:
+				item["drill"] = {"amounts": drill("annual.hsn", gstin, "", table=table, key=item["key"], fy=fy)}
+			elif item.get("key") in keys:
 				item["drill"] = {"amounts": drill("annual.line", gstin, "", key=item["key"], fy=fy)}
+	books = gstr9c_keys(result.get("gstr9c") or {})
+	for lines in (result.get("gstr9c") or {}).values():
+		for item in lines:
+			if item.get("key") in books and any(item.get(c) is not None for c in KEYS):
+				item["drill"] = {"amounts": drill("annual.9c", gstin, "", key=item["key"], fy=fy)}
 	return result

@@ -75,10 +75,12 @@ class Ledger:
 	"""What the bills' suppliers were owed, from ERPNext's Payment Ledger, in four queries however many bills: every
 	ledger entry of the suppliers in the company, the Purchase Invoices they are against, and the posting dates of the
 	vouchers behind them.
-		bills     {bill: {amount, supplier, entries: [(date, amount)]}}: amount the bill's own credit to the supplier,
-		          entries everything against it (payments, debit notes, journals, write-offs, its own paid part)
-		advances  {supplier: [(date, amount, voucher)]}: Payment and Journal Entries in the ledger against themselves
-		          (an advance or on-account payment, allocated to no bill), negative when paid to the supplier
+		bills     {bill: {amount, supplier, entries: [(date, amount, voucher type, voucher)]}}: amount the bill's own
+		          credit to the supplier, entries everything against it (payments, debit notes, journals, write-offs,
+		          its own paid part)
+		advances  {supplier: [(date, amount, voucher, voucher type)]}: Payment and Journal Entries in the ledger against
+		          themselves (an advance or on-account payment, allocated to no bill), negative when paid to the
+		          supplier
 		order     {supplier: [bills by invoice date]}: the order unallocated payments pay them in (oldest first)"""
 
 	def __init__(self, suppliers):
@@ -111,7 +113,7 @@ class Ledger:
 			amount = flt(row.amount)
 			if row.against_voucher_type in ("Payment Entry", "Journal Entry"):
 				if row.against_voucher_no == row.voucher_no:
-					self.advances.setdefault(row.party, []).append((on, amount, row.voucher_no))
+					self.advances.setdefault(row.party, []).append((on, amount, row.voucher_no, row.voucher_type))
 				continue
 			if row.against_voucher_type != "Purchase Invoice":
 				continue
@@ -119,7 +121,7 @@ class Ledger:
 			if invoice and invoice.is_return:
 				if invoice.return_against and row.voucher_no == invoice.name:
 					# a debit note whose entry stays on the note itself: it settles the bill it is against
-					self._bill(invoice.return_against, row.party).entries.append((on, amount))
+					self._bill(invoice.return_against, row.party).entries.append((on, amount, row.voucher_type, row.voucher_no))
 				continue
 			entry = self._bill(row.against_voucher_no, row.party)
 			if (
@@ -129,7 +131,7 @@ class Ledger:
 			):
 				entry.amount = flt(entry.amount + amount, 2)
 			else:
-				entry.entries.append((on, amount))
+				entry.entries.append((on, amount, row.voucher_type, row.voucher_no))
 		self.bills = {name: entry for name, entry in self.bills.items() if entry.amount > 0}
 		for name, entry in self.bills.items():
 			invoice = invoices.get(name) or {}
@@ -149,7 +151,7 @@ class Ledger:
 		if key not in self._owed:
 			entry = self.bills[name]
 			self._owed[key] = max(
-				entry.amount + sum(amount for on, amount in entry.entries if on <= day), 0.0
+				entry.amount + sum(amount for on, amount, *_voucher in entry.entries if on <= day), 0.0
 			)
 		return self._owed[key]
 
@@ -161,18 +163,84 @@ class Ledger:
 			return None, 0.0, []
 		day = getdate(day)
 		own = self.owed(name, day)
-		paid = [
-			(on, amount, voucher)
-			for on, amount, voucher in self.advances.get(entry.supplier, [])
-			if on <= day
-		]
-		pool = -sum(amount for _on, amount, _v in paid)
+		paid = [item for item in self.advances.get(entry.supplier, []) if item[0] <= day]
+		pool = -sum(amount for _on, amount, *_voucher in paid)
 		if pool <= 0 or own <= 0:
 			return flt(own, 2), 0.0, []
-		older = self.order[entry.supplier][: self.rank[name]]
-		left = pool - sum(self.owed(other, day) for other in older)
+		left = pool - self._older(name, day)
 		covered = flt(min(own, max(left, 0.0)), 2)
-		return flt(own - covered, 2), covered, [voucher for _on, amount, voucher in paid if amount < 0]
+		return flt(own - covered, 2), covered, [voucher for _on, amount, voucher, _type in paid if amount < 0]
+
+	def _older(self, name, day) -> float:
+		"""What the supplier's bills older than this one still owed at the end of day: the unallocated payments pay
+		them first."""
+		entry = self.bills[name]
+		return sum(self.owed(other, day) for other in self.order[entry.supplier][: self.rank[name]])
+
+	def trace(self, name, day) -> frappe._dict | None:
+		"""The documents behind unpaid(name, day) (the drill-down of a Rule 37 row): {amount: the bill's, unpaid,
+		entries: [(voucher type, voucher, date, amount)] against the bill on or before day, one per voucher, negative
+		when it paid; over: what they paid beyond the bill (owed is never below nil); pool: [(voucher type, voucher,
+		date, paid, part)] the supplier's unallocated payments made by day and the part of each that pays this bill}.
+		Which payment pays which bill is not in the ledger: the pool pays the supplier's bills oldest first (unpaid),
+		so the payments are taken oldest first too, the older bills' part first (money back from the supplier, a
+		positive entry, takes off the latest payments before it). None when the ledger has no bill."""
+		entry = self.bills.get(name)
+		unpaid, covered, _vouchers = self.unpaid(name, day)
+		if unpaid is None:
+			return None
+		day = getdate(day)
+		entries = {}
+		for on, amount, voucher_type, voucher in entry.entries:
+			if on <= day:
+				found = entries.setdefault((voucher_type, voucher), [on, 0.0])
+				found[0], found[1] = min(found[0], on), found[1] + amount
+		owed = entry.amount + sum(amount for _on, amount in entries.values())
+		pool = []
+		if covered > 0:
+			skip, need = self._older(name, day), covered
+			for voucher_type, voucher, on, paid in _payments(self.advances.get(entry.supplier, []), day):
+				if skip >= paid:
+					skip -= paid
+					continue
+				part = min(paid - skip, need)
+				skip = 0.0
+				pool.append((voucher_type, voucher, on, paid, part))
+				need -= part
+				if need <= 1e-9:
+					break
+		return frappe._dict(
+			amount=entry.amount, unpaid=unpaid, over=max(-owed, 0.0), pool=pool,
+			entries=[(t, v, on, amount) for (t, v), (on, amount) in sorted(entries.items(), key=lambda i: (i[1][0], i[0]))],
+		)  # fmt: skip
+
+
+def _payments(advances, day) -> list[tuple]:
+	"""[(voucher type, voucher, date, paid)] of the supplier's unallocated payments made by day, oldest first, each
+	positive: money back from the supplier (a voucher whose net is positive in the ledger) takes off the latest
+	payments before it, or the next ones when none is before it."""
+	net = {}
+	for on, amount, voucher, voucher_type in advances:
+		if on <= day:
+			found = net.setdefault((voucher_type, voucher), [on, 0.0])
+			found[0], found[1] = min(found[0], on), found[1] - amount
+	stream, owed_back = [], 0.0
+	for (voucher_type, voucher), (on, paid) in sorted(net.items(), key=lambda i: (i[1][0], i[0][1])):
+		if paid > 0:
+			taken = min(paid, owed_back)
+			paid, owed_back = paid - taken, owed_back - taken
+			if paid > 1e-9:
+				stream.append([voucher_type, voucher, on, paid])
+		elif paid < 0:
+			back = -paid
+			while back > 1e-9 and stream:
+				taken = min(stream[-1][3], back)
+				stream[-1][3] -= taken
+				back -= taken
+				if stream[-1][3] <= 1e-9:
+					stream.pop()
+			owed_back += back
+	return [tuple(item) for item in stream]
 
 
 def _voucher_dates(rows) -> dict[tuple, datetime.date]:

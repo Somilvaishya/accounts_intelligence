@@ -170,17 +170,26 @@ def outward(data: dict) -> dict:
 				add(found["4J" if debit else "4I"], values)
 			else:
 				add(found["5I" if debit else "5H"], {"taxable": values["taxable"]})
-	for name, row in _amendments(data.get("summary")):
+	for _name, line, values in amendment_parts(data.get("summary")):
+		add(found[line], values)
+	return found
+
+
+def amendment_parts(summary) -> list[tuple[str, str, dict]]:
+	"""[(section, line, values)] of each amendment a filed return's summary lists (net per section): a section with tax
+	goes to 4K (up) or 4L (down) with its tax, one without to 5J / 5K with its taxable value only."""
+	out = []
+	for name, row in _amendments(summary):
 		values = heads_of(row)
 		if name == "Advances Adjusted":
 			values = {c: -flt(v) for c, v in values.items()}
 		taxed = name in AMEND_TAXED or (name not in AMEND_UNTAXED and _has_tax(values))
 		up = flt(values["taxable"]) + sum(flt(values[h]) for h in HEADS) >= 0
 		if taxed:
-			add(found["4K" if up else "4L"], values)
+			out.append((name, "4K" if up else "4L", values))
 		else:
-			add(found["5J" if up else "5K"], {"taxable": values["taxable"]})
-	return found
+			out.append((name, "5J" if up else "5K", {"taxable": values["taxable"]}))
+	return out
 
 
 def _amendments(summary):
@@ -275,11 +284,25 @@ def notes_on_the_year(gstin: str, year: int) -> tuple[dict | None, dict | None]:
 	relate to the year): the books' Sales Invoice debit notes and returns whose original invoice is dated in the year,
 	per note by its sign (credit notes negative). The filed notes do not say which invoice they are on, so the books
 	are read. None for a side with no note."""
+	up = down = None
+	for row in year_notes(gstin, year):
+		values = figures(row.taxable, row)
+		if row.up:
+			up = add(up or zero(), values)
+		else:
+			down = add(down or zero(), values)
+	return up, down
+
+
+def year_notes(gstin: str, year: int) -> list:
+	"""The notes notes_on_the_year counts, one per note: {name, posting_date, return_against, is_debit_note, taxable,
+	igst, cgst, sgst, cess, up (it increases: Table 10, else 11)}."""
 	window = next_window(year)
 	start, end = periods.to_date(window[0]), getdate(get_last_day(periods.to_date(window[-1])))
 	rows = frappe.db.sql(
 		"""
-		select note.name, sum(item.taxable_value) as taxable, sum(item.igst_amount) as igst,
+		select note.name, note.posting_date, note.return_against, ifnull(note.is_debit_note, 0) as is_debit_note,
+			sum(item.taxable_value) as taxable, sum(item.igst_amount) as igst,
 			sum(item.cgst_amount) as cgst, sum(item.sgst_amount) as sgst,
 			sum(ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0)) as cess
 		from `tabSales Invoice` note
@@ -289,20 +312,16 @@ def notes_on_the_year(gstin: str, year: int) -> tuple[dict | None, dict | None]:
 			and (ifnull(note.is_return, 0) = 1 or ifnull(note.is_debit_note, 0) = 1)
 			and note.posting_date between %(start)s and %(end)s
 			and original.posting_date between %(year_start)s and %(year_end)s
-		group by note.name
+		group by note.name, note.posting_date, note.return_against, is_debit_note
+		order by note.posting_date, note.name
 		""",
 		{"gstin": gstin, "start": start, "end": end, "year_start": periods.to_date(f"04{year}"),
 		 "year_end": year_end(year)},
 		as_dict=True,
 	)  # fmt: skip
-	up = down = None
 	for row in rows:
-		values = figures(row.taxable, row)
-		if flt(row.taxable) + sum(flt(row[h]) for h in HEADS) >= 0:
-			up = add(up or zero(), values)
-		else:
-			down = add(down or zero(), values)
-	return up, down
+		row.up = flt(row.taxable) + sum(flt(row[h]) for h in HEADS) >= 0
+	return rows
 
 
 def next_year_side(gstin: str, year: int, day) -> dict:
@@ -373,7 +392,7 @@ def _hsn_key(hsn, uqc, rate) -> tuple:
 def _hsn_line(key, values, description, quantity, source) -> dict:
 	hsn, uqc, rate = key
 	label = f"{description or hsn}: {flt(quantity, 3):g} {uqc} at {rate:g}%"
-	return {"key": f"{hsn} {uqc} @{rate:g}%", "label": label, **values, "source": source}
+	return {"key": hsn_key(*key), "label": label, **values, "source": source}
 
 
 def hsn_outward(gstr1_data: dict, complete_enough: bool, gstin: str, year: int) -> list[dict]:
@@ -392,27 +411,48 @@ def hsn_outward(gstr1_data: dict, complete_enough: bool, gstin: str, year: int) 
 	return _hsn_books("Sales Invoice", gstin, year)
 
 
-def _hsn_books(doctype: str, gstin: str, year: int) -> list[dict]:
-	"""HSN summary of the year's submitted documents of the GSTIN from the books (India Compliance's item tax fields).
-	Aliases are ai_*: a plain "rate" would group by the item's price column."""
+def hsn_items(doctype: str, gstin: str, year: int, by_document: bool = False, months_of=None) -> list:
+	"""The year's submitted documents' items of the GSTIN per HSN, stock UOM and rate (India Compliance's item tax
+	fields), and per document too when by_document (name, posting_date, uom: the item's own unit, as GSTR-1 reports
+	it); months_of: only documents posted in those months (MMYYYY). Aliases are ai_*: a plain "rate" would group by
+	the item's price column."""
 	table = f"{doctype} Item"
-	rows = frappe.db.sql(
+	document = "doc.name, doc.posting_date, item.uom as ai_uom, " if by_document else ""
+	grouped = "doc.name, doc.posting_date, ai_uom, " if by_document else ""
+	args = {"doctype": doctype, "gstin": gstin, "start": periods.to_date(f"04{year}"), "end": year_end(year)}
+	months_where = ""
+	if months_of is not None:
+		months_where = "and date_format(doc.posting_date, '%%m%%Y') in %(months)s"
+		args["months"] = list(months_of) or [""]
+	return frappe.db.sql(
 		f"""
-		select item.gst_hsn_code as ai_hsn, item.stock_uom as ai_uqc,
+		select {document}item.gst_hsn_code as ai_hsn, item.stock_uom as ai_uqc,
 			round(ifnull(item.igst_rate, 0) + ifnull(item.cgst_rate, 0) + ifnull(item.sgst_rate, 0), 3) as ai_rate,
-			sum(item.stock_qty) as quantity, sum(item.taxable_value) as taxable, sum(item.igst_amount) as igst,
-			sum(item.cgst_amount) as cgst, sum(item.sgst_amount) as sgst,
+			sum(item.stock_qty) as quantity, sum(item.qty) as ai_qty, sum(item.taxable_value) as taxable,
+			sum(item.igst_amount) as igst, sum(item.cgst_amount) as cgst, sum(item.sgst_amount) as sgst,
 			sum(ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0)) as cess,
 			max(item.item_name) as description
 		from `tab{doctype}` doc
 		join `tab{table}` item on item.parent = doc.name and item.parenttype = %(doctype)s
 		where doc.company_gstin = %(gstin)s and doc.docstatus = 1 and ifnull(doc.is_opening, 'No') = 'No'
-			and doc.posting_date between %(start)s and %(end)s
-		group by ai_hsn, ai_uqc, ai_rate
+			and doc.posting_date between %(start)s and %(end)s {months_where}
+		group by {grouped}ai_hsn, ai_uqc, ai_rate
+		{"order by doc.posting_date, doc.name" if by_document else ""}
 		""",
-		{"doctype": doctype, "gstin": gstin, "start": periods.to_date(f"04{year}"), "end": year_end(year)},
+		args,
 		as_dict=True,
 	)  # fmt: skip
+
+
+def hsn_key(hsn, uqc, rate) -> str:
+	"""The key of an HSN line as the tables show it: "8471 NOS-NUMBERS @18%"."""
+	hsn, uqc, rate = _hsn_key(hsn, uqc, rate)
+	return f"{hsn} {uqc} @{rate:g}%"
+
+
+def _hsn_books(doctype: str, gstin: str, year: int) -> list[dict]:
+	"""HSN summary of the year's submitted documents of the GSTIN from the books (hsn_items)."""
+	rows = hsn_items(doctype, gstin, year)
 	found = {}
 	for row in rows:
 		key = _hsn_key(row.ai_hsn, row.ai_uqc, row.ai_rate)
