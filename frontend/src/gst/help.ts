@@ -54,9 +54,9 @@ export const PAGE_HELP: Record<string, HelpEntry> = {
     steps: [
       "Ready: bills whose supplier document is in GSTR-2B and accepted. Claim them in the open return.",
       "Stuck: what each bill waits for (portal, IMS, a fix). Defer one with a reason if it should wait.",
-      "Missed: bills of filed returns not claimed. Claim them late while the 16(4) limit allows.",
+      "Missed: bills of filed returns not claimed. Claim them late while the 16(4) limit allows (30 November, or the annual return if earlier).",
     ],
-    rule: "Section 16(4): ITC of a year can be claimed until 30 November after it.",
+    rule: "Section 16(4): ITC of a year can be claimed until 30 November after the year, or the date its annual return is filed if earlier (Finance Act 2022).",
     auto: "Ready bills are claimed by the autopilot in their open period.",
   },
   suppliers: {
@@ -74,7 +74,7 @@ export const PAGE_HELP: Record<string, HelpEntry> = {
     title: "GSTR-1",
     what: "Your filed GSTR-1 against the books, period by period.",
     steps: ["Due the 11th (quarterly: the 13th after the quarter).", "Open a period to see each difference; amend it in the next GSTR-1."],
-    rule: "Amendments of a year are allowed until 30 November after it (s.37(3)).",
+    rule: "Amendments of a year are allowed until 30 November after the year, or the date its annual return is filed if earlier (s.37(3)).",
   },
   gstr3b: {
     title: "GSTR-3B",
@@ -100,8 +100,8 @@ export const PAGE_HELP: Record<string, HelpEntry> = {
     what: "ITC to reverse: temporary (Rule 37 unpaid at 180 days, 37A supplier not filing) and permanent (Rules 42 / 43, 17(5)).",
     steps: [
       "Due rows: book the reversal (a journal entry) in the open return's 4(B).",
-      "Rule 37: once the bill is paid, reclaim the credit.",
-      "Rules 42 / 43: monthly, then the year's final figure before the September return.",
+      "Rule 37: the reversal is paid with interest; once the bill is paid, reclaim the credit.",
+      "Rules 42 / 43: monthly, then the year's final figure before the September return (any excess with interest from 1 April).",
     ],
     auto: "The autopilot drafts the journal entries; a person submits them.",
   },
@@ -212,12 +212,13 @@ export const DUTY_HELP: Record<string, HelpEntry> = {
     title: "PMT-06",
     what: "Quarterly filers pay months 1 and 2's tax by challan.",
     steps: ["Pay by the 25th: 35% of the last quarter's cash tax, or the month's own tax."],
-    rule: "Rule 61A, QRMP scheme.",
+    rule: "Proviso to s.39(7) and Notification 85/2020-Central Tax (the QRMP option itself is Rule 61A).",
   },
   qrmp: {
     title: "Monthly or quarterly",
-    what: "Turnover up to ₹5 crore may file GSTR-1 and GSTR-3B quarterly (QRMP).",
-    steps: ["Choose on the portal by the last day of the quarter's first month; it applies from that quarter."],
+    what: "Aggregate turnover up to ₹5 crore may file GSTR-1 and GSTR-3B quarterly (QRMP).",
+    steps: ["Choose on the portal: the option for a quarter is open from the 1st of the second month of the quarter before it to the last day of the quarter's first month."],
+    rule: "Rule 61A(1).",
   },
   itc04: {
     title: "ITC-04",
@@ -226,9 +227,20 @@ export const DUTY_HELP: Record<string, HelpEntry> = {
   },
   rule37: {
     title: "Rule 37",
-    what: "ITC of a bill not paid within 180 days of its date is reversed, and reclaimed once paid.",
-    steps: ["Pay bills before day 180 to keep the credit.", "Book the reversal of those past it; reclaim when paid."],
-    rule: "Second proviso to s.16(2) and Rule 37.",
+    what: "ITC of a bill not paid within 180 days of its date is reversed, with interest, in the return of the period after day 180; reclaimed once paid.",
+    steps: ["Pay bills before day 180 to keep the credit.", "Book the reversal of those past it on Reversals; reclaim when paid."],
+    rule: "Second proviso to s.16(2) and Rule 37(1), as amended by Notification 19/2022-Central Tax.",
+  },
+  rule37a: {
+    title: "Rule 37A",
+    what: "Credit on a bill whose supplier had not filed its GSTR-3B by 30 September after the year is reversed by 30 November; not reversed by then, it is payable with interest (s.50).",
+    steps: ["Check suppliers' filing (GSTR-2A).", "Book the reversal on Reversals; reclaim once the supplier files."],
+    rule: "Rule 37A.",
+  },
+  gstr6: {
+    title: "GSTR-6",
+    what: "An Input Service Distributor files GSTR-6 by the 13th and distributes its credit by ISD invoices.",
+    steps: ["File on the portal; see the ISD page for the credit distributed and received."],
   },
   gstr9: {
     title: "GSTR-9 / 9C",
@@ -238,8 +250,11 @@ export const DUTY_HELP: Record<string, HelpEntry> = {
   },
   itc_16_4: {
     title: "Section 16(4)",
-    what: "The last day to claim a year's ITC: 30 November after the year.",
-    steps: ["Claim the year's unclaimed bills in a return filed by then, or explain why not."],
+    what: "The last day to claim a year's ITC: 30 November after the year, or the date its annual return is filed if earlier.",
+    steps: [
+      "Claim the year's unclaimed bills in a return filed by then: October's GSTR-3B, or a quarterly filer's Jul – Sep return.",
+      "A bill posted before the GST start period: confirm it was claimed in an earlier return, or record it as lost.",
+    ],
   },
   rule42: {
     title: "Rules 42 / 43",
@@ -263,7 +278,9 @@ export const CALENDAR_HELP: { cycle: string; lines: string[] }[] = [
       "14th: GSTR-2B generated. Decide in IMS, match, claim, book reversals.",
       "20th: GSTR-3B filed and tax paid.",
       "25th: PMT-06 tax payment for quarterly filers, months 1 and 2.",
+      "Rule 37: bills unpaid at 180 days reversed, with interest, in the next return.",
       "After filing: tie the return to the books and lock the month.",
+      "13th: GSTR-6 for an Input Service Distributor.",
     ],
   },
   {
@@ -277,7 +294,7 @@ export const CALENDAR_HELP: { cycle: string; lines: string[] }[] = [
   },
   {
     cycle: "Half-yearly",
-    lines: ["25 Oct and 25 Apr: ITC-04 (turnover above ₹5 crore).", "Rule 37: pay bills before 180 days; review bills nearing it."],
+    lines: ["25 Oct and 25 Apr: ITC-04 (turnover above ₹5 crore)."],
   },
   {
     cycle: "Yearly",
@@ -285,7 +302,8 @@ export const CALENDAR_HELP: { cycle: string; lines: string[] }[] = [
       "Before 1 April: LUT for exports without IGST.",
       "25 April: ITC-04 for the year (turnover up to ₹5 crore).",
       "Before the September return: Rules 42 / 43 final reversal for last year.",
-      "30 November: last day for last year's ITC (s.16(4)) and its amendments.",
+      "30 September: suppliers' GSTR-3B for last year; Rule 37A reversal by 30 November.",
+      "30 November (or the annual return's filing, if earlier): last day for last year's ITC (s.16(4)) and its amendments (s.37(3)).",
       "31 December: GSTR-9 and GSTR-9C for last year.",
     ],
   },
@@ -299,12 +317,13 @@ export const GLOSSARY: [string, string][] = [
   ["Table 4", "GSTR-3B's ITC table: 4(A) available, 4(B) reversed, 4(C) net, 4(D) other."],
   ["ITC", "Input tax credit: GST paid on purchases, set off against GST on sales."],
   ["RCM", "Reverse charge: the buyer pays the tax instead of the supplier."],
-  ["Rule 37", "ITC reversed when a bill is not paid within 180 days; reclaimed on payment."],
+  ["Rule 37", "ITC reversed, with interest, when a bill is not paid within 180 days; reclaimed on payment."],
+  ["Rule 37A", "ITC reversed when the supplier had not filed GSTR-3B by 30 September after the year."],
   ["Rules 42 / 43", "ITC on inputs and capital goods used for exempt or non-business supplies, reversed."],
   ["Section 17(5)", "Blocked credits: ITC not allowed at all (such as motor vehicles, food, personal use)."],
-  ["Section 16(4)", "The last day to claim a year's ITC: 30 November after the year."],
+  ["Section 16(4)", "The last day to claim a year's ITC: 30 November after the year, or the date its annual return is filed if earlier."],
   ["QRMP", "Quarterly returns with monthly payment, for turnover up to ₹5 crore."],
-  ["PMT-06", "The challan that pays tax; quarterly filers pay months 1 and 2 by it."],
+  ["PMT-06", "The challan that pays tax; quarterly filers pay months 1 and 2 by it (proviso to s.39(7))."],
   ["ITC-04", "The return of goods sent to and back from job workers."],
   ["GSTR-9 / 9C", "The annual return, and its reconciliation with the audited books above ₹5 crore."],
   ["DRC-01C", "A portal notice when GSTR-3B claims more ITC than GSTR-2B shows."],

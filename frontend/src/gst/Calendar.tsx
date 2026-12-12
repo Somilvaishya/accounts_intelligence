@@ -1,12 +1,12 @@
-// The Dashboard's compliance calendar (api.compliance_calendar): "Now" — the open duty due soonest, with its button;
+// The Dashboard's compliance calendar (api.compliance_calendar, loaded once by the layout and shared with the top bar's
+// counts): "Now" — the open duty due soonest, with its button;
 // the next dates in a strip; and every duty by cycle (monthly, quarterly, half-yearly, yearly), each a step with its
 // state, due date, open count, what to do, a link to the page that does it and its help.
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import Icon, { type IconName } from "../components/Icon";
-import { getCalendar, type ComplianceCalendar, type Duty, type DutyCycle, type DutyState } from "./api";
+import type { ComplianceCalendar, Duty, DutyCycle, DutyState } from "./api";
 import { count, humanize } from "./format";
-import { useGstLoad } from "./fresh";
 import type { GstShell } from "./GstLayout";
 
 const CYCLES: [DutyCycle, string][] = [
@@ -19,7 +19,9 @@ const CYCLES: [DutyCycle, string][] = [
 const STATE_LOOK: Record<DutyState, { icon: IconName; label: string; cls: string }> = {
   overdue: { icon: "alert", label: "Overdue", cls: "text-rose-600 dark:text-rose-400" },
   due: { icon: "pulse", label: "Due", cls: "text-amber-600 dark:text-amber-400" },
+  unknown: { icon: "alert", label: "Not known", cls: "text-amber-700 dark:text-amber-400" },
   done: { icon: "check", label: "Done", cls: "text-emerald-600 dark:text-emerald-400" },
+  not_yet: { icon: "calendar", label: "Not yet", cls: "text-ink-3" },
   info: { icon: "calendar", label: "Date to keep", cls: "text-sky-600 dark:text-sky-400" },
   na: { icon: "more", label: "Not applicable", cls: "text-ink-3" },
 };
@@ -40,8 +42,25 @@ function dueLabel(due: string | null): string {
   return new Date(due).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 }
 
+/** What a set of duties says in a few words, never "done" unless every one that applies is known done: dates to keep
+ * (not tracked), not yet and not applicable are none of them. */
+function summary(duties: Duty[]): { text: string; tone: string } {
+  const n = (state: DutyState) => duties.filter((d) => d.state === state).length;
+  const open = n("overdue") + n("due");
+  const parts = [
+    open && `${open} open`,
+    n("unknown") && `${n("unknown")} not known`,
+    n("info") && `${n("info")} ${n("info") === 1 ? "date" : "dates"} to keep`,
+    n("not_yet") && `${n("not_yet")} not yet`,
+  ].filter(Boolean) as string[];
+  const applicable = duties.filter((d) => !["info", "na", "not_yet"].includes(d.state));
+  if (!parts.length && applicable.length && applicable.every((d) => d.state === "done")) return { text: "all done", tone: "text-emerald-700 dark:text-emerald-400" };
+  const tone = n("overdue") ? "text-rose-600 dark:text-rose-400" : open || n("unknown") ? "text-amber-700 dark:text-amber-400" : "text-ink-3";
+  return { text: parts.join(" · ") || "nothing to do", tone };
+}
+
 export default function Calendar({ shell, gstin }: { shell: GstShell; gstin: string }) {
-  const loaded = useGstLoad(() => getCalendar(gstin || undefined), `${gstin}|${shell.version}`);
+  const loaded = shell.calendar;
   const [cycle, setCycle] = useState<DutyCycle>("monthly");
   const data = loaded.data;
   if (loaded.error) return <div className="card px-4 py-3 text-sm text-rose-700 dark:text-rose-400">The compliance calendar could not load: {loaded.error}</div>;
@@ -59,10 +78,14 @@ export default function Calendar({ shell, gstin }: { shell: GstShell; gstin: str
 function Now({ shell, data, showGstin }: { shell: GstShell; data: ComplianceCalendar; showGstin: boolean }) {
   const now = data.now;
   if (!now) {
+    const all = summary(data.items);
     return (
       <section className="card flex items-center gap-3 px-4 py-3">
-        <Icon name="check" className="h-5 w-5 text-emerald-600" />
-        <p className="text-sm"><span className="font-semibold">Nothing due now.</span> <span className="text-ink-3">Every open duty is done; the next dates are below.</span></p>
+        <Icon name={all.text === "all done" ? "check" : "calendar"} className={`h-5 w-5 ${all.text === "all done" ? "text-emerald-600" : "text-ink-3"}`} />
+        <p className="text-sm">
+          <span className="font-semibold">Nothing open with a due date.</span>{" "}
+          <span className={all.tone}>{all.text === "all done" ? "Every duty that applies is done." : `Below: ${all.text}.`}</span>
+        </p>
       </section>
     );
   }
@@ -146,15 +169,13 @@ function Cycles({ shell, data, cycle, setCycle, showGstin }: {
       {/* One list per GSTIN when several are shown, each numbered in its own order. */}
       {[...new Set(duties.map((d) => d.gstin))].map((g) => {
         const own = duties.filter((d) => d.gstin === g);
-        const open = own.filter((d) => OPEN.includes(d.state));
+        const said = summary(own);
         return (
           <div key={g}>
             {showGstin && (
               <h3 className="flex items-center gap-2 border-b border-line bg-sunken/50 px-4 py-1.5 text-xs font-semibold tabular-nums">
                 {g}
-                <span className={`font-normal ${open.some((d) => d.state === "overdue") ? "text-rose-600 dark:text-rose-400" : "text-ink-3"}`}>
-                  {open.length ? `${open.length} open` : "all done"}
-                </span>
+                <span className={`font-normal ${said.tone}`}>{said.text}</span>
               </h3>
             )}
             <ol className="divide-y divide-line">
@@ -179,7 +200,9 @@ function DutyRow({ shell, duty, n, today, showGstin }: { shell: GstShell; duty: 
           <span className="font-medium">{duty.title}</span>
           {duty.period && <span className="text-ink-3"> · {duty.period}</span>}
           {showGstin && <span className="text-ink-3"> · {duty.gstin}</span>}
-          {open && duty.count > 0 && <span className={`ml-2 text-xs font-semibold ${look.cls}`}>{count(duty.count)} open</span>}
+          {(open || duty.state === "unknown") && duty.count > 0 && (
+            <span className={`ml-2 text-xs font-semibold ${look.cls}`}>{count(duty.count)} {open ? "open" : "not known"}</span>
+          )}
         </p>
         {duty.detail && <p className="text-xs text-ink-3">{humanize(duty.detail)}</p>}
       </div>

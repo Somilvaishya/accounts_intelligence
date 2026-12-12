@@ -147,7 +147,7 @@ function Body({ data, drill, shown, shownAt }: { data: Breakup; drill: DrillRef;
           searchPlaceholder="Document, party, GSTIN"
           csvName="breakup.csv"
           csvHref={breakupCsvUrl(drill, shown, shownAt)}
-          csvLabel={`Excel · all ${csvRows}`}
+          csvLabel={`CSV · all ${csvRows}`}
           csvTitle={`Every document behind the figure (${csvRows}), whatever the search, with the totals and the lines above`}
           empty={adds ? "No document is behind this figure: the lines above account for all of it."
             : "No document is behind this figure."}

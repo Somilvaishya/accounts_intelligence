@@ -20,7 +20,7 @@ export interface NavTab {
   path?: string;
   /** A tab that opens a menu of pages. */
   pages?: NavPage[];
-  /** Calendar duty keys whose open count shows on the tab. */
+  /** Calendar duty keys whose open count shows on the tab ("gstr9" also counts gstr9.<year>). */
   duties: string[];
   /** Shown on the group server only. */
   serverOnly?: boolean;
@@ -58,7 +58,7 @@ export const NAV: NavTab[] = [
       { label: "Credit ledger", path: "/gst/ledger", hint: "Credit in, used and closing, against the books" },
     ],
   },
-  { key: "reversals", label: "Reversals", icon: "undo", path: "/gst/reversals", duties: ["rule37"], companyOnly: true },
+  { key: "reversals", label: "Reversals", icon: "undo", path: "/gst/reversals", duties: ["rule37", "rule37a"], companyOnly: true },
   { key: "returns", label: "Returns", icon: "table", path: "/gst/returns", duties: [], companyOnly: true },
   { key: "annual", label: "Annual", icon: "book", path: "/gst/annual", duties: ["gstr9"], companyOnly: true },
   { key: "portal", label: "Portal data", icon: "cloud", path: "/gst/portal", duties: ["close.portal"], companyOnly: true },
@@ -81,6 +81,9 @@ export const NAV: NavTab[] = [
     ],
   },
 ];
+
+/** Whether a duty key belongs to a tab's list: itself, or one of its years (gstr9.2026 under gstr9). */
+export const counts = (duties: string[], key: string) => duties.some((d) => key === d || key.startsWith(`${d}.`));
 
 /** Whether the page at pathname (and its query) belongs to the page entry. */
 export function isAt(page: Pick<NavPage, "path" | "params">, pathname: string, search: URLSearchParams): boolean {

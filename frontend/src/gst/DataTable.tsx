@@ -1,9 +1,9 @@
 // A table with a search box, a filter under every column, sorting, totals of the filtered rows, "showing x of y"
-// and a CSV of the filtered rows. Text filters match "contains"; amount filters take >, <, ≥, ≤, = or a..b.
+// and an Excel file (.xlsx, gst/excel.py) of the filtered rows. Text filters match "contains"; amount filters take >, <, ≥, ≤, = or a..b.
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
-import { downloadCsv } from "../Layout";
+import { downloadExcel } from "./api";
 import { amount, count } from "./format";
 
 export interface Column<T> {
@@ -165,12 +165,14 @@ export default function DataTable<T>({
 
   const visible = columns.filter((c) => !c.hidden);
   const filtered = !!text.trim() || Object.values(filters).some((v) => v.trim());
-  const exportCsv = () => {
+  const [exportError, setExportError] = useState("");
+  const exportExcel = () => {
     const kept = columns.filter((c) => c.csv !== false);
-    downloadCsv(csvName, [
+    setExportError("");
+    downloadExcel(csvName, [
       kept.map((c) => c.label),
       ...shown.map((row) => kept.map((c) => (typeof c.csv === "function" ? c.csv(row) : c.value(row)))),
-    ]);
+    ]).catch((e: Error) => setExportError(e.message));
   };
   const shownKeys = useMemo(() => shown.map(rowKey), [shown, rowKey]);
   const tickedShown = selection ? shownKeys.filter((k) => selection.selected.has(k)).length : 0;
@@ -210,10 +212,10 @@ export default function DataTable<T>({
           {toolbar}
           {csvHref ? (
             <a className="btn" href={csvHref} download title={csvTitle ?? "Every row, as CSV, whatever the search"}>
-              <Icon name="download" /> {csvLabel ?? "Excel · every row"}
+              <Icon name="download" /> {csvLabel ?? "CSV · every row"}
             </a>
           ) : (
-            <button className="btn" disabled={!shown.length} onClick={exportCsv} title="The rows shown, as a CSV file that opens in Excel">
+            <button className="btn" disabled={!shown.length} onClick={exportExcel} title={exportError || "The rows shown, as an Excel file"}>
               <Icon name="download" /> Excel
             </button>
           )}

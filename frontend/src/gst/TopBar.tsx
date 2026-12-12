@@ -5,10 +5,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation, useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
 import { acronym } from "../format";
-import { getCalendar, type Boot, type ComplianceCalendar } from "./api";
+import type { Boot, ComplianceCalendar } from "./api";
 import { count, pullsOn, settingsRoute } from "./format";
-import { useGstLoad } from "./fresh";
-import { NAV, isAt, type NavTab } from "./nav";
+import { NAV, counts, isAt, type NavTab } from "./nav";
 import SectionSwitch, { BOTH_SECTIONS, IS_SERVER } from "./SectionSwitch";
 
 const OPEN = new Set(["due", "overdue"]);
@@ -18,7 +17,7 @@ function badges(calendar: ComplianceCalendar | undefined | null): Record<string,
   const out: Record<string, [number, boolean]> = {};
   if (!calendar) return out;
   for (const tab of NAV) {
-    const duties = calendar.items.filter((d) => tab.duties.includes(d.key) && OPEN.has(d.state));
+    const duties = calendar.items.filter((d) => counts(tab.duties, d.key) && OPEN.has(d.state));
     const total = duties.reduce((t, d) => t + (d.count || 1), 0);
     if (total) out[tab.key] = [total, duties.some((d) => d.state === "overdue")];
   }
@@ -27,16 +26,12 @@ function badges(calendar: ComplianceCalendar | undefined | null): Record<string,
   return out;
 }
 
-export default function TopBar({ boot, gstin, query, home, version, user, onHelp, themeButton }: {
-  boot?: Boot; gstin: string; query: string; home: string; version: number; user: string; onHelp: () => void; themeButton: ReactNode;
+export default function TopBar({ boot, calendar, query, home, user, onHelp, themeButton }: {
+  boot?: Boot; calendar?: ComplianceCalendar; query: string; home: string; user: string; onHelp: () => void; themeButton: ReactNode;
 }) {
   const companyPages = !IS_SERVER || !!boot?.gstins.length;
   const tabs = NAV.filter((t) => (t.serverOnly ? IS_SERVER : t.companyOnly ? companyPages : true));
-  const calendar = useGstLoad(
-    () => (companyPages && boot ? getCalendar(gstin || undefined) : Promise.resolve(null)),
-    `${gstin}|${version}|${!!boot}`, { track: false },
-  );
-  const counts = badges(calendar.data);
+  const open = badges(calendar);
 
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-canvas/85 backdrop-blur-xl">
@@ -75,7 +70,7 @@ export default function TopBar({ boot, gstin, query, home, version, user, onHelp
         </div>
       </div>
       <nav className="mx-auto flex max-w-[1600px] items-center gap-0.5 overflow-x-auto px-3 pb-1.5 lg:px-5" aria-label="GST pages">
-        {tabs.map((tab) => <TabButton key={tab.key} tab={tab} home={home} query={query} badge={counts[tab.key]} />)}
+        {tabs.map((tab) => <TabButton key={tab.key} tab={tab} home={home} query={query} badge={open[tab.key]} />)}
       </nav>
     </header>
   );

@@ -1650,12 +1650,15 @@ export const getChain = (a?: string, b?: string) => call<{ rows: ChainRow[]; tru
 
 // Compliance calendar (gst/calendar.py) ------------------------------------------------------------------------------
 export type DutyCycle = "monthly" | "quarterly" | "half_yearly" | "yearly";
-/** done; due (open, not past its date); overdue (open, past it); na (does not apply); info (a date to keep, not tracked). */
-export type DutyState = "done" | "due" | "overdue" | "na" | "info";
+/** done (known done); due (open, its date not past); overdue (open, known late); unknown (not known: status not
+ * checked, bills that cannot be judged, a filing not recorded); not_yet (not due to start); na (does not apply);
+ * info (a date to keep, not tracked here). */
+export type DutyState = "done" | "due" | "overdue" | "unknown" | "not_yet" | "na" | "info";
 
 /** One GST duty of a GSTIN: a month close step, a return, a payment or a yearly limit. */
 export interface Duty {
-  /** close.<step> for a month close step; earlier, iff, pmt06, qrmp, itc04, rule37, gstr9, itc_16_4, rule42, lut. */
+  /** close.<step> for a month close step; earlier, iff, pmt06, gstr6, qrmp, itc04, rule37, rule37a, rule42, lut;
+   * gstr9.<year> and itc_16_4.<year> (one per year). */
   key: string;
   cycle: DutyCycle;
   gstin: string;
@@ -1681,3 +1684,21 @@ export interface ComplianceCalendar {
 }
 
 export const getCalendar = (gstin?: string) => call<ComplianceCalendar>(m("compliance_calendar"), { gstin });
+
+/** Download rows as a real Excel file (.xlsx, made on the server: text stays text, numbers stay numbers). */
+export async function downloadExcel(name: string, rows: (string | number | boolean | null | undefined)[][]) {
+  const body = new URLSearchParams({ name, rows: JSON.stringify(rows.map((r) => r.map((v) => (v === undefined ? null : v)))) });
+  const response = await fetch(`/api/method/accounts_intelligence.${m("excel")}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Frappe-CSRF-Token": window.csrf_token ?? "" },
+    body,
+    credentials: "same-origin",
+  });
+  if (!response.ok) throw new Error(`The Excel file could not be made (the server answered ${response.status}).`);
+  const blob = await response.blob();
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = name.replace(/\.(csv|xlsx)$/i, "") + ".xlsx";
+  link.click();
+  URL.revokeObjectURL(link.href);
+}

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useOutletContext, useSearchParams } from "react-router-dom";
 import { SERVER_MESSAGE, useLoad } from "../api";
 import Icon from "../components/Icon";
-import { getBoot, type Boot, type DrillRef, type PageLink, type Row, type Shown } from "./api";
+import { getBoot, getCalendar, type Boot, type ComplianceCalendar, type DrillRef, type PageLink, type Row, type Shown } from "./api";
 import BillDrawer from "./BillDrawer";
 import { BreakupContext, BreakupDrawer } from "./Breakup";
 import { FreshContext, FreshRegistry, useRealtime } from "./fresh";
@@ -57,6 +57,34 @@ export interface GstShell {
   home: string;
   /** Open the help guide, at one duty's entry when given (gst/help.ts DUTY_HELP key). */
   openHelp: (key?: string) => void;
+  /** The compliance calendar of the GSTIN shown, loaded once for the top bar's counts and the Dashboard. */
+  calendar: CalendarLoad;
+}
+
+export interface CalendarLoad {
+  data?: ComplianceCalendar;
+  error?: string;
+  loading: boolean;
+}
+
+/** The compliance calendar, read once per GSTIN for the whole section. After a write it is read again lazily, from
+ * the server's cache (its freshness check decides), never forced to be worked out afresh. */
+function useCalendar(boot: Boot | undefined, gstin: string, version: number): CalendarLoad {
+  const [state, setState] = useState<CalendarLoad>({ loading: true });
+  const companyPages = !IS_SERVER || !!boot?.gstins.length;
+  useEffect(() => {
+    if (!boot || !companyPages) return;
+    let live = true;
+    setState((s) => ({ ...s, loading: true }));
+    getCalendar(gstin || undefined).then(
+      (data) => live && setState({ data, loading: false }),
+      (e: Error) => live && setState((s) => ({ ...s, error: e.message, loading: false })),
+    );
+    return () => {
+      live = false;
+    };
+  }, [boot, companyPages, gstin, version]);
+  return state;
 }
 
 export const useGst = () => useOutletContext<GstShell>();
@@ -135,6 +163,7 @@ export default function GstLayout() {
     return q.toString() ? `${path}?${q}` : path;
   };
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
+  const calendar = useCalendar(boot.data, boot.data ? gstin : "", version);
   // A load that sees the version move asks the server to work its answer out again (after a write).
   registry.current.version = version;
   const home = IS_SERVER ? "/gst/home" : "/gst";
@@ -152,7 +181,7 @@ export default function GstLayout() {
   const shell: GstShell = {
     boot: boot.data, bootError: boot.error, gstin, setGstin: (g) => update({ gstin: g }), range,
     setRange: (r) => update({ from: r.from, to: r.to }), query, link, to, version, refresh, notify: setNotice,
-    openBill: setBill, home, openHelp: (key) => setHelp({ key: key ?? null }),
+    openBill: setBill, home, openHelp: (key) => setHelp({ key: key ?? null }), calendar,
   };
   // The page's "What to do here" (gst/help.ts), remembered as read by its path.
   const helpKey = pathname.replace(/^\/gst\/?/, "").replace(/\/$/, "") || "home";
@@ -162,7 +191,7 @@ export default function GstLayout() {
     <FreshContext.Provider value={registry.current}>
     <BreakupContext.Provider value={openBreakup}>
     <div className="min-h-screen">
-      <TopBar boot={boot.data} gstin={gstin} query={query} home={home} version={version} user={USER}
+      <TopBar boot={boot.data} calendar={calendar.data} query={query} home={home} user={USER}
         onHelp={() => setHelp({ key: null })} themeButton={<ThemeButton />} />
 
       <main className="mx-auto max-w-[1600px] space-y-4 p-4 lg:p-6">

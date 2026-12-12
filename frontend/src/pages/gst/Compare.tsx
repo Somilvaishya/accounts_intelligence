@@ -8,9 +8,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
-import { Message, downloadCsv } from "../../Layout";
+import { Message } from "../../Layout";
 import {
-  HEADS, getCompare, getCompareBySupplier, imsAction, supplierFollowup, type CompareFilters, type CompareKind, type CompareResult,
+  HEADS, downloadExcel, getCompare, getCompareBySupplier, imsAction, supplierFollowup, type CompareFilters, type CompareKind, type CompareResult,
   type CompareRow, type CompareSupplierRow, type Head, type ImsDecision, type ReadyBoot,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
@@ -266,7 +266,7 @@ function FilterBar({ boot, shell, tab, by, period, q, head, minGap, rule, set }:
 /** The documents listed, books against portal and IMS, for Excel. */
 function excelOf(tab: CompareKind, rows: CompareRow[]) {
   const portal = tab === "purchases" ? "GSTR-2B" : "GSTR-1";
-  downloadCsv(`compare-${tab}.csv`, [
+  void downloadExcel(`compare-${tab}`, [
     ["Document", "Date", "Party", "Party GSTIN", "Books document", "Books taxable", "Books tax", `${portal} document`,
       `${portal} taxable`, `${portal} tax`, `${portal} period`, "Gap", "Status", "IMS (ours)", "IMS (portal)", "Why"],
     ...rows.map((r) => [r.document, r.date, r.party, r.party_gstin, r.erp?.name, r.erp?.taxable, r.erp?.tax, r.portal?.name,
@@ -318,7 +318,7 @@ function Documents({ shell, boot, tab, result, view, head, limit, setLimit, set,
   return (
     <>
       <Listed shown={rows.length} matched={result.counts.matched} view={view} truncated={result.truncated} noun={["document", "documents"]} set={set}>
-        <button type="button" className="btn" disabled={!rows.length} onClick={() => excelOf(tab, rows)} title="The documents listed, as a CSV file that opens in Excel">
+        <button type="button" className="btn" disabled={!rows.length} onClick={() => excelOf(tab, rows)} title="The documents listed, as an Excel file">
           <Icon name="download" className="h-4 w-4" /> Excel
         </button>
         {canAct && suggested.length > 0 && (

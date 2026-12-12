@@ -68,8 +68,14 @@ def _query(today):
 
 
 def movements(today=None) -> tuple[list, list]:
-	"""(Table 4 rows, Table 5A documents) of the company from three years before the start period to today."""
-	query = _query(_today(today))
+	"""(Table 4 rows, Table 5A documents) of the company from three years before the start period to today. Read once
+	per day inside periods.once() (the compliance calendar reads them for every GSTIN and every issue)."""
+	today = _today(today)
+	return periods.remembered(("itc04.movements", today), lambda: _movements(today))
+
+
+def _movements(today) -> tuple[list, list]:
+	query = _query(today)
 	sent = query.get_query_table_4_se().run(as_dict=True) + query.get_query_table_4_sr().run(as_dict=True)
 	received = {}
 	for row in query.get_query_table_5A_se().run(as_dict=True):
