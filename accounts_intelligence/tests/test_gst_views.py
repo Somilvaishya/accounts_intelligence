@@ -158,6 +158,26 @@ class TestViews(GSTTestCase):
 		self.assertIn(ready.name, result["claimed"])
 		self.assertNotIn(stuck.name, result["claimed"])
 
+	def test_claim_ready_starts_at_the_start_period(self):
+		"""Round 3, R13: claim-all-ready (and the Table 4 preview's "if every ready bill is claimed") take the bills the
+		Ready tab and close step 6 list: posted from the GST start period on. A bill posted before it is not claimed in
+		bulk (whether a return before the start claimed it is not known, R0)."""
+		from accounts_intelligence.gst import periods
+
+		frappe.db.set_single_value(gst.SETTINGS, "gst_start_period", this_period())
+		before = self.make_pi(posting_date=periods.to_date(periods.shift(this_period(), -1)), set_posting_time=1)
+		self.make_inward(
+			before, return_period_2b=this_period(), ims_action="Accepted", previous_ims_action="Accepted",
+			is_downloaded_from_2b=1, is_downloaded_from_ims=1,
+		)  # fmt: skip
+		ready = self.ready()
+		self.assertNotIn(before.name, [r["name"] for r in views.claims("Unclaimed")["rows"]])
+		names = views.ready_names(COMPANY_GSTIN, this_period()).get("Purchase Invoice", [])
+		self.assertIn(ready.name, names)
+		self.assertNotIn(before.name, names)
+		result = api.claim_ready(COMPANY_GSTIN, this_period())
+		self.assertNotIn(before.name, result["claimed"])
+
 	def test_table4_preview(self):
 		bill = self.ready()
 		register.claim("Purchase Invoice", [bill.name], this_period())

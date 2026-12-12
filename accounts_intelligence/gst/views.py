@@ -360,11 +360,13 @@ def bill(doctype: str, name: str) -> dict:
 
 
 def ready_names(gstin: str, period: str) -> dict[str, list[str]]:
-	"""{doctype: [names]} of the GSTIN's unclaimed bills ready to claim in period (none in a locked one)."""
+	"""{doctype: [names]} of the GSTIN's unclaimed bills ready to claim in period (none in a locked one): posted from the
+	GST start period on, as the Ready tab and close step 6 list them (round 3, R13: a bill posted before it may have
+	been claimed in a return before the start, R0)."""
 	result = {}
 	if periods.is_valid(period) and chain.is_locked(gstin, period):
 		return result
-	for row in claims("Unclaimed", gstin=gstin, to_period=period, from_period="011900")["rows"]:
+	for row in claims("Unclaimed", gstin=gstin, to_period=period)["rows"]:
 		if row["ready_for"] == period:
 			result.setdefault(row["doctype"], []).append(row["name"])
 	return result
