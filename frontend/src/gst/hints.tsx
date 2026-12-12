@@ -27,11 +27,13 @@ export function CodedText({ text }: { text: string | null | undefined }) {
 }
 
 /** An issue code as a small tag, its title in the tooltip. */
-export function CodeTag({ code, tone = "red", className = "" }: { code: string; tone?: "red" | "amber"; className?: string }) {
+const TAG = { red: "bg-rose-600 text-white", amber: "bg-amber-500 text-white", muted: "bg-sunken text-ink-2 ring-1 ring-inset ring-line" };
+
+export function CodeTag({ code, tone = "red", className = "" }: { code: string; tone?: keyof typeof TAG; className?: string }) {
   const title = codeTitle(code);
   return (
     <span title={title ? `${code}: ${title}` : code}
-      className={`shrink-0 cursor-help rounded px-1.5 py-0.5 text-[11px] font-bold text-white ${tone === "red" ? "bg-rose-600" : "bg-amber-500"} ${className}`}>
+      className={`shrink-0 cursor-help rounded px-1.5 py-0.5 text-[11px] font-bold ${TAG[tone] ?? TAG.red} ${className}`}>
       {code}
     </span>
   );

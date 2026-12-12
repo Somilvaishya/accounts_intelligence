@@ -20,7 +20,15 @@ import { CodeTag, CodedText, PullsOff } from "../../gst/hints";
 import { Badge, GstinPicker, PageHead } from "../../gst/ui";
 
 type Show = "" | "current" | "earlier" | "amber" | "explained";
-const SHOWS: [Show, string][] = [["", "All"], ["current", "Open periods"], ["earlier", "Filed periods"], ["amber", "Amber"], ["explained", "Explained"]];
+/** The chips count every item they hold, amber and explained included; the Overview's red tiles count unexplained red
+ * only. The labels and tooltips say so. */
+const SHOWS: [Show, string, string][] = [
+  ["", "All, no missing data", "Every issue of the area: red, amber and explained; missing data is not counted here"],
+  ["current", "Open periods · all items", "Every item of open periods, amber and explained included (the Overview's “Red · open periods” counts unexplained red only)"],
+  ["earlier", "Filed periods · all items", "Every item of filed periods, amber and explained included (the Overview's “Red · filed periods” counts unexplained red only)"],
+  ["amber", "Amber", "Amber items not explained"],
+  ["explained", "Explained", "Items explained: still listed, never cleared"],
+];
 /** Where an IMS rule's item is worked on: the IMS & matching page's view. */
 const IMS_VIEW: Record<string, string> = { R1: "decide", R2: "decide", R5: "all", R6: "unmatched", R7: "upload", R8: "decide", R11: "all" };
 const PERIOD_RULES = new Set(["R13", "R14"]);
@@ -109,8 +117,9 @@ export default function Issues() {
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Area">
           <span className="caps mr-1">Area</span>
-          {[["", "All areas"] as [string, string], ...AREAS].map(([value, label]) => (
-            <button key={value} aria-pressed={area === value} onClick={() => set("area", value)} className={chip(area === value)}>
+          {[["", "All areas + missing data"] as [string, string], ...AREAS].map(([value, label]) => (
+            <button key={value} aria-pressed={area === value} onClick={() => set("area", value)} className={chip(area === value)}
+              title={value ? undefined : "Every issue of every area, and the missing-data items"}>
               {label} <span className="tabular-nums opacity-70">{areaCount[value] === undefined ? "" : count(areaCount[value]!)}</span>
             </button>
           ))}
@@ -118,8 +127,8 @@ export default function Issues() {
         <div className="flex flex-wrap items-center gap-2">
           {showItc && (
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="ITC claims">
-              {SHOWS.map(([value, label]) => (
-                <button key={value} aria-pressed={show === value} onClick={() => set("show", value)} className={chip(show === value)}>
+              {SHOWS.map(([value, label, title]) => (
+                <button key={value} aria-pressed={show === value} onClick={() => set("show", value)} className={chip(show === value)} title={title}>
                   {label} <span className="tabular-nums opacity-70">{loaded.data ? count(tally[value]) : ""}</span>
                 </button>
               ))}
@@ -337,6 +346,11 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
         <div className="flex flex-wrap items-center gap-1.5">
           {item.explained ? <Badge tone="explained">Explained</Badge> : <Badge tone={item.severity === "red" ? "bad" : "warn"}>{item.severity === "red" ? "Red" : "Amber"}</Badge>}
           {item.period && <Badge tone="muted">{periodLabel(item.period)}</Badge>}
+          {item.before_start && (
+            <Badge tone="warn" title="Posted before the GST start period: not on the Claims page, so whether it was claimed is not known">
+              before start
+            </Badge>
+          )}
           <span className="text-xs text-ink-3">{state}</span>
         </div>
         <SalesFacts item={item} />

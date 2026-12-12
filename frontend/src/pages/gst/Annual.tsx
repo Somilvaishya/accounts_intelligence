@@ -137,7 +137,10 @@ export default function Annual() {
                 </section>
               )}
               {/* Nothing to check or show until the year is built: no green "agree" on an empty year. */}
-              {d.computed_on && <Checks items={d.checks} complete={d.complete} boot={boot} onDialog={setDialog} />}
+              {d.computed_on && !!d.check_states?.length && <CheckStates states={d.check_states} />}
+              {d.computed_on && (
+                <Checks items={d.checks} complete={d.complete && !d.check_states?.some((c) => c.state === "not known")} boot={boot} onDialog={setDialog} />
+              )}
               {d.computed_on && <>
               <h2 className="pt-1 text-lg font-semibold tracking-tight">GSTR-9</h2>
               {GSTR9.map(([key, title], i) => (
@@ -169,6 +172,36 @@ export default function Annual() {
   );
 }
 
+const CHECK_STATE: Record<string, [Tone, string]> = { ok: ["good", "agrees"], differs: ["bad", "differs"], "not known": ["warn", "not known"] };
+
+/** Every check of the year with its state: one that could not be made reads "not known" with why, never fine. */
+function CheckStates({ states }: { states: NonNullable<AnnualData["check_states"]> }) {
+  const n = (state: string) => states.filter((c) => c.state === state).length;
+  return (
+    <section className="card overflow-hidden" aria-label="Every check of the year">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line px-4 py-2.5">
+        <h2 className="font-semibold tracking-tight">Every check of the year</h2>
+        <span className="text-xs tabular-nums text-ink-3">
+          {n("ok")} agree · {n("differs")} differ · <span className={n("not known") ? "text-amber-700 dark:text-amber-400" : ""}>{n("not known")} not known</span>
+        </span>
+      </div>
+      <ul className="divide-y divide-line text-sm">
+        {states.map((c) => {
+          const [tone, label] = CHECK_STATE[c.state] ?? ["muted", c.state];
+          return (
+            <li key={`${c.code}|${c.check}`} className="flex flex-wrap items-start gap-x-2 gap-y-1 px-4 py-2">
+              <CodeTag code={c.code} tone={c.state === "differs" ? "red" : c.state === "not known" ? "amber" : "muted"} />
+              <span className="font-medium tabular-nums">Line {c.check}</span>
+              <Badge tone={tone}>{label}</Badge>
+              {c.why && <span className="min-w-0 basis-full text-xs text-ink-2 sm:basis-auto sm:flex-1">{humanize(c.why)}</span>}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 /** Y1 / Y2: where the year's returns disagree with each other, or the books with GSTR-9. */
 function Checks({ items, complete, boot, onDialog }: { items: RedItem[]; complete: boolean; boot: ReadyBoot; onDialog: (d: Dialog) => void }) {
   // Green only for a complete year: with returns not filed or not downloaded, "no disagreement" proves little.
@@ -176,7 +209,10 @@ function Checks({ items, complete, boot, onDialog }: { items: RedItem[]; complet
     return (
       <p className="flex items-start gap-2 text-sm text-amber-800 dark:text-amber-300">
         <Icon name="alert" className="mt-0.5 h-4 w-4 shrink-0" />
-        <span>Checks not known yet: the figures that are here do not disagree, but the year is not complete (see above), so this does not show the year is in order.</span>
+        <span>
+          Checks not known yet: the figures that are here do not disagree, but the year is not complete or a check could not be
+          made (see above), so this does not show the year is in order.
+        </span>
       </p>
     );
   }

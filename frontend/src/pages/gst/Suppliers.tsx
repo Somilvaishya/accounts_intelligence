@@ -17,7 +17,7 @@ import { Badge, GstinPicker, PageHead, PeriodChip, usePeriodFilter, type PeriodF
  * a problem found. */
 const troubled = (r: SupplierRow) => r.state === "cancelled" || r.state === "amber" || r.a1 > 0 || !!r.a1_unknown;
 /** A check that could not be made: neither a problem found nor fine. */
-const unknown = (r: SupplierRow) => !troubled(r) && (r.state === "unknown" || r.not_in_gstr1 == null || r.gstr3b_not_filed == null);
+const unknown = (r: SupplierRow) => !troubled(r) && (r.state === "unknown" || r.not_in_gstr1 == null || r.gstr3b_not_filed == null || !!r.gstr3b_not_known);
 type Show = "all" | "problems" | "unknown";
 const STATE_TONE: Record<string, Tone> = { ok: "good", cancelled: "bad", amber: "warn", unknown: "muted" };
 const STATE_LABEL: Record<string, string> = { ok: "fine", cancelled: "GSTIN cancelled", amber: "check", unknown: "not known" };
@@ -70,7 +70,8 @@ export default function Suppliers() {
       {loaded.data?.source && <p className="text-xs text-ink-3">From: {humanize(loaded.data.source)}.</p>}
       {only.period && (
         <p className="-mt-3 text-xs text-ink-3">
-          Only suppliers with a bill of {only.label} from a cancelled GSTIN. Bills counts those bills; the other counts are of every period.
+          Only suppliers with a bill of {only.label} from a cancelled GSTIN. Bills counts those not explained (what Month close
+          counts); the other counts are of every period.
         </p>
       )}
 
@@ -119,8 +120,9 @@ const known = (n: number | null) => (n == null ? <span className="text-xs text-a
   : <span className={n ? "font-semibold text-rose-700 dark:text-rose-400" : "text-ink-3"}>{count(n)}</span>);
 
 /** A supplier's bills from a cancelled GSTIN in the period. */
+/** A supplier's bills from a cancelled GSTIN in the period not explained (older servers: every one of them). */
 const periodBills = (r: SupplierRow, only: PeriodFilter) =>
-  Object.entries(r.bills_by_period ?? {}).reduce((t, [p, n]) => t + (only.has(p) ? n : 0), 0);
+  Object.entries(r.open_by_period ?? r.bills_by_period ?? {}).reduce((t, [p, n]) => t + (only.has(p) ? n : 0), 0);
 
 function supplierColumns(only: PeriodFilter | null): Column<SupplierRow>[] {
   return [
@@ -155,7 +157,12 @@ function supplierColumns(only: PeriodFilter | null): Column<SupplierRow>[] {
       render: (r) => (r.cancelled_on ? (
         <>
           <span className={r.a1 > 0 ? "font-semibold text-rose-700 dark:text-rose-400" : "text-ink-2"}>{date(r.cancelled_on)}</span>
-          {r.a1 > 0 && <div className="text-xs text-rose-700 dark:text-rose-400">{count(r.a1)} {r.a1 === 1 ? "bill" : "bills"} on or after it</div>}
+          {r.a1 > 0 && (
+            <div className="text-xs text-rose-700 dark:text-rose-400">
+              {count(r.a1)} {r.a1 === 1 ? "bill" : "bills"} on or after it
+              {!!r.a1_explained && <span className="text-accent"> · {count(r.a1_explained)} explained</span>}
+            </div>
+          )}
           {!!r.a1_unknown && <div className="text-xs text-amber-700 dark:text-amber-400">{count(r.a1_unknown)} {r.a1_unknown === 1 ? "bill" : "bills"}: cannot be told</div>}
           {!r.a1 && !r.a1_unknown && <div className="text-xs text-ink-3">after every bill</div>}
         </>
@@ -164,7 +171,17 @@ function supplierColumns(only: PeriodFilter | null): Column<SupplierRow>[] {
     { key: "a1", label: "Bills after cancellation", amount: true, value: (r) => r.a1, hidden: true },
     // "Not known" sorts as -1, below 0; the total counts only what is known.
     { key: "not_in_gstr1", label: "Not in its GSTR-1", amount: true, value: (r) => r.not_in_gstr1 ?? -1, csv: (r) => r.not_in_gstr1 ?? "not known", render: (r) => known(r.not_in_gstr1), total: (rows) => knownTotal(rows, (r) => r.not_in_gstr1) },
-    { key: "gstr3b_not_filed", label: "GSTR-3B not filed", amount: true, value: (r) => r.gstr3b_not_filed ?? -1, csv: (r) => r.gstr3b_not_filed ?? "not known", render: (r) => known(r.gstr3b_not_filed), total: (rows) => knownTotal(rows, (r) => r.gstr3b_not_filed) },
+    { key: "gstr3b_not_filed", label: "GSTR-3B not filed", amount: true, value: (r) => r.gstr3b_not_filed ?? -1, csv: (r) => r.gstr3b_not_filed ?? "not known", render: (r) => (
+        <>
+          {known(r.gstr3b_not_filed)}
+          {r.gstr3b_not_filed != null && !!r.gstr3b_not_known && (
+            <div className="text-[11px] text-amber-700 dark:text-amber-400" title="Periods GSTR-2A was not downloaded late enough to judge">
+              + {count(r.gstr3b_not_known)} not known
+            </div>
+          )}
+        </>
+      ),
+      total: (rows) => knownTotal(rows, (r) => r.gstr3b_not_filed) },
     { key: "not_known", label: "Not settled yet", amount: true, value: (r) => r.not_known ?? -1, csv: (r) => r.not_known ?? "not known", render: (r) => (r.not_known == null ? known(null) : <span className={r.not_known ? "text-amber-700 dark:text-amber-400" : "text-ink-3"}>{count(r.not_known)}</span>), total: (rows) => knownTotal(rows, (r) => r.not_known) },
     { key: "state", label: "State", value: (r) => STATE_LABEL[r.state] ?? r.state, render: (r) => <Badge tone={STATE_TONE[r.state] ?? "muted"}>{STATE_LABEL[r.state] ?? r.state}</Badge> },
   ];

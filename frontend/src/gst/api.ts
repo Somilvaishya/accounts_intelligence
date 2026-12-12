@@ -71,6 +71,8 @@ export interface MissingItem {
   period: string | null;
   message: string;
   action: string;
+  /** D2: the return whose filing status is not known, "GSTR-3B" or "GSTR-1". */
+  return_type?: string;
 }
 
 export interface GstinOverview extends GstinRef {
@@ -81,6 +83,8 @@ export interface GstinOverview extends GstinRef {
   last_pull: string | null;
   last_pull_result: string | null;
   last_ims_received: string | null;
+  /** When portal data was last downloaded, by the pull or by India Compliance's own screens. */
+  last_download?: string | null;
 }
 
 /** A GSTIN of another PAN on a company address: not counted as the company's. */
@@ -246,6 +250,8 @@ export interface RedItem {
   action: string;
   explained: boolean;
   review: string | null;
+  /** R15: a bill posted before the GST start period (not on the Claims page): claimed or not is not known. */
+  before_start?: boolean;
 }
 
 export interface RedBucket extends Heads {
@@ -277,8 +283,9 @@ export interface PortalMonth {
   period: string;
   /** The GSTR-3B period the month is filed in: a quarterly filer's quarter-end month. */
   return_period?: string;
-  gstr2b: "downloaded" | "no data" | "missing" | "not due";
-  gstr3b: "filed" | "not verified" | "unknown" | "not due";
+  gstr2b: "downloaded" | "no data" | "missing" | "not due" | (string & {});
+  /** "not filed": known not filed after its due date (checked since); "unknown": not checked since. */
+  gstr3b: "filed" | "not verified" | "unknown" | "not due" | "not filed" | (string & {});
   /** The filed-period record's status, if there is one. */
   figures: string | null;
   missing: string[];
@@ -291,6 +298,8 @@ export interface PortalStatus extends GstinRef {
   last_pull_result: string | null;
   last_ims_received: string | null;
   last_ims_upload: string | null;
+  /** When portal data was last downloaded, by the pull or by India Compliance's own screens. */
+  last_download?: string | null;
   months: PortalMonth[];
   items: MissingItem[];
 }
@@ -349,6 +358,10 @@ export interface NextAction {
   due_date?: string | null;
   /** Its due date has passed. */
   overdue?: boolean;
+  /** A return past its due date whose filing status was not checked since. */
+  status_unknown?: boolean;
+  /** The step's number in Month close. */
+  number?: number;
 }
 
 /** One reason GST is not in order, with the screen that deals with it. */
@@ -789,6 +802,10 @@ export interface SupplierRow {
   a1: number;
   /** Bills whose date against the cancellation cannot be told. */
   a1_unknown?: number | null;
+  /** A1 bills an explanation covers. */
+  a1_explained?: number;
+  /** GSTR-3B periods GSTR-2A was not downloaded late enough to judge: not known, never fine. */
+  gstr3b_not_known?: number | null;
   /** null when GSTR-2A is off: not known. */
   not_in_gstr1: number | null;
   gstr3b_not_filed: number | null;
@@ -798,8 +815,10 @@ export interface SupplierRow {
   /** The GSTR-3B periods of its bills from a cancelled GSTIN (A1, red or amber), oldest first: the periods Month
    * close counts them in. */
   periods?: string[];
-  /** Its bills from a cancelled GSTIN per GSTR-3B period: what Month close counts for the period. */
+  /** Its bills from a cancelled GSTIN per GSTR-3B period. */
   bills_by_period?: Record<string, number>;
+  /** Those of them not explained, per period: what Month close counts for the period. */
+  open_by_period?: Record<string, number>;
 }
 
 export interface Suppliers {
@@ -832,6 +851,8 @@ export interface Annual {
   tables: Record<string, AnnualLine[]>;
   gstr9c: Record<string, AnnualLine[]>;
   checks: RedItem[];
+  /** Every check of the year: differs (an issue is raised), ok, or not known with why. */
+  check_states?: { code: string; check: string; state: "ok" | "differs" | "not known" | (string & {}); why: string | null }[];
   complete: boolean;
   /** What the year is missing, in words: months or returns not filed or not downloaded. */
   missing: string[];

@@ -10,20 +10,22 @@ import {
   authenticateOtp, getPortal, pullNow, regenerate2b, requestOtp, type MissingItem, type PortalMonth, type PortalStatus,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
-import { BADGE, HELP, PERIOD_TONE, codeOrder, codeTitle, periodLabel, pullsOn, quarter, type Tone } from "../../gst/format";
+import { BADGE, HELP, PERIOD_TONE, codeOrder, codeTitle, lookup, periodLabel, pullsOn, quarter, type Tone } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodeTag, CodedText, PullsOff } from "../../gst/hints";
 import { Badge, Dialog, ErrorText, GstinPicker, PageHead, PeriodChip, usePeriodFilter, type PeriodFilter } from "../../gst/ui";
 
 type Dialogs = { kind: "pull" | "regenerate" | "otp"; gstin: PortalStatus };
 
-const TWO_B: Record<PortalMonth["gstr2b"], [Tone | "none", string]> = {
+// Keyed by the server's value; read through lookup(), so a value a newer server adds shows as itself.
+const TWO_B: Record<string, [Tone | "none", string]> = {
   downloaded: ["good", "Downloaded"],
   "no data": ["muted", "No data"],
   missing: ["bad", "Missing"],
   "not due": ["none", "Not due"],
 };
-const THREE_B: Record<PortalMonth["gstr3b"], [Tone | "none", string]> = {
+const THREE_B: Record<string, [Tone | "none", string]> = {
+  "not filed": ["bad", "Not filed"],
   filed: ["good", "Filed"],
   "not verified": ["warn", "No ARN"],
   unknown: ["warn", "Not known"],
@@ -116,8 +118,12 @@ function GstinCard({ data, shell, only, onDialog }: { data: PortalStatus; shell:
         )}
       </div>
 
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 border-b border-line px-4 py-3 text-sm md:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 border-b border-line px-4 py-3 text-sm md:grid-cols-5">
         <Stamp label="Last pull" value={ago(data.last_pull)} title={data.last_pull} caption={data.last_pull_result} />
+        {data.last_download !== undefined && (
+          <Stamp label="Last download" value={ago(data.last_download)} title={data.last_download}
+            caption="by the pull or in India Compliance's own screens" />
+        )}
         <Stamp label="IMS received" value={ago(data.last_ims_received)} title={data.last_ims_received} />
         <Stamp label="IMS uploaded" value={ago(data.last_ims_upload)} title={data.last_ims_upload} />
         <Stamp label={only.period ? `Missing · ${only.label}` : "Missing"} value={String(items.length)} tone={items.length ? "bad" : "good"} />
@@ -143,7 +149,7 @@ function Stamp({ label, value, title, caption, tone }: { label: string; value: s
 function Cell({ tone, label, title }: { tone: Tone | "none"; label: string; title?: string }) {
   if (tone === "none") return <span className="block text-center text-[11px] text-ink-3/60" title={title ?? label}>·</span>;
   return (
-    <span title={title ?? label} className={`block whitespace-nowrap rounded px-1.5 py-1 text-center text-[11px] font-medium ring-1 ring-inset ${BADGE[tone]}`}>
+    <span title={title ?? label} className={`block whitespace-nowrap rounded px-1.5 py-1 text-center text-[11px] font-medium ring-1 ring-inset ${BADGE[tone] ?? BADGE.muted}`}>
       {label}
     </span>
   );
@@ -163,13 +169,13 @@ function Matrix({ months }: { months: PortalMonth[] }) {
         <tbody className="divide-y divide-line">
           <tr>
             <td className="sticky left-0 bg-surface px-4 py-2 text-ink-2">GSTR-2B</td>
-            {shown.map((m) => <td key={m.period} className="px-1.5 py-1.5"><Cell tone={TWO_B[m.gstr2b][0]} label={TWO_B[m.gstr2b][1]} /></td>)}
+            {shown.map((m) => <td key={m.period} className="px-1.5 py-1.5"><Cell tone={lookup(TWO_B, m.gstr2b)[0]} label={lookup(TWO_B, m.gstr2b)[1]} /></td>)}
           </tr>
           <tr>
             <td className="sticky left-0 bg-surface px-4 py-2 text-ink-2">GSTR-3B</td>
             {shown.map((m) => (
               <td key={m.period} className="px-1.5 py-1.5">
-                <Cell tone={THREE_B[m.gstr3b][0]} label={THREE_B[m.gstr3b][1]}
+                <Cell tone={lookup(THREE_B, m.gstr3b)[0]} label={lookup(THREE_B, m.gstr3b)[1]}
                   title={[m.return_period && m.return_period !== m.period ? `Filed in the quarter's GSTR-3B, ${quarter(m.return_period).label}` : "",
                     m.gstr3b === "not verified" ? "Marked filed without an ARN" : "",
                     m.gstr3b === "unknown" ? HELP["Status not known"] : ""].filter(Boolean).join(". ") || undefined} />

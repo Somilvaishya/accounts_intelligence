@@ -91,7 +91,8 @@ export default function Overview() {
       {one && (
         <p className="text-xs text-ink-3">
           Portal session {one.session_valid ? "valid" : "expired or missing"} · last pull {ago(one.last_pull)}
-          {one.last_pull_result ? ` (${one.last_pull_result})` : ""} · IMS last received {ago(one.last_ims_received)}
+          {one.last_pull_result ? ` (${one.last_pull_result})` : ""}
+          {one.last_download !== undefined && <> · last download {ago(one.last_download)}</>} · IMS last received {ago(one.last_ims_received)}
         </p>
       )}
     </div>
@@ -171,8 +172,8 @@ function IssueTiles({ shell, gstin, red, missing }: { shell: GstShell; gstin: st
   const issues = (extra: Record<string, string>) => shell.link("/gst/issues", { ...extra, gstin: gstin || undefined });
   return (
     <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-      <CountCard label="Red · open periods" value={red.current} to={issues({ show: "current" })} tone="bad" caption="fix before filing" />
-      <CountCard label="Red · filed periods" value={red.earlier} to={issues({ show: "earlier" })} tone="bad" caption="needs a correction" />
+      <CountCard label="Red · open periods" value={red.current} to={issues({ show: "current" })} tone="bad" caption="unexplained red only: fix before filing" />
+      <CountCard label="Red · filed periods" value={red.earlier} to={issues({ show: "earlier" })} tone="bad" caption="unexplained red only: needs a correction" />
       <CountCard label="Amber" value={red.amber} to={issues({ show: "amber" })} tone="warn" caption="look at soon" />
       <CountCard label="Explained" value={red.explained} to={issues({ show: "explained" })} tone="explained" caption="still listed, not cleared" />
       <CountCard label="Missing data" value={missing} to={issues({ area: "data" })} tone="bad" caption="portal data not in yet" />

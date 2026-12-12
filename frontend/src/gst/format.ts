@@ -147,11 +147,14 @@ export const STATE_LABEL: Record<StepState, string> = {
 
 /** A return step (GSTR-1, GSTR-3B) whose filing status was not checked since its due date: the server marks it
  * "missing" with the detail "Filing status not checked since …". Shown amber as "Status not known", never late. */
-export const statusUnknownStep = (s: { key: string; state: StepState; detail: string | null }) =>
-  s.state === "missing" && (s.key === "gstr1" || s.key === "filed") && /^Filing status not checked/.test(s.detail ?? "");
+export const statusUnknownStep = (s: { key: string; state: StepState; detail: string | null; status_unknown?: boolean }) =>
+  s.status_unknown ?? (s.state === "missing" && (s.key === "gstr1" || s.key === "filed") && /^Filing status (not|never) checked/.test(s.detail ?? ""));
+
+/** A label and tone for a server value: the map's, else the value itself, muted (a value a newer server adds). */
+export const lookup = (map: Record<string, [Tone | "none", string]>, value: string): [Tone | "none", string] => map[value] ?? ["muted", value];
 
 /** A step's state badge: its label and tone. */
-export function stepBadge(s: { key: string; state: StepState; detail: string | null }): [string, Tone] {
+export function stepBadge(s: { key: string; state: StepState; detail: string | null; status_unknown?: boolean }): [string, Tone] {
   if (statusUnknownStep(s)) return [STATUS_UNKNOWN, "warn"];
   return [STATE_LABEL[s.state] ?? s.state, STATE_TONE[s.state] ?? "muted"];
 }

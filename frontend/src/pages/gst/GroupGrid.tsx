@@ -88,7 +88,7 @@ export default function GroupGrid() {
         <>
           <div className="flex flex-wrap items-center gap-3 text-xs text-ink-2">
             {(["ok", "amber", "red", "missing"] as const).map((s) => (
-              <span key={s} className="flex items-center gap-1.5"><span className={`inline-block h-3.5 w-5 rounded ${STYLE[s]}`} /> {LABEL[s]}</span>
+              <span key={s} className="flex items-center gap-1.5"><span className={`inline-block h-3.5 w-5 rounded ${STYLE[s]}`} /> {LABEL[s] ?? s}</span>
             ))}
             <span className="flex items-center gap-1.5"><span className="inline-block h-3.5 w-5 rounded border border-dashed border-line" /> Nothing that month</span>
           </div>
@@ -162,7 +162,7 @@ function CellChip({ cell, href, strong, returns }: { cell: GridCell | null; href
     .filter(([, n]) => n.red || n.amber || n.explained)
     .map(([a, n]) => `${AREA_LABEL[a] ?? a}: red ${n.red} · amber ${n.amber}${n.explained ? ` · explained ${n.explained}` : ""}`);
   const title = [
-    `${periodLabel(cell.period)}: ${LABEL[cell.status]}`,
+    `${periodLabel(cell.period)}: ${LABEL[cell.status] ?? cell.status}`,
     `red ${cell.red} · amber ${cell.amber} · data missing ${cell.missing}`,
     ...areaLines,
     ...(cell.gstr1 || cell.gstr3b ? [`GSTR-1 ${cell.gstr1 ?? "—"} · GSTR-3B ${cell.gstr3b ?? "—"}`] : []),
@@ -170,7 +170,7 @@ function CellChip({ cell, href, strong, returns }: { cell: GridCell | null; href
     `unclaimed ${count(cell.unclaimed.count)} bills, ${rupees(taxOf(cell.unclaimed))}`,
   ].join("\n");
   const text = cell.status === "red" ? cell.red : cell.status === "amber" ? cell.amber : cell.status === "missing" ? "?" : "";
-  const className = `flex h-7 items-center justify-center rounded text-xs tabular-nums ${strong ? "font-bold" : "font-medium"} ${STYLE[cell.status]}`;
+  const className = `flex h-7 items-center justify-center rounded text-xs tabular-nums ${strong ? "font-bold" : "font-medium"} ${STYLE[cell.status] ?? STYLE.none}`;
   return (
     <>
       {href ? (
