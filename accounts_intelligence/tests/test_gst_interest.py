@@ -154,3 +154,52 @@ class TestLateFeeAndInterest(LiabilityCase):
 		[item] = self.found("L3")
 		self.assertTrue(item["explained"])
 		self.assertEqual(len([i for i in issues.items(COMPANY_GSTIN) if i["code"] == "L3"]), 1)
+
+	# round 3, R2: interest of a return paid in a later one ---------------------------------------
+	DEC = "122026"
+
+	def late_nov_then_dec(self, dec_interest=None, dec_figures=True):
+		"""November filed 30 days late with nothing paid for its interest (CGST / SGST 1,479.45 due), December filed in
+		time paying dec_interest in its 6.1 (the portal puts the interest of a late return in the next one's 5.1)."""
+		self.sale(posting_date="2026-11-10")
+		self.file_3b(filing_date="2027-01-19")
+		data = self.filed_from_books(late_fee={"cgst": 750, "sgst": 750})
+		data["tx_pmt"]["pdcash"][0].update(cpd=100000, spd=100000)
+		self.store(data)
+		self.file_3b(self.DEC, filing_date="2027-01-20")
+		if dec_figures:
+			self.store(self.filed_from_books(self.DEC, interest=dec_interest), self.DEC)
+
+	def test_interest_paid_in_a_later_return_settles_the_earlier_one(self):
+		self.late_nov_then_dec(dec_interest={"cgst": 1479.45, "sgst": 1479.45})
+		value = gstr3b.row_of(COMPANY_GSTIN, PERIOD)["interest"]
+		self.assertEqual(value["state"], "ok")
+		self.assertEqual(value["paid"], heads())  # paid in November's own 6.1: nothing
+		self.assertEqual(value["settled"], heads(0, 1479.45, 1479.45))
+		self.assertEqual(value["settled_in"], [self.DEC])
+		self.assertNotEqual(gstr3b.row_of(COMPANY_GSTIN, PERIOD)["status"], "Differs")
+		self.assertEqual(self.found("L3"), [])
+		self.assertEqual(self.found("L3", self.DEC), [])  # December's payment is not December's own interest
+
+	def test_interest_paid_short_across_later_returns_is_red_for_the_rest(self):
+		self.late_nov_then_dec(dec_interest={"cgst": 1000, "sgst": 1479.45})
+		value = gstr3b.row_of(COMPANY_GSTIN, PERIOD)["interest"]
+		self.assertEqual((value["state"], value["settled"]), ("short", heads(0, 1000, 1479.45)))
+		[item] = self.found("L3")
+		self.assertEqual((item["severity"], item["amounts"]), ("red", heads(0, 479.45, 0)))
+		self.assertIn("paid against it ₹2,479.45 (in GSTR-3B 122026)", item["message"])
+
+	def test_interest_of_the_latest_filed_return_is_amber_until_the_next_one(self):
+		"""Nothing filed after it yet: the portal puts its interest in the next return's 5.1."""
+		self.test_l3_interest_paid_short()
+		[item] = self.found("L3")
+		self.assertEqual(item["severity"], "amber")
+		self.assertIn("pay it with the next GSTR-3B", item["action"])
+
+	def test_a_later_return_whose_payment_is_not_known_leaves_the_interest_not_known(self):
+		self.late_nov_then_dec(dec_figures=False)
+		value = gstr3b.row_of(COMPANY_GSTIN, PERIOD)["interest"]
+		self.assertEqual(value["state"], "cannot compute")
+		self.assertIn("GSTR-3B 122026", value["why"])
+		self.assertEqual(value["due"], heads(0, 1479.45, 1479.45))  # what is due is still shown
+		self.assertEqual(self.found("L3"), [])

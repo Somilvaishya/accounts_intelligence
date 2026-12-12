@@ -12,7 +12,10 @@ Act or on cess.
 
 Paid: what 6.1 shows paid in cash for interest and late fee; for the late fee, 5.1 when 6.1 cannot be read. A
 figure that cannot be worked out is never shown as zero: the state is "cannot compute" and "why" names the
-missing input. L3 / L4: interest / late fee due more than paid by the tolerance on a head.
+missing input. L3 / L4: interest / late fee due more than paid by the tolerance on a head. Interest is set against
+what this return and the GSTIN's later returns paid, oldest interest due first (settlement: the portal puts the
+interest of a late return in the next one's 5.1); a return with interest left and no return filed after it yet is
+amber (it is paid with the next one), and one whose later return's 6.1 is not here cannot be judged.
 
 The turnover band: Accounts Intelligence Settings' band; else India Compliance's Turnover Records of the preceding
 financial year when they cover the state of every company GSTIN (summed); else none, and a late fee whose cap
@@ -216,6 +219,115 @@ def late_fee_of(gstin: str, period: str, filed: dict, days: int | None) -> dict:
 	return _judge(due, paid, why_paid)
 
 
+def _filed_returns(gstin: str) -> list[tuple[str, dict | None, dict | None]]:
+	"""[(period, interest due, interest paid in cash)] of every filed GSTR-3B of the GSTIN from the start period, oldest
+	first; due None when it cannot be worked out, paid None when the return's 6.1 is not here."""
+	from accounts_intelligence.gst import due as due_dates
+	from accounts_intelligence.gst import tieout
+	from accounts_intelligence.gst.liability import RETURN_TYPE, gstr3b
+
+	start = periods.key(gst.start_period())
+	filed = sorted(
+		(
+			p
+			for p in periods.filed_periods(gstin)
+			if periods.is_valid(p) and periods.key(p) >= start and periods.return_period(gstin, p) == p
+		),
+		key=periods.key,
+	)
+	if not filed:
+		return []
+	raws = {
+		r.period: r.filed_json
+		for r in frappe.get_all(
+			tieout.DOCTYPE, filters={"gstin": gstin, "period": ["in", filed]}, fields=["period", "filed_json"]
+		)
+	}
+	hands = {
+		r.period: r.hand_tables
+		for r in frappe.get_all(
+			gstr3b.DOCTYPE,
+			filters={"gstin": gstin, "return_type": RETURN_TYPE, "period": ["in", filed]},
+			fields=["period", "hand_tables"],
+		)
+	}
+	out = []
+	for period in filed:
+		tables = gstr3b.filed_tables(raws.get(period), gstr3b._json(hands.get(period)))
+		if tables is None:
+			out.append((period, None, None))
+			continue
+		filed_on = periods.filing_date(gstin, period)
+		days = max(0, (getdate(filed_on) - due_dates.gstr3b(gstin, period)).days) if filed_on else None
+		value = interest_of(tables, days)
+		out.append((period, value["due"], value["paid"]))
+	return out
+
+
+def settlement(gstin: str) -> dict:
+	"""Interest paid set against interest due across the GSTIN's filed GSTR-3Bs (round 3, R2): the portal puts the
+	interest of a return filed late in the next return's 5.1, so what a return pays in 6.1 goes to the oldest interest
+	still due, its own included, per head (an Act's interest is paid under that Act); nothing goes to a later return's
+	interest, and what is left over is for something else (interest on a reversal, of a period before the start).
+	{period: {"left", "settled", "settled_in", "unknown_in", "later_filed"}} of each return with interest due."""
+	cache = periods._cache()
+	key = ("interest_settlement", gstin)
+	if cache is not None and key in cache:
+		return cache[key]
+	tolerance = gst.tolerance()
+	queue, out = [], {}
+	for period, due, paid in _filed_returns(gstin):
+		for entry in queue:
+			entry["later_filed"] = True
+		if due is not None and any(flt(due[h]) for h in HEADS):
+			entry = {"left": dict(due), "settled": zero(), "settled_in": [], "unknown_in": None, "later_filed": False}
+			queue.append(entry)
+			out[period] = entry
+		if paid is None:
+			for entry in queue:
+				if entry["unknown_in"] is None and any(flt(entry["left"][h]) >= tolerance for h in HEADS):
+					entry["unknown_in"] = period
+			continue
+		for head in HEADS:
+			amount = flt(paid[head], 2)
+			for entry in queue:
+				if amount <= 0:
+					break
+				take = flt(min(flt(entry["left"][head]), amount), 2)
+				if take <= 0:
+					continue
+				entry["left"][head] = flt(entry["left"][head] - take, 2)
+				entry["settled"][head] = flt(entry["settled"][head] + take, 2)
+				amount = flt(amount - take, 2)
+				if period not in entry["settled_in"]:
+					entry["settled_in"].append(period)
+	if cache is not None:
+		cache[key] = out
+	return out
+
+
+def _settle(gstin: str, period: str, value: dict) -> dict:
+	"""The interest of a filed return judged against what was paid for it in it and in the returns after it."""
+	entry = settlement(gstin).get(period)
+	settled = dict(entry["settled"]) if entry else zero()
+	value.update(
+		settled=settled,
+		settled_in=list(entry["settled_in"]) if entry else [],
+		later_filed=bool(entry and entry["later_filed"]),
+	)
+	if not any(flt(value["due"][h]) - flt(settled[h]) >= gst.tolerance() for h in HEADS):
+		value.update(state=OK, why=None)
+	elif entry and entry["unknown_in"]:
+		value.update(
+			state=CANNOT,
+			why=f"Interest paid in GSTR-3B {entry['unknown_in']} is not known (its 6.1 is not here): the interest of "
+			"this return may have been paid there.",
+		)
+	else:
+		value.update(state=SHORT, why=None)
+	return value
+
+
 def dues(gstin: str, period: str, filed: dict | None, due_on, filed_on, day=None) -> tuple:
 	"""(interest, late fee, 5.1 books {interest, late_fee} or None) of a filed period; all None without filed
 	figures."""
@@ -223,6 +335,8 @@ def dues(gstin: str, period: str, filed: dict | None, due_on, filed_on, day=None
 		return None, None, None
 	days = max(0, (getdate(filed_on) - getdate(due_on)).days) if filed_on else None
 	interest = interest_of(filed, days)
+	if interest["state"] in (OK, SHORT):
+		interest = _settle(gstin, period, interest)
 	late_fee = late_fee_of(gstin, period, filed, days)
 	gstr1 = gstr1_late_fee(gstin, period, filed)
 	if gstr1:
@@ -244,17 +358,33 @@ def issues_of(gstin: str, period: str, row: dict, reference: tuple[str, str]) ->
 		value = row.get(key)
 		if not value or value["state"] != SHORT:
 			continue
-		short = {h: flt(max(flt(value["due"][h]) - flt(value["paid"][h]), 0), 2) for h in HEADS}
+		# interest: what this return and the ones after it paid against it (settlement); late fee: its own 6.1 / 5.1
+		paid = value.get("settled") or value["paid"]
+		short = {h: flt(max(flt(value["due"][h]) - flt(paid[h]), 0), 2) for h in HEADS}
 		total = sum(short.values())
+		severity, action = "red", (
+			"Pay the difference with the next GSTR-3B (5.1 / 6.1), or explain it (for example, a due date "
+			"extended by notification: set it on the period)."
+		)
+		if code == "L3":
+			where = f" (in GSTR-3B {', '.join(value['settled_in'])})" if value.get("settled_in") else ""
+			paid_text = f"paid against it {gst.money(sum(paid.values()))}{where}"
+			if not value.get("later_filed"):
+				# the portal puts the interest of a late return in the next return's 5.1: none is filed yet
+				severity = "amber"
+				action = (
+					"No GSTR-3B is filed after this one yet: pay it with the next GSTR-3B (the portal puts it in 5.1), "
+					"or explain it (for example, a due date extended by notification: set it on the period)."
+				)
+		else:
+			paid_text = f"paid {gst.money(sum(paid.values()))}"
 		out.append(
 			issue(
 				code, gstin, period,
 				f"GSTR-3B {period} of {gstin} was filed {row['days_late']} days late: {LABELS[code].lower()} due "
-				f"{gst.money(sum(value['due'].values()))}, paid {gst.money(sum(value['paid'].values()))} (short {gst.money(total)}).",
-				"Pay the difference with the next GSTR-3B (5.1 / 6.1), or explain it (for example, a due date "
-				"extended by notification: set it on the period).",
-				section="earlier", reference_doctype=reference[0], reference_name=reference[1], amounts=short,
-				due=value["due"], paid=value["paid"],
+				f"{gst.money(sum(value['due'].values()))}, {paid_text} (short {gst.money(total)}).",
+				action, severity=severity, section="earlier", reference_doctype=reference[0],
+				reference_name=reference[1], amounts=short, due=value["due"], paid=paid,
 			)
 		)  # fmt: skip
 	return out
