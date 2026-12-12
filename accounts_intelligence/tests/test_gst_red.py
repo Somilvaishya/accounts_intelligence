@@ -216,9 +216,16 @@ class TestRed(GSTTestCase):
 			is_in_state_rcm=1,
 			bill_date="2025-04-10",
 		)
+		lost = self.one("R15", old.name, today="2026-12-11")
+		self.assertEqual(lost["severity"], "red")  # deadline 30 Nov 2026 passed
+		self.assertIn("its ITC is lost", lost["message"])
+		# round 3, B5: never a claim deadline in the past
 		self.assertEqual(
-			self.one("R15", old.name, today="2026-12-11")["severity"], "red"
-		)  # deadline 112026 passed
+			lost["action"],
+			f"Mark {old.name} not claimable (Section 16(4) passed) by explaining this issue, or record why its ITC is "
+			"not lost.",
+		)
+		self.assertNotIn("Claim", lost["action"])
 		recent = self.make_pi(
 			supplier="_Test Unregistered Supplier",
 			is_reverse_charge=1,
@@ -226,9 +233,9 @@ class TestRed(GSTTestCase):
 			bill_date="2026-12-01",
 		)
 		self.assertEqual(self.find("R15", recent.name, today="2026-12-11"), [])
-		self.assertEqual(
-			self.one("R15", recent.name, today="2027-11-15")["severity"], "amber"
-		)  # deadline 112027
+		near = self.one("R15", recent.name, today="2027-11-15")
+		self.assertEqual(near["severity"], "amber")  # deadline 30 Nov 2027
+		self.assertIn("by 30 Nov 2027", near["action"])
 
 	def test_r16_locked_period_drift(self):
 		bill, _ = self.claimed()

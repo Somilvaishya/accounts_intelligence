@@ -308,15 +308,20 @@ def _section_16_4(ctx, doctype, name, row) -> list[dict]:
 	if ctx.today > deadline:
 		severity = "red"
 		message = f"{name} is unclaimed and past its Section 16(4) limit ({when}): its ITC is lost."
+		# never a claim deadline in the past: the claim cannot be made any more
+		action = (
+			f"Mark {name} not claimable (Section 16(4) passed) by explaining this issue, or record why its ITC is not "
+			"lost."
+		)
 	else:
 		if ctx.today < add_days(deadline, -ctx.amber_days):
 			return []
 		severity = "amber"
 		message = f"{name} is unclaimed; its Section 16(4) limit is {when} (GSTR-3B {last} at the latest)."
+		action = f"Claim {name} in GSTR-3B {last} filed by {when}, or record why not."
 	return [
 		_item(
-			ctx, "R15", row.company_gstin, last, doctype, name, message,
-			f"Claim {name} in GSTR-3B {last} filed by {when}, or record why not.",
+			ctx, "R15", row.company_gstin, last, doctype, name, message, action,
 			bill=name, amounts=row.itc, severity=severity,
 		)
 	]  # fmt: skip
