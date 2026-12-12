@@ -87,6 +87,19 @@ class TestSuppliersRound3(SupplierCase):
 		self.assertEqual(row["bills_by_period"], {"062026": 1})
 
 
+	def test_rows_carry_the_supplier_name(self):
+		"""Round 3, B9: a supplier row names the supplier (the Supplier's name; a supplier seen only on the portal: its
+		name on the supplier document)."""
+		bill = self.bill()
+		_data, row = self.row()
+		self.assertEqual(row["supplier_name"], frappe.db.get_value("Supplier", bill.supplier, "supplier_name"))
+		frappe.db.delete("Purchase Invoice", {"name": bill.name})
+		self.from_2a(supplier_name="Portal Only Traders", gstr_3b_filled=0)
+		self.log("052026", "2026-08-01")  # after the supplier's GSTR-3B for May could be due (24 Jul)
+		_data, row = self.row()
+		self.assertEqual(row["supplier_name"], "Portal Only Traders")
+
+
 class TestSuppliers(SupplierCase):
 	def test_a1_gstin_cancelled_on_or_before_the_invoice_date(self):
 		bill = self.bill()

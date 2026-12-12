@@ -12,7 +12,7 @@ from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN, this_period
 from accounts_intelligence.tests.test_gst_gstr3b import NOV, PERIOD, LiabilityCase
 from accounts_intelligence.tests.test_gst_retsum import heads
 
-PREPARE_KEYS = {"gstin", "period", "3.1", "3.1.1", "3.2", "4", "5", "6.1", "notes"}
+PREPARE_KEYS = {"gstin", "period", "3.1", "3.1.1", "3.2", "4", "5", "6.1", "notes", "warnings"}
 
 
 class TestUseCredit(LiabilityCase):
@@ -56,6 +56,39 @@ class TestPrepare(LiabilityCase):
 		self.assertEqual(pay["itc_available"], figures["4"]["C"])  # no opening: this return's 4(C) only
 		self.assertTrue(any("4(C) only" in n for n in figures["notes"]))
 		self.assertEqual(pay["cash"]["rcm"], pay["liability"]["rcm"])  # reverse charge in cash only
+
+	def test_warnings_above_the_figures_to_file(self):
+		"""Round 3, B9: what the return would leave out: reversals due to book in it, bills ready for it and not claimed,
+		bills missed in a filed return that can be claimed late in it."""
+		from accounts_intelligence.gst import cache, reversal
+
+		period = this_period()
+		row = lambda kind, **extra: {"name": "PINV-X", "gstin": COMPANY_GSTIN, "ready_kind": kind, "ready_for": period,  # noqa: E731
+									 "late_ok": False, "late_period": None, "igst": 0, "cgst": 9, "sgst": 9, "cess": 0,
+									 **extra}  # fmt: skip
+		rows = [row("open"), row("open"), row("filed", ready_for="102026", late_ok=True, late_period=period)]
+		due = {"code": "V1", "area": "reversal", "severity": "red", "gstin": COMPANY_GSTIN, "period": period,
+			   "message": "V1", "action": "V1", "reversal_due": True, "reference_doctype": "Purchase Invoice",
+			   "reference_name": "PINV-V1", "amounts": {"igst": 0, "cgst": 1000, "sgst": 1000, "cess": 0}}  # fmt: skip
+		with (
+			patch.object(cache, "claims", return_value={"rows": rows}),
+			patch.object(reversal, "issue_sources", return_value=[lambda gstin=None, today=None: [due]]),
+		):
+			warnings = api.gstr3b_prepare(COMPANY_GSTIN, period)["warnings"]
+		own = {"gstin": COMPANY_GSTIN, "period": period}
+		self.assertEqual(
+			warnings,
+			[
+				{"text": "1 reversal to book in this return (V1): ₹2,000.00.",
+				 "link": {"page": "reversals", "params": {**own, "state": "due"}}},
+				{"text": "2 bills ready for this return are not claimed: ITC ₹36.00.",
+				 "link": {"page": "claims", "params": {**own, "tab": "ready", "to": period}}},
+				{"text": "1 bill missed in a filed return can be claimed late in this return.",
+				 "link": {"page": "claims", "params": {**own, "tab": "missed", "to": period}}},
+			],
+		)  # fmt: skip
+		with patch.object(cache, "claims", return_value={"rows": []}), patch.object(reversal, "issue_sources", return_value=[]):
+			self.assertEqual(api.gstr3b_prepare(COMPANY_GSTIN, period)["warnings"], [])
 
 	def test_credit_ledger_balance_counts_once_the_opening_is_entered(self):
 		ledger.set_opening(COMPANY_GSTIN, heads(0, 5, 5))

@@ -615,7 +615,7 @@ def gstr3b_prepare(gstin: str, period: str) -> dict:
 	_period_arg(period)
 	from accounts_intelligence.gst.liability import gstr3b
 
-	return gstr3b.prepare(gstin, period)
+	return gstr3b.prepare(gstin, period, with_warnings=True)
 
 
 @frappe.whitelist(methods=["GET"])

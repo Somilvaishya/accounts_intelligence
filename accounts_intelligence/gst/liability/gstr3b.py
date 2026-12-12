@@ -836,9 +836,44 @@ def _last_closing(gstin: str, period: str) -> tuple[dict | None, str | None]:
 	return rows[-1]["closing"], None
 
 
-def prepare(gstin: str, period: str) -> dict:
+def warnings(gstin: str, period: str) -> list[dict]:
+	"""What the return of period would leave out, above its figures to file (round 3): reversals due to book in it
+	(close step 6's: due in it, or in a filed / locked return before it), bills ready for it and not claimed, bills
+	missed in a filed return that can be claimed late in it. Each {text, link}."""
+	from accounts_intelligence.gst import cache, close
+
+	own = {"gstin": gstin, "period": period}
+	found = []
+	reversals = [r for r in close._reversals(gstin, cache.issues(gstin)) if r["period"] == period]
+	if reversals:
+		codes = ", ".join(sorted({r["code"] for r in reversals}))
+		amount = sum(flt(r["amounts"].get(h)) for r in reversals for h in HEADS)
+		found.append({
+			"text": f"{close._plural(len(reversals), 'reversal')} to book in this return ({codes}): {gst.money(amount)}.",
+			"link": {"page": "reversals", "params": {**own, "state": "due"}},
+		})  # fmt: skip
+	rows = cache.claims("Unclaimed", gstin)["rows"]
+	ready = [r for r in rows if r["ready_kind"] == "open" and r["ready_for"] == period]
+	if ready:
+		itc = sum(flt(r[h]) for r in ready for h in HEADS)
+		verb = "is" if len(ready) == 1 else "are"
+		found.append({
+			"text": f"{close._plural(len(ready), 'bill')} ready for this return {verb} not claimed: ITC {gst.money(itc)}.",
+			"link": {"page": "claims", "params": {**own, "tab": "ready", "to": period}},
+		})  # fmt: skip
+	missed = [r for r in rows if r["ready_kind"] == "filed" and r["late_ok"] and r["late_period"] == period]
+	if missed:
+		found.append({
+			"text": f"{close._plural(len(missed), 'bill')} missed in a filed return can be claimed late in this return.",
+			"link": {"page": "claims", "params": {**own, "tab": "missed", "to": period}},
+		})  # fmt: skip
+	return found
+
+
+def prepare(gstin: str, period: str, with_warnings: bool = False) -> dict:
 	"""The figures to file for the GSTIN's GSTR-3B of period: 3.1, 3.1.1, 3.2 and 5 from the books (India
-	Compliance's report by posting date), Table 4 from the claim register, 6.1 from them."""
+	Compliance's report by posting date), Table 4 from the claim register, 6.1 from them; with_warnings: what the
+	return would leave out (warnings)."""
 	if not periods.is_valid(period):
 		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
 	period = periods.return_period(gstin, period)
@@ -898,4 +933,5 @@ def prepare(gstin: str, period: str) -> dict:
 			"cash": {"other": cash, "rcm": dict(liability["rcm"])},
 		},
 		"notes": notes,
+		**({"warnings": warnings(gstin, period)} if with_warnings else {}),
 	}

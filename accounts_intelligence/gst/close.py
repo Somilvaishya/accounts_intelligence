@@ -514,17 +514,22 @@ def _reversals(gstin: str, found: list[dict]) -> list[dict]:
 	(book_reversal): the due period, or when that return is filed or locked the first open one after it."""
 	from accounts_intelligence.gst.reversal import DOCTYPE, DRAFT, RULE_42, RULE_43
 
-	due = [i["period"] for i in found if i["area"] == "reversal" and i.get("reversal_due")]
-	codes = [i["code"] for i in found if i["area"] == "reversal" and i.get("reversal_due")]
+	due = [
+		(i["code"], i["period"], i.get("amounts") or {})
+		for i in found
+		if i["area"] == "reversal" and i.get("reversal_due")
+	]
 	for row in frappe.get_all(
 		DOCTYPE,
 		filters={"gstin": gstin, "rule": ["in", [RULE_42, RULE_43]], "status": DRAFT},
-		fields=["due_period"],
+		fields=["due_period", *bills.HEADS],
 	):
 		if periods.is_valid(row.due_period):
-			due.append(row.due_period)
-			codes.append("V4")
-	return [{"code": code, "due": period, "period": booked_in(gstin, period)} for code, period in zip(codes, due)]
+			due.append(("V4", row.due_period, {h: flt(row[h]) for h in bills.HEADS}))
+	return [
+		{"code": code, "due": period, "period": booked_in(gstin, period), "amounts": amounts}
+		for code, period, amounts in due
+	]
 
 
 def booked_in(gstin: str, period: str) -> str:

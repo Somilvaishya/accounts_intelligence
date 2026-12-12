@@ -267,21 +267,22 @@ def view(gstin: str | None = None, today=None) -> dict:
 		)
 	)  # fmt: skip
 
-	def row_of(supplier_gstin, supplier=None):
+	def row_of(supplier_gstin, supplier=None, supplier_name=None):
 		if supplier_gstin not in rows:
 			cancelled_on = found.cancellations.get(supplier_gstin, (None, None))[0]
 			rows[supplier_gstin] = {
-				"supplier_gstin": supplier_gstin, "supplier": supplier, "bills": 0, "claimed_tax": 0.0,
+				"supplier_gstin": supplier_gstin, "supplier": supplier, "supplier_name": None, "bills": 0, "claimed_tax": 0.0,
 				"cancelled_on": str(cancelled_on) if cancelled_on else None, "a1": 0, "a1_unknown": 0, "a1_explained": 0,
 				"not_in_gstr1": 0 if on else None, "gstr3b_not_filed": 0 if on else None, "not_known": 0 if on else None,
 				"periods": set(), "bills_by_period": {}, "open_by_period": {},
 			}  # fmt: skip
 		row = rows[supplier_gstin]
 		row["supplier"] = row["supplier"] or supplier
+		row["supplier_name"] = row["supplier_name"] or supplier_name
 		return row
 
 	for bill in found.bills:
-		row = row_of(bill.supplier_gstin, bill.supplier)
+		row = row_of(bill.supplier_gstin, bill.supplier, bill.get("supplier_name"))
 		row["bills"] += 1
 		if bill.ai_itc_status == gst.STATUS_CLAIMED:
 			row["claimed_tax"] = round(row["claimed_tax"] + sum(bill.itc.values()), 2)
@@ -300,7 +301,14 @@ def view(gstin: str | None = None, today=None) -> dict:
 			elif bill.in_gstr1 is None:
 				row["not_known"] += 1
 	for period in found.not_filed:
-		row_of(period.supplier_gstin)["gstr3b_not_filed"] += 1
+		row_of(period.supplier_gstin, supplier_name=period.supplier_name)["gstr3b_not_filed"] += 1
+	# the Supplier's own name where a bill did not carry it
+	unnamed = {r["supplier"] for r in rows.values() if r["supplier"] and not r["supplier_name"]}
+	names = dict(
+		frappe.get_all("Supplier", filters={"name": ["in", list(unnamed)]}, fields=["name", "supplier_name"], as_list=True)
+	) if unnamed else {}  # fmt: skip
+	for row in rows.values():
+		row["supplier_name"] = row["supplier_name"] or names.get(row["supplier"]) or row["supplier"]
 	for row in rows.values():
 		row["state"] = _state(row, on)
 		row["periods"] = sorted(row["periods"], key=periods.key)
