@@ -9,6 +9,7 @@ changed bill gets an Info comment, so the bill's timeline shows who claimed it a
 
 import json
 from collections import defaultdict
+from contextlib import contextmanager
 
 import frappe
 from frappe import _
@@ -54,6 +55,66 @@ def claim(doctype: str, names, period: str, source: str = gst.SOURCE_CLAIM) -> d
 	return {"claimed": claimed, "refused": refused}
 
 
+LATE_NOTE = "Late claim: missed in the return of its period"
+
+
+def claim_late(doctype: str, names) -> dict:
+	"""Claim bills missed in a filed GSTR-3B, each in the first open period after the filed ones up to the open
+	return (chain.late_period; quarter ends for a quarterly filer). A bill that needs a reason to be claimed that late, and has none or only "Awaiting portal", gets
+	"Missed in an earlier return"; a bill still refused gets its old reason back.
+	Returns {"claimed": [names], "refused": {name: reason}, "period": str}."""
+	names = list(dict.fromkeys(names or []))
+	allowed = _permitted(doctype, names)
+	rows = bills.load(doctype, names)
+	inward = chain.inward_for(doctype, list(rows))
+	result, groups = {"claimed": [], "refused": {}}, {}
+	with periods.cached():
+		for name in names:
+			row = rows.get(name)
+			reason = _not_found_or_forbidden(row, name, allowed)
+			if reason:
+				result["refused"][name] = reason
+			else:
+				groups.setdefault(chain.late_period(row, inward.get(name)), []).append(name)
+	for period in list(groups):
+		with periods.cached():
+			closed = [n for n in groups[period] if chain.late_closed(rows[n].get("company_gstin"), period)]
+			for name in closed:
+				result["refused"][name] = chain.late_refusal(doctype, rows[name], inward.get(name), period)
+		group = groups[period] = [n for n in groups[period] if n not in closed]
+		if not group:
+			del groups[period]
+			continue
+		with periods.cached():
+			needs = [
+				name
+				for name in group
+				if rows[name].ai_itc_status == gst.STATUS_UNCLAIMED
+				and (rows[name].ai_itc_defer_reason or gst.AWAITING_PORTAL) == gst.AWAITING_PORTAL
+				and chain.claim_refusal(doctype, rows[name], inward.get(name), period)
+				and not chain.claim_refusal(doctype, chain.late_row(rows[name]), inward.get(name), period)
+			]
+		if needs:
+			frappe.db.set_value(
+				doctype, {"name": ["in", needs]},
+				{"ai_itc_defer_reason": gst.MISSED_EARLIER, "ai_itc_defer_note": LATE_NOTE},
+			)  # fmt: skip
+			log("Defer", doctype, needs, message=f"{gst.MISSED_EARLIER}: {LATE_NOTE}")
+		done = claim(doctype, group, period)
+		result["claimed"] += done["claimed"]
+		result["refused"].update(done["refused"])
+		back = [name for name in needs if name in done["refused"]]
+		for name in back:
+			# Only while the reason is still the one written above: a reason someone set meanwhile stays.
+			frappe.db.sql(
+				f"""update `tab{doctype}` set ai_itc_defer_reason = %s, ai_itc_defer_note = %s
+				where name = %s and ai_itc_defer_reason = %s and ifnull(ai_itc_defer_note, '') = %s""",
+				(rows[name].ai_itc_defer_reason, rows[name].ai_itc_defer_note, name, gst.MISSED_EARLIER, LATE_NOTE),
+			)
+	result["period"] = ", ".join(groups) or periods.latest_open_period()
+	return result
+
+
 def unclaim(doctype: str, names) -> dict:
 	"""Take back the bills' claims. Returns {"unclaimed": [names], "refused": {name: reason}}."""
 	names = list(dict.fromkeys(names or []))
@@ -62,7 +123,7 @@ def unclaim(doctype: str, names) -> dict:
 	done, refused = [], {}
 	for name in names:
 		row = rows.get(name)
-		reason = _not_found_or_forbidden(row, name, allowed) or chain.unclaim_refusal(row)
+		reason = _not_controlled(doctype, row, name, allowed) or chain.unclaim_refusal(row)
 		if reason:
 			refused[name] = reason
 		else:
@@ -96,6 +157,9 @@ def log(action, doctype, names, period=None, refused=None, message=None, result=
 		result = "Refused" if not names and refused else ("Partly done" if refused else "Done")
 	lines = [message] if message else []
 	lines += [f"{name}: {why}" for name, why in refused.items()]
+	from accounts_intelligence.gst import cache
+
+	cache.bump()  # every logged action changes what the GST pages show (a refusal changes nothing; no matter)
 	frappe.get_doc(
 		{
 			"doctype": LOG,
@@ -111,11 +175,39 @@ def log(action, doctype, names, period=None, refused=None, message=None, result=
 	).insert(ignore_permissions=True)
 
 
+def block(doctype: str, name: str, reason: str, message: str, title: str):
+	"""Refuse an action on a document: a Blocked row in the GST Log, kept even though the refusal rolls the request
+	back (written again after the rollback, as every block is), then the error."""
+	from accounts_intelligence.gst import ims_guard
+
+	entry = {"action": "Blocked", "doctype": doctype, "names": [], "refused": {name: reason}, "message": message}
+	log(entry["action"], entry["doctype"], entry["names"], refused=entry["refused"], message=entry["message"])
+	frappe.db.after_rollback.add(lambda: ims_guard._log_after_rollback(entry))
+	frappe.throw(reason, title=title)
+
+
 def _recheck(pairs):
-	"""A filed period whose claims changed is tied out again (tieout.py)."""
+	"""A filed period whose claims changed is tied out again (tieout.py), or later inside deferred_recheck()."""
 	from accounts_intelligence.gst import tieout
 
-	tieout.recheck(list(pairs))
+	pairs = list(pairs)
+	waiting = getattr(frappe.local, "ai_gst_deferred_recheck", None)
+	if waiting is not None:
+		waiting.extend(pairs)
+		return
+	tieout.recheck(pairs)
+
+
+@contextmanager
+def deferred_recheck():
+	"""Inside the block, claims and unclaims do not tie their periods out; the (gstin, period) pairs are
+	collected in the list yielded, for the caller to tie out once at the end. A correction that unclaims and
+	claims in one period must not lock it half-way (a tied period refuses the next claim)."""
+	frappe.local.ai_gst_deferred_recheck = pairs = []
+	try:
+		yield pairs
+	finally:
+		frappe.local.ai_gst_deferred_recheck = None
 
 
 def _permitted(doctype: str, names) -> set[str]:
@@ -145,7 +237,8 @@ def _not_controlled(doctype, row, name, allowed) -> str | None:
 		return reason
 	if row.cls in bills.CLAIMABLE and not bills.is_controlled(doctype, row):
 		return _(
-			"{0} is not under GST claim control (another company, an opening entry, or control is off)."
+			"{0} is not under GST claim control (another company, an opening entry, a company GSTIN that is blank or "
+			"of another PAN, or control is off)."
 		).format(name)
 	return None
 
@@ -163,6 +256,9 @@ def _write(
 	if period:
 		values["itc_claim_period"] = period
 	frappe.db.set_value(doctype, {"name": ["in", list(names)]}, values, update_modified=True)
+	from accounts_intelligence.gst import cache
+
+	cache.bump()
 	if not comment:
 		return
 	text = (

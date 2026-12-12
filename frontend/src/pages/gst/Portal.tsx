@@ -10,22 +10,25 @@ import {
   authenticateOtp, getPortal, pullNow, regenerate2b, requestOtp, type MissingItem, type PortalMonth, type PortalStatus,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
-import { BADGE, MISSING, PERIOD_TONE, codeOrder, humanize, periodLabel, type Tone } from "../../gst/format";
+import { BADGE, HELP, PERIOD_TONE, codeOrder, codeTitle, lookup, periodLabel, pullsOn, quarter, type Tone } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, Dialog, ErrorText, GstinPicker, PageHead } from "../../gst/ui";
+import { CodeTag, CodedText, PullsOff } from "../../gst/hints";
+import { Badge, Dialog, ErrorText, GstinPicker, PageHead, PeriodChip, usePeriodFilter, type PeriodFilter } from "../../gst/ui";
 
 type Dialogs = { kind: "pull" | "regenerate" | "otp"; gstin: PortalStatus };
 
-const TWO_B: Record<PortalMonth["gstr2b"], [Tone | "none", string]> = {
+// Keyed by the server's value; read through lookup(), so a value a newer server adds shows as itself.
+const TWO_B: Record<string, [Tone | "none", string]> = {
   downloaded: ["good", "Downloaded"],
   "no data": ["muted", "No data"],
   missing: ["bad", "Missing"],
   "not due": ["none", "Not due"],
 };
-const THREE_B: Record<PortalMonth["gstr3b"], [Tone | "none", string]> = {
+const THREE_B: Record<string, [Tone | "none", string]> = {
+  "not filed": ["bad", "Not filed"],
   filed: ["good", "Filed"],
   "not verified": ["warn", "No ARN"],
-  unknown: ["bad", "Unknown"],
+  unknown: ["warn", "Not known"],
   "not due": ["none", "Not due"],
 };
 
@@ -34,28 +37,26 @@ export default function Portal() {
   const { gstin } = shell;
   const boot = readyBoot(shell);
   const [dialog, setDialog] = useState<Dialogs | null>(null);
+  // Opened from a month close step: the missing data of that GSTR-3B period (and of the GSTIN as a whole).
+  const only = usePeriodFilter();
   const loaded = useLoad(() => whenBoot(shell, () => getPortal(gstin)), `${gstin}|${shell.version}|${!!boot}`);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
 
   return (
     <div className="space-y-5">
-      <PageHead title="Portal data" caption={<>What has arrived from the GST portal, month by month · scheduled pulls are {boot.pull_enabled ? "on" : "off"}</>}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+      <PageHead title="Portal data" caption={<>What has arrived from the GST portal, month by month · pulls from the portal are {pullsOn(boot) ? "on" : "off"}</>}>
+        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
+        <PeriodChip filter={only} />
       </PageHead>
 
-      {boot.can_act && !boot.pull_enabled && (
-        <p className="rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink-2">
-          <b>Pull from GST Portal</b> is off in Accounts Intelligence Settings, so nothing is sent to the portal: Pull now,
-          Regenerate 2B and the OTP login stay off until it is turned on.
-        </p>
-      )}
+      <PullsOff boot={boot} note="Pull now, Regenerate 2B and the OTP login stay off until then." />
       {loaded.error && <Message tone="error">{loaded.error}</Message>}
       {!loaded.error && !loaded.data && <Message>Loading…</Message>}
       {loaded.data?.length === 0 && <Message>The company has no GSTIN on its addresses.</Message>}
       {loaded.data && (
         <div className={`space-y-5 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
-          {loaded.data.map((g) => <GstinCard key={g.gstin} data={g} shell={shell} onDialog={setDialog} />)}
+          {loaded.data.map((g) => <GstinCard key={g.gstin} data={g} shell={shell} only={only} onDialog={setDialog} />)}
         </div>
       )}
 
@@ -78,12 +79,14 @@ export default function Portal() {
   );
 }
 
-function GstinCard({ data, shell, onDialog }: { data: PortalStatus; shell: GstShell; onDialog: (d: Dialogs) => void }) {
+function GstinCard({ data, shell, only, onDialog }: { data: PortalStatus; shell: GstShell; only: PeriodFilter; onDialog: (d: Dialogs) => void }) {
+  // An item of no period is of the GSTIN as a whole: it belongs to every period.
+  const items = data.items.filter((i) => !i.period || only.has(i.period));
   const canAct = !!shell.boot?.can_act;
-  const pullsOn = !!shell.boot?.pull_enabled;
-  const off = "Pull from GST Portal is off in Accounts Intelligence Settings.";
+  const pulls = pullsOn(shell.boot);
+  const off = "Pulls from the GST portal are off: a System Manager turns them on in Accounts Intelligence Settings.";
   const noSession = "Log in with an OTP first: the portal session has expired.";
-  const live = pullsOn && data.session_valid;
+  const live = pulls && data.session_valid;
   return (
     <section className="card overflow-hidden">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3">
@@ -97,31 +100,37 @@ function GstinCard({ data, shell, onDialog }: { data: PortalStatus; shell: GstSh
         </div>
         {canAct && (
           <div className="flex flex-wrap gap-2">
-            <button className="btn" disabled={!live} title={!pullsOn ? off : data.session_valid ? "Fetch from the portal now" : noSession}
+            <button className="btn" disabled={!live} title={!pulls ? off : data.session_valid ? "Fetch from the portal now" : noSession}
               onClick={() => onDialog({ kind: "pull", gstin: data })}>
               <Icon name="refresh" /> Pull now
             </button>
-            <button className="btn" disabled={!live} title={!pullsOn ? off : data.session_valid ? "Regenerate a month's GSTR-2B" : noSession}
+            <button className="btn" disabled={!live} title={!pulls ? off : data.session_valid ? "Regenerate a month's GSTR-2B" : noSession}
               onClick={() => onDialog({ kind: "regenerate", gstin: data })}>
               Regenerate 2B
             </button>
-            <button className={data.session_valid || !pullsOn ? "btn" : "btn-primary disabled:opacity-50"} disabled={!pullsOn}
-              title={pullsOn ? "Log the GSTIN in to the GST portal" : off} onClick={() => onDialog({ kind: "otp", gstin: data })}>
+            <button className={data.session_valid || !pulls ? "btn" : "btn-primary disabled:opacity-50"} disabled={!pulls}
+              title={pulls ? "Log the GSTIN in to the GST portal" : off} onClick={() => onDialog({ kind: "otp", gstin: data })}>
               <Icon name="key" /> {data.session_valid ? "Log in again" : "Log in with OTP"}
             </button>
+            {/* Why the buttons are off, in words: never only greyed out. */}
+            {!live && <p className="basis-full text-right text-[11px] text-ink-3">{!pulls ? "Off: pulls from the portal are off (see above)." : `Pull now and Regenerate 2B are off: ${noSession}`}</p>}
           </div>
         )}
       </div>
 
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 border-b border-line px-4 py-3 text-sm md:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 border-b border-line px-4 py-3 text-sm md:grid-cols-5">
         <Stamp label="Last pull" value={ago(data.last_pull)} title={data.last_pull} caption={data.last_pull_result} />
+        {data.last_download !== undefined && (
+          <Stamp label="Last download" value={ago(data.last_download)} title={data.last_download}
+            caption="by the pull or in India Compliance's own screens" />
+        )}
         <Stamp label="IMS received" value={ago(data.last_ims_received)} title={data.last_ims_received} />
         <Stamp label="IMS uploaded" value={ago(data.last_ims_upload)} title={data.last_ims_upload} />
-        <Stamp label="Missing" value={String(data.items.length)} tone={data.items.length ? "bad" : "good"} />
+        <Stamp label={only.period ? `Missing · ${only.label}` : "Missing"} value={String(items.length)} tone={items.length ? "bad" : "good"} />
       </dl>
 
       <Matrix months={data.months} />
-      {data.items.length > 0 && <Items items={data.items} />}
+      {items.length > 0 && <Items items={items} />}
     </section>
   );
 }
@@ -140,7 +149,7 @@ function Stamp({ label, value, title, caption, tone }: { label: string; value: s
 function Cell({ tone, label, title }: { tone: Tone | "none"; label: string; title?: string }) {
   if (tone === "none") return <span className="block text-center text-[11px] text-ink-3/60" title={title ?? label}>·</span>;
   return (
-    <span title={title ?? label} className={`block whitespace-nowrap rounded px-1.5 py-1 text-center text-[11px] font-medium ring-1 ring-inset ${BADGE[tone]}`}>
+    <span title={title ?? label} className={`block whitespace-nowrap rounded px-1.5 py-1 text-center text-[11px] font-medium ring-1 ring-inset ${BADGE[tone] ?? BADGE.muted}`}>
       {label}
     </span>
   );
@@ -160,13 +169,16 @@ function Matrix({ months }: { months: PortalMonth[] }) {
         <tbody className="divide-y divide-line">
           <tr>
             <td className="sticky left-0 bg-surface px-4 py-2 text-ink-2">GSTR-2B</td>
-            {shown.map((m) => <td key={m.period} className="px-1.5 py-1.5"><Cell tone={TWO_B[m.gstr2b][0]} label={TWO_B[m.gstr2b][1]} /></td>)}
+            {shown.map((m) => <td key={m.period} className="px-1.5 py-1.5"><Cell tone={lookup(TWO_B, m.gstr2b)[0]} label={lookup(TWO_B, m.gstr2b)[1]} /></td>)}
           </tr>
           <tr>
             <td className="sticky left-0 bg-surface px-4 py-2 text-ink-2">GSTR-3B</td>
             {shown.map((m) => (
               <td key={m.period} className="px-1.5 py-1.5">
-                <Cell tone={THREE_B[m.gstr3b][0]} label={THREE_B[m.gstr3b][1]} title={m.gstr3b === "not verified" ? "Marked filed without an ARN" : undefined} />
+                <Cell tone={lookup(THREE_B, m.gstr3b)[0]} label={lookup(THREE_B, m.gstr3b)[1]}
+                  title={[m.return_period && m.return_period !== m.period ? `Filed in the quarter's GSTR-3B, ${quarter(m.return_period).label}` : "",
+                    m.gstr3b === "not verified" ? "Marked filed without an ARN" : "",
+                    m.gstr3b === "unknown" ? HELP["Status not known"] : ""].filter(Boolean).join(". ") || undefined} />
               </td>
             ))}
           </tr>
@@ -185,8 +197,10 @@ function Matrix({ months }: { months: PortalMonth[] }) {
           <tr>
             <td className="sticky left-0 bg-surface px-4 py-2 text-ink-2">Missing</td>
             {shown.map((m) => (
-              <td key={m.period} className="px-1.5 py-1.5 text-center text-[11px] font-semibold text-rose-700 dark:text-rose-400" title={m.missing.map((c) => `${c} ${MISSING[c] ?? ""}`).join("\n")}>
-                {m.missing.join(" ")}
+              <td key={m.period} className="px-1.5 py-1.5 text-center text-[11px] font-semibold text-rose-700 dark:text-rose-400">
+                {m.missing.map((c) => (
+                  <abbr key={c} title={`${c}: ${codeTitle(c)}`} className="mx-0.5 cursor-help no-underline">{c}</abbr>
+                ))}
               </td>
             ))}
           </tr>
@@ -206,9 +220,9 @@ function Items({ items }: { items: MissingItem[] }) {
       <ul className="space-y-1.5 text-sm">
         {list.map((i, n) => (
           <li key={n} className="flex gap-2">
-            <span className={`mt-0.5 shrink-0 rounded px-1.5 text-[11px] font-bold ${i.severity === "red" ? "bg-rose-600 text-white" : "bg-amber-500 text-white"}`}>{i.code}</span>
+            <CodeTag code={i.code} tone={i.severity} className="mt-0.5 h-fit" />
             <span className="min-w-0">
-              {humanize(i.message)} <span className="text-xs text-ink-3">{humanize(i.action)}</span>
+              <CodedText text={i.message} /> <span className="text-xs text-ink-3"><CodedText text={i.action} /></span>
             </span>
           </li>
         ))}

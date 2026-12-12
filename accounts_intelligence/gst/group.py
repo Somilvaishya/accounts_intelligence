@@ -1,35 +1,72 @@
-"""The group server's GST pages (spec section 12): every company's GSTIN x month position, and the
-inter-company GST chain (a group company's invoice → the buyer's IMS, GSTR-2B and claim)."""
+"""The group server's GST pages (spec section 12; round 2, section 2 goal 10): every company's GSTIN x month
+position, for every area or one, each company's areas over the last twelve months, and the inter-company GST chain
+(a group company's invoice → the buyer's IMS, GSTR-2B and claim).
+
+A row of a site older than area counts (gst_sync: no "areas") has ITC claims' counts only: it counts for the ITC
+area and for every area together, and is not known ("none") for any other area."""
 
 import json
 
 import frappe
+from frappe import _
 
 from accounts_intelligence import roles
 from accounts_intelligence.gst import periods
-from accounts_intelligence.gst.gst_sync import CHAIN, HEADS, SUMMARY
+from accounts_intelligence.gst.gst_sync import AREAS, CHAIN, HEADS, SUMMARY
 from accounts_intelligence.reconcile import _by_bill_no
 from accounts_intelligence.sync import ENTITY
 
 MONTHS = 12
+ZERO = {"red": 0, "amber": 0, "explained": 0}
 
 
-def _status(data) -> str:
-	if data["red"]:
+def _status(red, missing, amber) -> str:
+	if red:
 		return "red"
-	if data["missing"]:
+	if missing:
 		return "missing"
-	if data["amber"]:
+	if amber:
 		return "amber"
 	return "ok"
 
 
-@frappe.whitelist(methods=["GET"])
-def grid(latest: str | None = None) -> dict:
-	"""Company rows x GSTIN rows x the last twelve months: each cell's worst status and counts."""
-	roles.check()
+def _areas_of(data) -> dict:
+	"""{area: {"red", "amber", "explained"}} of a stored row: what the site sent, or for an older site its own
+	counts as ITC claims'."""
+	if data.get("areas") is not None:
+		return data["areas"]
+	return {"itc": {k: data.get(k, 0) for k in ZERO}}
+
+
+def _counts(data, area=None) -> tuple[str, dict]:
+	"""(status, {"red", "amber", "explained"}) of a stored row for one area, or for every area but missing data
+	(whose codes make a month "missing")."""
+	areas = _areas_of(data)
+	if area is None:
+		counts = {k: sum(n.get(k, 0) for a, n in areas.items() if a != "data") for k in ZERO}
+		return _status(counts["red"], data["missing"], counts["amber"]), counts
+	if data.get("areas") is None and area != "itc":
+		return "none", dict(ZERO)  # an older site cannot tell this area apart
+	counts = {**ZERO, **areas.get(area, {})}
+	if area == "data":
+		return ("missing" if data["missing"] or counts["red"] or counts["amber"] else "ok"), counts
+	return _status(counts["red"], None, counts["amber"]), counts
+
+
+def _months(latest=None) -> list[str]:
 	latest = latest if periods.is_valid(latest) else periods.latest_open_period()
-	months = [periods.shift(latest, -i) for i in range(MONTHS - 1, -1, -1)]
+	return [periods.shift(latest, -i) for i in range(MONTHS - 1, -1, -1)]
+
+
+@frappe.whitelist(methods=["GET"])
+def grid(latest: str | None = None, area: str | None = None) -> dict:
+	"""Company rows x GSTIN rows x the last twelve months: each cell's worst status and counts, of every area or of
+	area; each cell also has every area's counts (areas, from sites that send them), the period's GSTR-1 and GSTR-3B
+	status and its reversals due (None when not known)."""
+	roles.check()
+	if area and area not in AREAS:
+		frappe.throw(_("{0} is not a GST area ({1}).").format(area, ", ".join(AREAS)))
+	months = _months(latest)
 	entities = {e.name: e for e in frappe.get_all(ENTITY, fields=["name", "company_name", "site_url"])}
 	rows = frappe.get_all(
 		SUMMARY,
@@ -50,15 +87,20 @@ def grid(latest: str | None = None) -> dict:
 		)
 		gstin["received_on"] = str(max(filter(None, [gstin["received_on"], str(row.received_on)])))
 		data = json.loads(row.data)
+		status, counts = _counts(data, area or None)
 		gstin["cells"][row.period] = {
 			"period": row.period,
-			"status": _status(data),
-			"red": data["red"],
-			"amber": data["amber"],
+			"status": status,
+			"red": counts["red"],
+			"amber": counts["amber"],
 			"missing": len(data["missing"]),
 			"claimed": data["claimed"],
 			"unclaimed": data["unclaimed"],
 			"tie": data.get("tie"),
+			**({"areas": data["areas"]} if data.get("areas") is not None else {}),
+			"gstr1": data.get("gstr1"),
+			"gstr3b": data.get("gstr3b"),
+			"reversals_due": data.get("reversals_due"),  # None from an older site: not known
 		}
 	empty = {"count": 0, **dict.fromkeys(HEADS, 0)}
 	result = []
@@ -74,13 +116,48 @@ def grid(latest: str | None = None) -> dict:
 					"received_on": gstin["received_on"],
 					"cells": [
 						gstin["cells"].get(m)
-						or {"period": m, "status": "none", "red": 0, "amber": 0, "missing": 0, "claimed": empty, "unclaimed": empty, "tie": None}
+						or {"period": m, "status": "none", "red": 0, "amber": 0, "missing": 0, "claimed": empty, "unclaimed": empty,
+							"tie": None, "gstr1": None, "gstr3b": None, "reversals_due": None}
 						for m in months
 					],
 				}
 			)  # fmt: skip
 		result.append({**company, "gstins": gstins})
 	return {"months": months, "companies": result}
+
+
+@frappe.whitelist(methods=["GET"])
+def areas() -> dict:
+	"""Company x area over the last twelve months: each area's unexplained red and amber and explained issues of
+	every GSTIN and month added up, and periods_red, the months with red in the area (on any GSTIN). Every area
+	is there for every company (zeros when nothing); an older site's rows count for ITC claims only."""
+	roles.check()
+	months = _months()
+	entities = {e.name: e for e in frappe.get_all(ENTITY, fields=["name", "company_name", "site_url"])}
+	companies = {}
+	for row in frappe.get_all(SUMMARY, filters={"period": ["in", months]}, fields=["entity", "period", "data"]):
+		entity = entities.get(row.entity)
+		if not entity:
+			continue
+		company = companies.setdefault(
+			row.entity,
+			{"pan": row.entity, "name": entity.company_name, "site_url": entity.site_url,
+			 "cells": {a: {**ZERO, "periods_red": set()} for a in AREAS}},
+		)  # fmt: skip
+		for area, counts in _areas_of(json.loads(row.data)).items():
+			cell = company["cells"].get(area)
+			if cell is None:
+				continue
+			for key in ZERO:
+				cell[key] += counts.get(key, 0)
+			if counts.get("red"):
+				cell["periods_red"].add(row.period)
+	result = []
+	for company in sorted(companies.values(), key=lambda c: c["name"] or c["pan"]):
+		for cell in company["cells"].values():
+			cell["periods_red"] = len(cell["periods_red"])
+		result.append(company)
+	return {"areas": list(AREAS), "companies": result}
 
 
 @frappe.whitelist(methods=["GET"])

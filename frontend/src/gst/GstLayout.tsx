@@ -6,9 +6,9 @@ import { Link, NavLink, Outlet, useLocation, useOutletContext, useSearchParams }
 import { SERVER_MESSAGE, useLoad } from "../api";
 import Icon, { type IconName } from "../components/Icon";
 import { acronym } from "../format";
-import { getBoot, type Boot, type Row } from "./api";
+import { getBoot, type Boot, type PageLink, type Row } from "./api";
 import BillDrawer from "./BillDrawer";
-import { IMS_URL, humanize, isPeriod } from "./format";
+import { humanize, isPeriod, knowCodes, pagePath, pullsOn, settingsRoute } from "./format";
 import SectionSwitch, { BOTH_SECTIONS, IS_SERVER } from "./SectionSwitch";
 import type { Range } from "./ui";
 
@@ -38,6 +38,9 @@ export interface GstShell {
   query: string;
   /** A path with the GSTIN, the period and `extra` in its query string. */
   link: (path: string, extra?: Record<string, string | undefined>) => string;
+  /** The path of a server's link (next actions, month close steps): its page with its own query string. The period
+   * range shown here is kept only when the link names no period of its own. */
+  to: (link: PageLink) => string;
   /** Bumped after every action, so every page loads its data again. */
   version: number;
   refresh: () => void;
@@ -54,6 +57,8 @@ const KEPT = ["gstin", "from", "to"] as const;
 
 export default function GstLayout() {
   const boot = useLoad(getBoot, "boot");
+  // Every page reads issue codes' titles from here: set before the pages render with the boot data.
+  if (boot.data) knowCodes(boot.data.codes);
   const [params, setParams] = useSearchParams();
   const [menu, setMenu] = useState(false);
   const [version, setVersion] = useState(0);
@@ -112,10 +117,19 @@ export default function GstLayout() {
   };
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
   const home = IS_SERVER ? "/gst/overview" : "/gst";
+  const to = (target: PageLink) => {
+    const q = new URLSearchParams();
+    const own = Object.fromEntries(Object.entries(target.params ?? {}).filter(([, v]) => v)) as Record<string, string>;
+    if (!own.period) for (const key of ["from", "to"] as const) if (valid[key]) q.set(key, valid[key]!);
+    if (valid.gstin && !own.gstin) q.set("gstin", valid.gstin);
+    for (const [key, value] of Object.entries(own)) q.set(key, value);
+    const path = pagePath(target.page, home);
+    return q.toString() ? `${path}?${q}` : path;
+  };
 
   const shell: GstShell = {
     boot: boot.data, bootError: boot.error, gstin, setGstin: (g) => update({ gstin: g }), range,
-    setRange: (r) => update({ from: r.from, to: r.to }), query, link, version, refresh, notify: setNotice,
+    setRange: (r) => update({ from: r.from, to: r.to }), query, link, to, version, refresh, notify: setNotice,
     openBill: setBill, home,
   };
 
@@ -130,7 +144,7 @@ export default function GstLayout() {
           </button>
           {BOTH_SECTIONS ? <SectionSwitch /> : (
             <div className="hidden truncate text-sm text-ink-3 sm:block">
-              GST claim control{boot.data?.company ? ` · ${boot.data.company}` : ""}
+              GST control{boot.data?.company ? ` · ${boot.data.company}` : ""}
             </div>
           )}
         </div>
@@ -221,6 +235,7 @@ function Sidebar({ boot, query, home, open, onClose }: { boot?: Boot; query: str
       {newTab && <Icon name="external" className="h-3.5 w-3.5 text-ink-3" />}
     </a>
   );
+  const group = (label: string, shown = label) => <div className="caps mt-3 px-3 pb-1 first:mt-1">{shown}</div>;
   // On the group server the company pages appear only when the server is a company's site too.
   const companyPages = !IS_SERVER || !!boot?.gstins.length;
 
@@ -239,28 +254,44 @@ function Sidebar({ boot, query, home, open, onClose }: { boot?: Boot; query: str
           </span>
         </Link>
 
-        <nav className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 py-2">
+        <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-3 py-2" aria-label="GST pages">
           {IS_SERVER && (
             <>
-              <div className="caps px-3 pb-1 pt-1">Group</div>
+              {group("Group")}
               {nav("/gst/group", "table", "Group grid", true)}
+              {nav("/gst/group/areas", "grid", "Areas by company")}
               {nav("/gst/group/chain", "pair", "Inter-company GST")}
             </>
           )}
           {companyPages && (
             <>
-              {IS_SERVER && <div className="caps mt-4 px-3 pb-1">This site</div>}
+              {group("Close", IS_SERVER ? "This site · close" : undefined)}
               {nav(home, "grid", "Overview", true)}
+              {nav("/gst/close", "steps", "Month close")}
+              {nav("/gst/issues", "alert", "Issues")}
+              {group("Purchases")}
+              {nav("/gst/ims", "inbox", "IMS & matching")}
               {nav("/gst/claims", "receipt", "Claims")}
-              {nav("/gst/red", "alert", "Red list")}
-              {nav("/gst/periods", "calendar", "Filed periods")}
+              {nav("/gst/reversals", "undo", "Reversals")}
+              {nav("/gst/suppliers", "users", "Suppliers")}
+              {group("Sales")}
+              {nav("/gst/gstr1", "upload", "GSTR-1")}
+              {nav("/gst/sales", "truck", "Invoices & HSN")}
+              {group("Returns")}
+              {nav("/gst/gstr3b", "calendar", "GSTR-3B")}
+              {nav("/gst/ledger", "wallet", "Credit ledger")}
+              {nav("/gst/annual", "book", "Annual (GSTR-9 / 9C)")}
+              {group("More")}
+              {nav("/gst/jobwork", "wrench", "Job work (ITC-04)")}
+              {nav("/gst/isd", "share", "ISD")}
+              {nav("/gst/tdstcs", "percent", "TDS / TCS credits")}
+              <div className="mt-3" />
               {nav("/gst/portal", "cloud", "Portal data")}
-              {external(IMS_URL, "external", "IMS tool", true)}
             </>
           )}
-          <div className="mt-4" />
+          <div className="mt-3" />
           {boot?.server_url && external(boot.server_url, "pair", "Group dashboard", true)}
-          {external("/app/accounts-intelligence-settings", "settings", "Settings")}
+          {external(settingsRoute(boot), "settings", "Settings")}
         </nav>
 
         {boot && !IS_SERVER && (
@@ -269,7 +300,7 @@ function Sidebar({ boot, query, home, open, onClose }: { boot?: Boot; query: str
               <div className="caps">Company</div>
               <p className="mt-1 text-xs text-ink-2">{boot.company ?? "Not set"}</p>
               <p className="mt-1 text-xs text-ink-3">
-                {boot.gstins.length} {boot.gstins.length === 1 ? "GSTIN" : "GSTINs"} · scheduled pulls {boot.pull_enabled ? "on" : "off"}
+                {boot.gstins.length} {boot.gstins.length === 1 ? "GSTIN" : "GSTINs"} · pulls from the portal {pullsOn(boot) ? "on" : "off"}
               </p>
             </div>
           </div>

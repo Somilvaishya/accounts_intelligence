@@ -1,0 +1,117 @@
+"""Tests for the reader of a filed GSTR-3B in GSTN's JSON shape (RETSUM): every table, each on its own; a table it
+cannot read is None (unreadable), never zero, and does not spoil the others."""
+
+import json
+import os
+
+from frappe.tests import UnitTestCase
+
+from accounts_intelligence.gst import tieout
+from accounts_intelligence.gst.liability import retsum
+
+FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures", "gstr3b")
+TABLES = ("3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "4", "5", "5.1", "6.1")
+
+
+def fixture(name):
+	with open(os.path.join(FIXTURES, name)) as f:
+		return json.load(f)
+
+
+def heads(igst=0, cgst=0, sgst=0, cess=0):
+	return {"igst": igst, "cgst": cgst, "sgst": sgst, "cess": cess}
+
+
+class TestRetsum(UnitTestCase):
+	def test_full_return_every_table(self):
+		raw = fixture("full.json")
+		parsed = retsum.parse(raw)
+		self.assertEqual(set(parsed), set(TABLES))
+		self.assertEqual(parsed["3.1a"], {"taxable": 10000, **heads(180, 810, 810)})
+		self.assertEqual(parsed["3.1b"], {"taxable": 5000, **heads()})
+		self.assertEqual(parsed["3.1c"], {"taxable": 200, **heads()})
+		self.assertEqual(parsed["3.1d"], {"taxable": 1000, **heads(0, 90, 90)})
+		self.assertEqual(parsed["3.1e"], {"taxable": 50, **heads()})
+		self.assertEqual(parsed["3.1.1"], {"i": {"taxable": 0, **heads()}, "ii": {"taxable": 300, **heads()}})
+		self.assertEqual(parsed["3.2"], {"unreg": [{"pos": "27", "taxable": 1000, "igst": 180}], "comp": [], "uin": []})
+		self.assertEqual(parsed["4"], tieout.parse_filed(raw))
+		self.assertEqual(parsed["5"], {"gst": {"inter": 0, "intra": 400}, "nongst": {"inter": 0, "intra": 25}})
+		self.assertEqual(parsed["5.1"], {"interest": heads(0, 12.5, 12.5), "late_fee": heads(0, 125, 125)})
+		self.assertEqual(
+			parsed["6.1"],
+			{
+				"liability": {"other": heads(180, 810, 810), "rcm": heads(0, 90, 90)},
+				"cash": {"tax": heads(80, 310, 310), "interest": heads(0, 12.5, 12.5), "late_fee": heads(0, 125, 125)},
+				"itc": {"igst": heads(100), "cgst": heads(0, 590), "sgst": heads(0, 0, 590), "cess": heads()},
+			},
+		)
+
+	def test_return_without_5_1_and_6_1(self):
+		parsed = retsum.parse(fixture("no_payment.json"))
+		self.assertIsNone(parsed["5.1"])
+		self.assertIsNone(parsed["6.1"])
+		for table in ("3.1a", "3.1.1", "3.2", "4", "5"):
+			self.assertIsNotNone(parsed[table], table)
+
+	def test_unexpected_type_in_3_2_spoils_3_2_only(self):
+		parsed = retsum.parse(fixture("bad_3_2.json"))
+		self.assertIsNone(parsed["3.2"])
+		for table in TABLES:
+			if table != "3.2":
+				self.assertIsNotNone(parsed[table], table)
+
+	def test_text_and_garbage(self):
+		raw = fixture("full.json")
+		self.assertEqual(retsum.parse(json.dumps(raw)), retsum.parse(raw))
+		self.assertEqual(retsum.parse("not json"), dict.fromkeys(TABLES))
+		self.assertEqual(retsum.parse(None), dict.fromkeys(TABLES))
+		self.assertEqual(retsum.parse({"error": "no data"}), dict.fromkeys(TABLES))
+
+	def test_a_figure_that_is_not_a_number_spoils_its_table(self):
+		raw = fixture("full.json")
+		raw["data"]["sup_details"]["osup_det"]["camt"] = "n/a"
+		raw["data"]["tx_pmt"]["pdcash"][0]["cpd"] = [1]
+		parsed = retsum.parse(raw)
+		self.assertIsNone(parsed["3.1a"])
+		self.assertIsNone(parsed["6.1"])
+		self.assertIsNotNone(parsed["3.1b"])
+		self.assertEqual(parsed["3.1d"]["cgst"], 90)
+
+	def test_6_1_needs_liability_cash_and_credit(self):
+		for drop in ("tx_py", "pdcash", "pditc"):
+			raw = fixture("full.json")
+			raw["data"]["tx_pmt"].pop(drop)
+			self.assertIsNone(retsum.parse(raw)["6.1"], drop)
+		raw = fixture("full.json")
+		raw["data"]["tx_pmt"]["tx_py"][0]["trans_typ"] = 39999  # a liability of a kind not known here
+		self.assertIsNone(retsum.parse(raw)["6.1"])
+
+	def test_6_1_flat_heads_string_types_and_list_of_credit_rows(self):
+		raw = fixture("full.json")
+		pay = raw["data"]["tx_pmt"]
+		pay["tx_py"] = [
+			{"trans_typ": "30002", "iamt": 180, "camt": 810, "samt": 810, "csamt": 0},
+			{"trans_typ": "30003", "iamt": 0, "camt": 90, "samt": 90, "csamt": 0},
+		]
+		pay["pditc"] = [{**pay["pditc"], "c_pdc": 500, "s_pds": 500}, {"trans_typ": 30002, "c_pdc": 90, "s_pds": 90}]
+		parsed = retsum.parse(raw)["6.1"]
+		self.assertEqual(parsed["liability"]["other"], heads(180, 810, 810))
+		self.assertEqual(parsed["itc"]["cgst"], heads(0, 590))
+
+	def test_absent_lines_of_a_present_section_are_zero(self):
+		raw = fixture("full.json")
+		raw["data"]["sup_details"].pop("osup_nongst")
+		raw["data"]["inter_sup"] = {"unreg_details": [{"pos": "27", "txval": 1000, "iamt": 180}]}
+		parsed = retsum.parse(raw)
+		self.assertEqual(parsed["3.1e"], {"taxable": 0, **heads()})
+		self.assertEqual(parsed["3.2"]["comp"], [])
+		raw["data"].pop("sup_details")
+		self.assertIsNone(retsum.parse(raw)["3.1a"])
+
+	def test_merge_hand_tables(self):
+		parsed = retsum.parse(fixture("no_payment.json"))
+		hand = {"5.1": {"interest": heads(0, 1, 1), "late_fee": heads()}}
+		merged = retsum.with_hand(parsed, hand)
+		self.assertEqual(merged["5.1"], {"interest": heads(0, 1, 1), "late_fee": heads()})
+		self.assertIsNone(merged["6.1"])
+		self.assertIsNone(parsed["5.1"])  # not changed in place

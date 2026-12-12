@@ -75,11 +75,13 @@ def ims_refusals(inward_names, action: str, ims_period: str | None = None) -> di
 		filed = {}
 		for row in rows:
 			if row.company_gstin not in filed:
-				filed[row.company_gstin] = periods.is_filed(row.company_gstin, ims_period)
+				# India Compliance's IMS period is a month: a quarterly filer's month counts in its quarter's return
+				period = periods.return_period(row.company_gstin, ims_period) if periods.is_valid(ims_period) else ims_period
+				filed[row.company_gstin] = period if periods.is_filed(row.company_gstin, period) else None
 			if filed[row.company_gstin]:
 				refusals[row.name] = _(
 					"{0}: GSTR-3B {1} is already filed for {2}; choose an open IMS period."
-				).format(row.bill_no or row.name, ims_period, row.company_gstin)
+				).format(row.bill_no or row.name, filed[row.company_gstin], row.company_gstin)
 	if action in BREAKING_ACTIONS:
 		claimed = _claimed((row.link_doctype, row.link_name) for row in rows)
 		for row in rows:

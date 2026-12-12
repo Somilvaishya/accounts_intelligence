@@ -133,6 +133,18 @@ class TestRed(GSTTestCase):
 		item = self.one("R7", doc.name)
 		self.assertEqual((item["severity"], item["section"]), ("red", "earlier"))
 
+	def test_r7_no_action_here_tells_the_user_to_decide(self):
+		"""KGO report: No Action here vs Pending on the portal is settled by a decision, not an upload."""
+		_, doc = self.ready()
+		frappe.db.set_value(INWARD, doc.name, {"ims_action": "No Action", "previous_ims_action": "Pending"})
+		self.assertEqual(
+			self.one("R7", doc.name)["action"],
+			f"Decide {doc.bill_no} in IMS: accept it if the bill is right, reject it if not. Uploading No "
+			"Action does not settle it.",
+		)
+		frappe.db.set_value(INWARD, doc.name, {"ims_action": "Accepted", "previous_ims_action": "Pending"})
+		self.assertEqual(self.one("R7", doc.name)["action"], f"Upload IMS actions for {COMPANY_GSTIN}.")
+
 	def test_r8_no_action_after_2b(self):
 		_, doc = self.ready()
 		frappe.db.set_value(INWARD, doc.name, {"ims_action": "No Action", "previous_ims_action": "No Action"})
@@ -197,6 +209,44 @@ class TestRed(GSTTestCase):
 			self.reload(bill).cancel()
 			self.assertEqual(self.one("R12", bill.name)["section"], "earlier")
 
+	def test_r15_of_a_bill_posted_before_the_start_period_says_the_claims_page_does_not_list_it(self):
+		"""Round 3, B6 (GGIL: R15 311 vs Claims / Overview unclaimed 274, no bill in both): R15 judges every unclaimed
+		bill, the Claims page lists those posted from the GST start period; the item says which side it is on."""
+		before = self.make_pi(posting_date="2026-03-10", set_posting_time=1, bill_date="2025-04-10")
+		item = self.one("R15", before.name, today="2026-12-11")
+		self.assertTrue(item["before_start"])
+		after = self.make_pi(bill_date="2025-04-10")
+		self.assertFalse(self.one("R15", after.name, today="2026-12-11")["before_start"])
+
+	def test_r15_before_the_start_period_is_amber_claimed_or_not_not_known(self):
+		"""Round 3, R0 (GGIL: 311 bills Apr 2025 - Mar 2026, ITC Claim Period Deferred at the opening): whether a bill
+		posted before the start period was claimed in a return before it is not known (no register then): never
+		"its ITC is lost"."""
+		before = self.make_pi(posting_date="2026-03-10", set_posting_time=1, bill_date="2025-04-10")
+		item = self.one("R15", before.name, today="2026-12-11")
+		self.assertEqual((item["severity"], item["area"]), ("amber", "itc"))
+		self.assertEqual(
+			item["message"],
+			f"{before.name} was posted before the GST start period and India Compliance shows its ITC deferred: "
+			"whether it was claimed in a return before Apr 2026 is not known. Its Section 16(4) limit was 30 Nov 2026.",
+		)
+		self.assertEqual(
+			item["action"], "Confirm it was claimed (explain this issue with the return), or record it as lost."
+		)
+		# near its limit: still claimable here (from the start period on), so the claim is the other way out
+		near_bill = self.make_pi(posting_date="2026-03-10", set_posting_time=1, bill_date="2026-03-01")
+		near = self.one("R15", near_bill.name, today="2026-11-15")
+		self.assertEqual(near["severity"], "amber")
+		self.assertIn("is not known. Its Section 16(4) limit is 30 Nov 2026 (GSTR-3B 102026 at the latest).", near["message"])
+		self.assertEqual(
+			near["action"],
+			"Confirm it was claimed (explain this issue with the return), or claim it in GSTR-3B 102026 filed by "
+			"30 Nov 2026.",
+		)
+		# from the start period on the register knows: past the limit its ITC is lost
+		after = self.make_pi(bill_date="2025-04-10")
+		self.assertEqual(self.one("R15", after.name, today="2026-12-11")["severity"], "red")
+
 	def test_r15_past_section_16_4_and_amber_before_it(self):
 		old = self.make_pi(
 			supplier="_Test Unregistered Supplier",
@@ -204,9 +254,16 @@ class TestRed(GSTTestCase):
 			is_in_state_rcm=1,
 			bill_date="2025-04-10",
 		)
+		lost = self.one("R15", old.name, today="2026-12-11")
+		self.assertEqual(lost["severity"], "red")  # deadline 30 Nov 2026 passed
+		self.assertIn("its ITC is lost", lost["message"])
+		# round 3, B5: never a claim deadline in the past
 		self.assertEqual(
-			self.one("R15", old.name, today="2026-12-11")["severity"], "red"
-		)  # deadline 112026 passed
+			lost["action"],
+			f"Mark {old.name} not claimable (Section 16(4) passed) by explaining this issue, or record why its ITC is "
+			"not lost.",
+		)
+		self.assertNotIn("Claim", lost["action"])
 		recent = self.make_pi(
 			supplier="_Test Unregistered Supplier",
 			is_reverse_charge=1,
@@ -214,9 +271,9 @@ class TestRed(GSTTestCase):
 			bill_date="2026-12-01",
 		)
 		self.assertEqual(self.find("R15", recent.name, today="2026-12-11"), [])
-		self.assertEqual(
-			self.one("R15", recent.name, today="2027-11-15")["severity"], "amber"
-		)  # deadline 112027
+		near = self.one("R15", recent.name, today="2027-11-15")
+		self.assertEqual(near["severity"], "amber")  # deadline 30 Nov 2027
+		self.assertIn("by 30 Nov 2027", near["action"])
 
 	def test_r16_locked_period_drift(self):
 		bill, _ = self.claimed()
@@ -290,6 +347,31 @@ class TestRed(GSTTestCase):
 		self.assertEqual(summary["R6"]["current"]["cgst"], 9)
 		self.assertEqual(summary["R6"]["current"]["explained"], 0)
 
+	def test_summary_gross_next_to_net(self):
+		"""Gaps of opposite sign are not netted away: gross is the sum of absolute values per head."""
+		items = [
+			{"code": "R13", "section": "earlier", "explained": False, "severity": "red",
+			 "amounts": {"igst": amount, "cgst": 0, "sgst": 0, "cess": 0}}
+			for amount in (100, -100)
+		]  # fmt: skip
+		bucket = red.summary(items)["R13"]["earlier"]
+		self.assertEqual(bucket["igst"], 0)
+		self.assertEqual(bucket["gross"], {"igst": 200, "cgst": 0, "sgst": 0, "cess": 0})
+
+	def test_every_item_has_an_area(self):
+		from accounts_intelligence.gst import missing
+
+		self.make_inward(
+			self.make_pi(), return_period_2b=this_period(), is_downloaded_from_2b=1, link_doctype=None,
+			link_name=None,
+		)  # fmt: skip
+		found = red.items()
+		self.assertTrue(found)
+		self.assertEqual({i["area"] for i in found}, {"itc"})
+		gaps = missing.items(gstin=COMPANY_GSTIN)
+		self.assertTrue(gaps)
+		self.assertEqual({i["area"] for i in gaps}, {"data"})
+
 	def debit_note(self, original):
 		from erpnext.controllers.sales_and_purchase_return import make_return_doc
 
@@ -326,7 +408,7 @@ class TestRed(GSTTestCase):
 			is_downloaded_from_2b=1, is_downloaded_from_ims=1, ims_action="Accepted", previous_ims_action="Accepted",
 			itc_reduction_required=0,
 		)  # fmt: skip
-		self.assertIn("should be 9.00", self.one("R11", cn.name)["message"])
+		self.assertIn("should be ₹9.00", self.one("R11", cn.name)["message"])
 
 	def test_r5_awaiting_portal_is_no_reason(self):
 		bill, _ = self.ready()

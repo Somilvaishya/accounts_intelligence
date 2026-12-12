@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useLoad } from "../api";
 import { HEADS, ROWS_4A, ROWS_4B, getTable4, type Heads, type ReadyBoot, type Table4 } from "./api";
-import { HEAD_LABEL, PERIOD_TONE, addHeads, amount, periodLabel, periodsBetween, rupees, taxOf, zeroHeads } from "./format";
+import { HEAD_LABEL, PERIOD_TONE, periodStatusLabel, addHeads, amount, periodLabel, periodsBetween, rupees, taxOf, zeroHeads } from "./format";
 import type { GstShell } from "./GstLayout";
 import { Badge } from "./ui";
 
@@ -43,9 +43,13 @@ export function table4Lines(t: Table4, view: View): Line[] {
   return lines;
 }
 
-export default function Table4Panel({ shell, boot }: { shell: GstShell; boot: ReadyBoot }) {
+/** `initial`: the period to show first, such as the one a Claims link narrows to. */
+export default function Table4Panel({ shell, boot, initial }: { shell: GstShell; boot: ReadyBoot; initial?: string }) {
   const [gstin, setGstin] = useState(shell.gstin || boot.gstins[0]?.gstin || "");
-  const [period, setPeriod] = useState(boot.latest_period);
+  const [period, setPeriod] = useState(initial || boot.latest_period);
+  useEffect(() => {
+    if (initial) setPeriod(initial);
+  }, [initial]);
   const [view, setView] = useState<View>("books");
   useEffect(() => {
     if (shell.gstin) setGstin(shell.gstin);
@@ -92,7 +96,7 @@ export default function Table4Panel({ shell, boot }: { shell: GstShell; boot: Re
         <div className={`transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
           {t.record && (
             <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2 text-xs text-ink-2">
-              Filed return: <Badge tone={PERIOD_TONE[t.record.status] ?? "muted"}>{t.record.status}</Badge>
+              Filed return: <Badge tone={PERIOD_TONE[t.record.status] ?? "muted"}>{periodStatusLabel(t.record.status)}</Badge>
               {!!t.record.locked && <Badge tone="muted">Locked</Badge>}
               {t.record.arn && <span className="text-ink-3">ARN {t.record.arn}</span>}
             </div>

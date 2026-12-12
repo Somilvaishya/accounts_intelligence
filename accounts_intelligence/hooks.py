@@ -69,6 +69,13 @@ add_to_apps_screen = [
 
 # include js in doctype views
 # doctype_js = {"doctype" : "public/js/doctype.js"}
+# GST control: India Compliance's IMS and reconciliation forms lead to Accounts Intelligence's IMS page while it
+# is on (frappe.boot.ai_gst_enabled, gst/boot.py).
+doctype_js = {
+	"GST Invoice Management System": "public/js/gst_redirect.js",
+	"Purchase Reconciliation Tool": "public/js/gst_redirect.js",
+}
+boot_session = "accounts_intelligence.gst.boot.boot_session"
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
@@ -288,8 +295,19 @@ scheduler_events = {
 	"hourly_long": ["accounts_intelligence.gst.pull.scheduled_pull"],
 	"daily": [
 		"accounts_intelligence.auth.audit.clear_routine_entries",
+		# GST reversals: the register's status follows payments (Rule 37) and GSTR-2A (Rule 37A) (gst/reversal/view.py).
+		"accounts_intelligence.gst.reversal.view.scheduled_sync",
+	],
+	# GST: work out GSTR-1 books against the filed return again where needed (gst/sales/gstr1.py), every table of
+	# each filed GSTR-3B against the books (gst/liability/gstr3b.py), and the annual return.
+	"daily_long": [
 		# GST: tie every filed GSTR-3B period out again (gst/tieout.py), so later changes show as drift.
 		"accounts_intelligence.gst.tieout.check_all",
+		"accounts_intelligence.gst.sales.gstr1.scheduled_compute",
+		"accounts_intelligence.gst.liability.gstr3b.scheduled_compute",
+		# GST: each GSTIN's annual return (GSTR-9 / 9C) of the current year and, until its due date, the year before
+		# (gst/annual/year.py).
+		"accounts_intelligence.gst.annual.year.scheduled_compute",
 	],
 }
 
@@ -319,11 +337,74 @@ _GST_BILL_EVENTS = {
 	"on_update_after_submit": "accounts_intelligence.gst.bill_hooks.on_update_after_submit",
 	"on_cancel": "accounts_intelligence.gst.bill_hooks.on_cancel",
 }
+# GSTR-3B (gst/liability/gstr3b.py): a sales or purchase document, or a GST journal entry, of a filed GSTR-3B period
+# marks the period's books stale and works them out again.
+_GSTR3B_STALE = "accounts_intelligence.gst.liability.gstr3b.mark_stale"
+# The GST pages' short cache (gst/cache.py): a document or record that changes what they show bumps its GSTIN's
+# generation (every GSTIN's for settings).
+_GST_CACHE = "accounts_intelligence.gst.cache.on_change"
+_GST_CACHE_RECORD = "accounts_intelligence.gst.cache.on_record_change"
+_GST_CACHE_DOC_EVENTS = {"on_submit": _GST_CACHE, "on_cancel": _GST_CACHE, "on_update_after_submit": _GST_CACHE}
+_GST_CACHE_RECORD_EVENTS = {"on_update": _GST_CACHE_RECORD, "on_trash": _GST_CACHE_RECORD}
+
+
+def _with(events: dict, more: dict) -> dict:
+	"""events with more's handlers added after its own."""
+	out = dict(events)
+	for event, handler in more.items():
+		have = out.get(event)
+		out[event] = [*(have if isinstance(have, list) else [have] if have else []), handler]
+	return out
+
+
 doc_events = {
 	"Account": {"validate": "accounts_intelligence.account.validate"},
-	"Purchase Invoice": _GST_BILL_EVENTS,
-	"Bill of Entry": _GST_BILL_EVENTS,
-	"ISD Recipient Invoice": _GST_BILL_EVENTS,
+	"Purchase Invoice": _with(
+		{
+			**_GST_BILL_EVENTS,
+			"on_submit": _GSTR3B_STALE,
+			"on_cancel": [_GST_BILL_EVENTS["on_cancel"], _GSTR3B_STALE],
+			"on_update_after_submit": [_GST_BILL_EVENTS["on_update_after_submit"], _GSTR3B_STALE],
+		},
+		_GST_CACHE_DOC_EVENTS,
+	),
+	"Bill of Entry": _with(_GST_BILL_EVENTS, _GST_CACHE_DOC_EVENTS),
+	"ISD Recipient Invoice": _with(_GST_BILL_EVENTS, _GST_CACHE_DOC_EVENTS),
+	# GST journal entries cannot change a locked GSTR-3B period (gst/liability/block.py).
+	# Reversal register rows follow their journal entries (gst/reversal/book.py).
+	"Journal Entry": {
+		"before_submit": "accounts_intelligence.gst.liability.block.before_submit",
+		"before_cancel": [
+			"accounts_intelligence.gst.liability.block.before_cancel",
+			"accounts_intelligence.gst.reversal.book.before_cancel",
+		],
+		"on_submit": [_GSTR3B_STALE, "accounts_intelligence.gst.reversal.book.on_submit", _GST_CACHE],
+		"on_cancel": [_GSTR3B_STALE, "accounts_intelligence.gst.reversal.book.on_cancel", _GST_CACHE],
+		"on_trash": "accounts_intelligence.gst.reversal.book.on_trash",
+	},
 	# When IMS rows last arrived for each GSTIN (gst/stamps.py): India Compliance keeps no such time.
-	"GST Inward Supply": {"on_update": "accounts_intelligence.gst.stamps.on_inward_update"},
+	"GST Inward Supply": {
+		"on_update": ["accounts_intelligence.gst.stamps.on_inward_update", _GST_CACHE],
+		"on_trash": _GST_CACHE,
+	},
+	# India Compliance's filing status of a return.
+	"GST Return Log": {"on_update": _GST_CACHE, "on_trash": _GST_CACHE},
+	# Accounts Intelligence's own GST records and settings.
+	"Accounts Intelligence Settings": {"on_update": "accounts_intelligence.gst.cache.on_settings_change"},
+	"Accounts Intelligence GST Period": _GST_CACHE_RECORD_EVENTS,
+	"Accounts Intelligence GST Return": _GST_CACHE_RECORD_EVENTS,
+	"Accounts Intelligence GST Annual": _GST_CACHE_RECORD_EVENTS,
+	"Accounts Intelligence GST Reversal": _GST_CACHE_RECORD_EVENTS,
+	"Accounts Intelligence GST Review": _GST_CACHE_RECORD_EVENTS,
+	"Accounts Intelligence GSTIN Status": _GST_CACHE_RECORD_EVENTS,
+	# Sales (gst/sales/): no submit, cancel or GST-relevant change in a filed GSTR-1 period (block.py); a changed
+	# sales document marks its GSTR-1 period stale and recomputes it (gstr1.py).
+	"Sales Invoice": {
+		"before_submit": "accounts_intelligence.gst.sales.block.before_submit",
+		"before_cancel": "accounts_intelligence.gst.sales.block.before_cancel",
+		"before_update_after_submit": "accounts_intelligence.gst.sales.block.before_update_after_submit",
+		"on_submit": ["accounts_intelligence.gst.sales.gstr1.mark_stale", _GSTR3B_STALE, _GST_CACHE],
+		"on_cancel": ["accounts_intelligence.gst.sales.gstr1.mark_stale", _GSTR3B_STALE, _GST_CACHE],
+		"on_update_after_submit": ["accounts_intelligence.gst.sales.gstr1.mark_stale", _GSTR3B_STALE, _GST_CACHE],
+	},
 }

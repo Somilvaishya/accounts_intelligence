@@ -1,8 +1,11 @@
 """The GST stream from a company site to the group server (spec section 13).
 
 The site sends, at most every CHECK_EVERY_MINUTES and only when something changed (and at least daily):
-	summary  one row per GSTIN and GSTR-3B period of the last 24: claimed / ready / unclaimed per head, red,
-	         amber and explained counts, missing-data codes, tie-out status and lock
+	summary  one row per GSTIN and GSTR-3B period of the last 24 with bills or any area's issue: claimed / ready /
+	         unclaimed per head; each area's unexplained red and amber and explained issues ("areas", only the
+	         areas with any; round 2, section 2 goal 10) and their sum over every area but missing data (red,
+	         amber, explained); missing-data codes; the GSTR-1 and GSTR-3B status of the return the month is in,
+	         as stored (gstr1 / gstr3b, None before the start period); reversals due; tie-out status and lock
 	chain    its bills from other group companies (suppliers on the watch list): bill, supplier invoice,
 	         amounts, IMS action, GSTR-2B period, claim state and the step it is stuck at; red ones first,
 	         capped at MAX_CHAIN rows with a "truncated" flag (the 1 MB request limit)
@@ -11,13 +14,16 @@ The server replaces the company's rows with each send, and refuses rows for any 
 
 import hashlib
 import json
+import re
 from datetime import date
 
 import frappe
 from frappe.utils import add_to_date, get_datetime, now_datetime, today
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import bills, missing, periods, red, views
+from accounts_intelligence.gst import bills, cache, periods
+from accounts_intelligence.gst.liability import gstr3b
+from accounts_intelligence.gst.sales import gstr1
 from accounts_intelligence.sync import plain
 
 SUMMARY = "Accounts Intelligence GST Summary"
@@ -26,8 +32,18 @@ CHECK_EVERY_MINUTES = 30
 MONTHS = 24
 MAX_CHAIN = 1500
 MAX_SUMMARY = 60 * MONTHS
+# What one send may weigh, as JSON: under the server's 1 MB request limit with room for the rest of the request.
+MAX_BYTES = 900_000
 HEADS = bills.HEADS
 TIE = {None, "Awaiting filed data", "Unreadable", "Gap", "Tied", "Explained", "Reopened"}
+MISSING_CODE = re.compile(r"D[1-9][0-9]?")
+# Issue areas, in the Issues page's order; "data" is missing data (D-codes), counted apart from the rest.
+AREAS = ("itc", "reversal", "suppliers", "sales", "liability", "jobwork", "isd", "tdstcs", "annual", "data")
+GSTR1_STATUSES = {None, *gstr1.UNFILED, gstr1.FILED_NO_DATA, gstr1.TIES, gstr1.DIFFERS, gstr1.NOT_COMPUTED}
+GSTR3B_STATUSES = {
+	None, gstr3b.NOT_FILED, gstr3b.UNKNOWN, gstr3b.AWAITING, gstr3b.TIES, gstr3b.DIFFERS, gstr3b.PARTLY,
+	gstr3b.NOT_WORKED_OUT,
+}
 
 
 # ── company site ────────────────────────────────────────────────────────────
@@ -37,12 +53,43 @@ def _tile(rows) -> dict:
 	return {"count": len(rows), **{h: round(sum(r[h] for r in rows), 2) for h in HEADS}}
 
 
+def _area_counts(items) -> dict:
+	"""{area: {"red", "amber", "explained"}} of the items, only the areas that have any: red and amber count the
+	unexplained items of that severity, explained the explained ones."""
+	out = {}
+	for item in items:
+		key = "explained" if item["explained"] else item["severity"]
+		if key in ("red", "amber", "explained"):
+			counts = out.setdefault(item["area"], {"red": 0, "amber": 0, "explained": 0})
+			counts[key] += 1
+	return out
+
+
+def _returns(company, keys) -> tuple[dict, dict]:
+	"""({key: GSTR-1 status}, {key: GSTR-3B status}) of the return each (GSTIN, month) is in (a quarterly filer's
+	quarter), as the GSTR-1 and GSTR-3B pages read them from what is stored: nothing is worked out here."""
+	gstins = gst.company_gstins(company)
+	with periods.cached():
+		months = {key: periods.return_period(*key) for key in keys if key[0] in gstins}
+		wanted = {(key[0], period) for key, period in months.items()}
+		# the summary's own return periods only, from records and logs: no JSON field, no file
+		one = gstr1.stored_statuses(wanted)
+		three = gstr3b.stored_statuses(wanted)
+	return (
+		{key: one.get((key[0], period)) for key, period in months.items()},
+		{key: three.get((key[0], period)) for key, period in months.items()},
+	)
+
+
 def snapshot(company, parties) -> dict:
+	from accounts_intelligence.gst.reversal import view as reversals
+
 	latest = periods.latest_open_period()
 	first = periods.shift(latest, -(MONTHS - 1))
-	claimed = views.claims("Claimed", from_period=first, to_period=latest)["rows"]
-	unclaimed = views.claims("Unclaimed", from_period=first, to_period=latest)["rows"]
-	reds, gaps = red.items(), missing.items()
+	claimed = cache.claims("Claimed", from_period=first, to_period=latest)["rows"]
+	unclaimed = cache.claims("Unclaimed", from_period=first, to_period=latest)["rows"]
+	found = [i for i in cache.issues() if i.get("gstin") and periods.is_valid(i.get("period"))]
+	due = reversals.due_counts([i for i in found if i["area"] == "reversal"], gst.company_gstins(company))
 	records = {
 		(r.gstin, r.period): r
 		for r in frappe.get_all(
@@ -50,22 +97,28 @@ def snapshot(company, parties) -> dict:
 		)
 	}
 
-	keys = set()
+	by_key = {}
+	for item in found:
+		by_key.setdefault((item["gstin"], item["period"]), []).append(item)
+	keys = set(by_key) | {key for key, n in due.items() if n}
 	for row in claimed:
 		keys.add((row["gstin"], row["claimed_in"]))
 	for row in unclaimed:
 		keys.add((row["gstin"], periods.period_of(row["posting_date"])))
-	for item in reds + gaps:
-		if periods.is_valid(item.get("period")):
-			keys.add((item["gstin"], item["period"]))
-	keys = {k for k in keys if periods.key(first) <= periods.key(k[1]) <= periods.key(latest)}
+	keys = {
+		k for k in keys
+		if k[0] and periods.is_valid(k[1]) and periods.key(first) <= periods.key(k[1]) <= periods.key(latest)
+	}  # fmt: skip
+	one, three = _returns(company, keys)
 
 	summary = []
 	for gstin, period in sorted(keys, key=lambda k: (k[0], periods.key(k[1]))):
 		mine = [
 			r for r in unclaimed if r["gstin"] == gstin and periods.period_of(r["posting_date"]) == period
 		]
-		items = [i for i in reds if i["gstin"] == gstin and i["period"] == period]
+		items = by_key.get((gstin, period), [])
+		areas = _area_counts(items)
+		others = [n for area, n in areas.items() if area != "data"]
 		record = records.get((gstin, period))
 		summary.append(
 			{
@@ -74,10 +127,14 @@ def snapshot(company, parties) -> dict:
 				"claimed": _tile([r for r in claimed if r["gstin"] == gstin and r["claimed_in"] == period]),
 				"ready": _tile([r for r in mine if r["ready_for"]]),
 				"unclaimed": _tile([r for r in mine if not r["ready_for"]]),
-				"red": sum(1 for i in items if i["severity"] == "red" and not i["explained"]),
-				"amber": sum(1 for i in items if i["severity"] == "amber" and not i["explained"]),
-				"explained": sum(1 for i in items if i["explained"]),
-				"missing": sorted({i["code"] for i in gaps if i["gstin"] == gstin and i["period"] == period}),
+				"red": sum(n["red"] for n in others),
+				"amber": sum(n["amber"] for n in others),
+				"explained": sum(n["explained"] for n in others),
+				"missing": sorted({i["code"] for i in items if i["area"] == "data"}),
+				"areas": areas,
+				"gstr1": one.get((gstin, period)),
+				"gstr3b": three.get((gstin, period)),
+				"reversals_due": due.get((gstin, period), 0),
 				"tie": record.status if record else None,
 				"locked": int(record.locked) if record else 0,
 			}
@@ -136,9 +193,35 @@ def send(settings, state, companies, parties, post) -> list:
 	# Only this company's own GSTINs (the server refuses any other PAN's).
 	payload["summary"] = [r for r in payload["summary"] if (r["gstin"] or "")[2:12] == pan]
 	payload["chain"] = [r for r in payload["chain"] if (r["buyer_gstin"] or "")[2:12] == pan]
+	_cap(payload)
 	notes = post(settings, gst=payload)
 	state.update(gst=digest, gst_on=today())
 	return notes
+
+
+def _size(payload) -> int:
+	return len(json.dumps(payload, default=str, separators=(",", ":")).encode())
+
+
+def _cap(payload):
+	"""Keep the payload under MAX_BYTES: drop chain rows, the ones not red first (the oldest of each kind first: rows are
+	newest first), and set truncated. The summary is never cut."""
+	size = _size(payload)
+	if size < MAX_BYTES or not payload["chain"]:
+		return
+	rows = payload["chain"]
+	drop = [i for i, r in enumerate(rows) if r.get("state") != "red"][::-1] + [
+		i for i, r in enumerate(rows) if r.get("state") == "red"
+	][::-1]
+	weights = {i: len(json.dumps(rows[i], default=str, separators=(",", ":")).encode()) + 1 for i in drop}
+	gone = set()
+	for i in drop:
+		if size < MAX_BYTES:
+			break
+		gone.add(i)
+		size -= weights[i]
+	payload["chain"] = [r for i, r in enumerate(rows) if i not in gone]
+	payload["truncated"] = True
 
 
 # ── group server ────────────────────────────────────────────────────────────
@@ -152,10 +235,40 @@ def _number(value) -> float:
 
 
 def _count(value) -> int:
-	number = int(value or 0)
+	"""A count the site sent: a whole number from 0 to ten million (None: 0). Text, a flag, a fraction, NaN or
+	infinity are refused, never rounded or read."""
+	if value is None:
+		return 0
+	if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value % 1:
+		raise ValueError("count is not a whole number")
+	number = int(value)
 	if not 0 <= number <= 10_000_000:
 		raise ValueError("count is out of range")
 	return number
+
+
+def _areas(value) -> dict:
+	"""{area: {"red", "amber", "explained"}} of the known areas the site sent; unknown areas, and unknown keys in an
+	area, are dropped; an area without one of the three counts is refused (a site sends all three)."""
+	if not isinstance(value, dict):
+		raise ValueError("areas is not a mapping")
+	out = {}
+	for area in AREAS:
+		if area not in value:
+			continue
+		counts = value[area]
+		if not isinstance(counts, dict):
+			raise ValueError(f"area {area} is not a mapping")
+		if any(key not in counts for key in ("red", "amber", "explained")):
+			raise ValueError(f"area {area} lacks a count")
+		out[area] = {key: _count(counts[key]) for key in ("red", "amber", "explained")}
+	return out
+
+
+def _one_of(value, allowed: set, what: str):
+	if not (value is None or isinstance(value, str)) or value not in allowed:
+		raise ValueError(f"{what} status is not allowed")
+	return value
 
 
 def _tile_clean(value) -> dict:
@@ -176,7 +289,8 @@ def _summary_row(entity, row, received) -> dict:
 	if gstin[2:12] != entity:
 		raise ValueError(f"GSTIN {gstin} is not of this company's PAN")
 	period = _period(row["period"])
-	codes = [c for c in row.get("missing") or [] if isinstance(c, str) and len(c) == 2 and c[0] == "D"]
+	# every missing-data code, D1 to D13 today (round 3, R6: two characters dropped D10–D13); a newer site's too
+	codes = [c for c in row.get("missing") or [] if isinstance(c, str) and MISSING_CODE.fullmatch(c)]
 	if row.get("tie") not in TIE:
 		raise ValueError("tie-out status is not allowed")
 	data = {
@@ -189,7 +303,13 @@ def _summary_row(entity, row, received) -> dict:
 		"missing": sorted(set(codes)),
 		"tie": row.get("tie"),
 		"locked": 1 if row.get("locked") else 0,
+		# None when an older site did not send it: not known, never 0
+		"gstr1": _one_of(row.get("gstr1"), GSTR1_STATUSES, "GSTR-1"),
+		"gstr3b": _one_of(row.get("gstr3b"), GSTR3B_STATUSES, "GSTR-3B"),
+		"reversals_due": None if row.get("reversals_due") is None else _count(row["reversals_due"]),
 	}
+	if row.get("areas") is not None:  # an older site sends none: its counts are ITC claims' only
+		data["areas"] = _areas(row["areas"])
 	return {
 		"name": f"{entity}-{gstin}-{period}",
 		"entity": entity,

@@ -94,3 +94,12 @@ class TestPeriods(FrappeTestCase):
 			self.assertEqual(exists.call_count, 1)
 		_log("GSTR1", "042026", filing_preference="Quarterly", gstin=gstin)
 		self.assertEqual(periods.return_period(gstin, "052026"), "062026")  # no stale cache outside the block
+
+	def test_cached_is_re_entrant(self):
+		"""Final review M7 8: an inner cached() block leaves the outer block's cache in place."""
+		with periods.cached():
+			outer = periods._cache()
+			with periods.cached():
+				self.assertIsNotNone(periods._cache())
+			self.assertIs(periods._cache(), outer)
+		self.assertIsNone(periods._cache())

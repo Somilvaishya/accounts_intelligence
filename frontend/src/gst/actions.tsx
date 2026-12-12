@@ -6,7 +6,7 @@ import {
   DEFER_REASONS, EXPLAIN_REASONS, claimBills, deferBill, explainItem, unclaimBills, type Outcome, type ReadyBoot,
   type RedItem,
 } from "./api";
-import { periodLabel, RULES } from "./format";
+import { codeTitle, periodLabel } from "./format";
 import type { GstShell } from "./GstLayout";
 import { Dialog, ErrorText } from "./ui";
 
@@ -75,7 +75,7 @@ export function ClaimDialog({ shell, bill, period, onClose }: { shell: GstShell;
       run={async () => report(shell, await claimBills(bill.doctype, [bill.name], period), `${bill.name} is claimed in GSTR-3B ${periodLabel(period)}.`)}>
       <p>
         Claim the ITC of {bill.doctype} <b>{bill.name}</b> in GSTR-3B <b>{periodLabel(period)}</b>? The bill is checked
-        again first; India Compliance's ITC claim period is set to the same period.
+        again first; its ITC Claim Period (India Compliance's field on the bill) is set to the same period.
       </p>
     </ConfirmDialog>
   );
@@ -87,7 +87,7 @@ export function UnclaimDialog({ shell, bill, period, onClose }: { shell: GstShel
       run={async () => report(shell, await unclaimBills(bill.doctype, [bill.name]), `${bill.name} is unclaimed.`)}>
       <p>
         Take {bill.doctype} <b>{bill.name}</b> out of GSTR-3B {period ? <b>{periodLabel(period)}</b> : "its period"}? It goes
-        back to Unclaimed and India Compliance's ITC claim period to Deferred. A locked period refuses this.
+        back to Unclaimed and its ITC Claim Period to Deferred. A locked period refuses this.
       </p>
     </ConfirmDialog>
   );
@@ -154,7 +154,7 @@ export function ExplainDialog({ shell, item, onClose }: { shell: GstShell; item:
     setError("");
     try {
       await explainItem(item, reason, note.trim());
-      shell.notify({ tone: "good", text: `${item.code} on ${item.reference_name} is explained. It stays listed under Explained.` });
+      shell.notify({ tone: "good", text: `${item.code} on ${item.reference_name ?? item.period ?? item.gstin} is explained. It stays listed under Explained.` });
       shell.refresh();
       onClose();
     } catch (e) {
@@ -163,14 +163,14 @@ export function ExplainDialog({ shell, item, onClose }: { shell: GstShell; item:
     }
   };
   return (
-    <Dialog title={`Explain ${item.code} · ${item.reference_name}`} onClose={onClose} busy={busy} footer={
+    <Dialog title={`Explain ${item.code} · ${item.reference_name ?? item.period ?? item.gstin}`} onClose={onClose} busy={busy} footer={
       <>
         <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button className="btn-primary" onClick={save} disabled={busy || !reason || !note.trim()}>{busy ? "Saving…" : "Explain"}</button>
       </>
     }>
       <div className="space-y-3">
-        <p className="text-ink-2">{RULES[item.code] ?? item.code}. The item stays on the red list, marked explained, with your note.</p>
+        <p className="text-ink-2">{item.code}: {codeTitle(item.code) || "issue"}. The item stays on the red list, marked explained, with your note.</p>
         <label className="block space-y-1">
           <span className="caps">Reason</span>
           <select className="field w-full" value={reason} onChange={(e) => setReason(e.target.value)}>

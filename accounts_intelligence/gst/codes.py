@@ -1,0 +1,64 @@
+"""One-line titles of every issue code (round 3, B4): what a code means, wherever a page shows one (boot.codes)."""
+
+from accounts_intelligence.gst import missing
+
+TITLES = {
+	# ITC claims (red.py, tieout)
+	"R1": "Claimed, but rejected in IMS",
+	"R2": "Claimed, but pending in IMS",
+	"R3": "Claimed, but in no GSTR-2B",
+	"R4": "Claimed before it reached GSTR-2B",
+	"R5": "In a filed period's GSTR-2B, not claimed",
+	"R6": "In GSTR-2B with no bill",
+	"R7": "IMS action not uploaded",
+	"R8": "Still No Action in IMS after GSTR-2B",
+	"R9": "Claimed amount differs from GSTR-2B",
+	"R10": "Claimed, but GSTR-2B says ITC not available",
+	"R11": "Credit note: declared ITC reduction does not fit the claim",
+	"R12": "Claimed bill cancelled",
+	"R13": "Filed GSTR-3B Table 4 does not tie to the register",
+	"R14": "Books changed after the period was locked",
+	"R15": "Unclaimed bill near or past its Section 16(4) limit",
+	"R16": "ITC Claim Period changed outside the register",
+	# sales and GSTR-1
+	"S1": "Document differs between books and filed GSTR-1",
+	"S2": "Sales books changed after GSTR-1 was filed",
+	"S3": "GSTR-1 tax differs from GSTR-3B 3.1",
+	"S4": "GSTR-1 not filed by its due date, or filed late",
+	"E1": "E-invoice (IRN) missing",
+	"E2": "E-invoice failed or cancellation pending",
+	"E3": "Cancelled invoice with a live IRN",
+	"E4": "E-way bill missing",
+	"E5": "Cancelled invoice with a live e-way bill",
+	"H1": "HSN code missing or too short",
+	"H2": "HSN code not in the HSN master",
+	"H3": "HSN summary filed differs from the books",
+	# liability
+	"L1": "Filed GSTR-3B table differs from the books",
+	"L2": "RCM credit taken ahead of RCM tax paid",
+	"L3": "Interest due is more than interest paid",
+	"L4": "Late fee due is more than late fee paid",
+	"L5": "Credit ledger differs from the books' input tax",
+	"L6": "Output tax left in the books after the set-off",
+	# reversals
+	"V1": "Rule 37: unpaid after 180 days, credit not reversed",
+	"V2": "Rule 37: credit reclaimed while still unpaid",
+	"V3": "Rule 37A: supplier's GSTR-3B not filed, credit not reversed",
+	"V4": "Rules 42/43: common credit reversal not as required",
+	# other returns and suppliers
+	"J1": "Inputs at a job worker for over a year",
+	"J2": "Capital goods at a job worker for over three years",
+	"J3": "ITC-04 not marked filed after its due date",
+	"I1": "ISD credit received and not distributed",
+	"I2": "ISD credit in GSTR-2B with no ISD invoice booked",
+	"T1": "TDS / TCS credit on the portal differs from the books",
+	"T2": "E-commerce sales with no TCS credit",
+	"A1": "Bill from a supplier whose GSTIN was cancelled",
+	"A2": "Bill not in the supplier's GSTR-1",
+	"A3": "Supplier's GSTR-3B not filed",
+	# annual
+	"Y1": "GSTR-9 table differs from the year's returns",
+	"Y2": "GSTR-9C: books and GSTR-9 not reconciled",
+	# missing data: missing.LABELS (next actions sum items up with the same words)
+	**missing.LABELS,
+}

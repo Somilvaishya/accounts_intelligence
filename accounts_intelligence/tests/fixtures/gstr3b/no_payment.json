@@ -1,0 +1,145 @@
+{
+ "gstin": "24AAQCA8719H1ZC",
+ "ret_period": "102026",
+ "sup_details": {
+  "osup_det": {
+   "txval": 10000,
+   "iamt": 180,
+   "camt": 810,
+   "samt": 810,
+   "csamt": 0
+  },
+  "osup_zero": {
+   "txval": 5000,
+   "iamt": 0,
+   "csamt": 0
+  },
+  "osup_nil_exmp": {
+   "txval": 200
+  },
+  "isup_rev": {
+   "txval": 1000,
+   "iamt": 0,
+   "camt": 90,
+   "samt": 90,
+   "csamt": 0
+  },
+  "osup_nongst": {
+   "txval": 50
+  }
+ },
+ "eco_dtls": {
+  "eco_sup": {
+   "txval": 0,
+   "iamt": 0,
+   "camt": 0,
+   "samt": 0,
+   "csamt": 0
+  },
+  "eco_reg_sup": {
+   "txval": 300
+  }
+ },
+ "inter_sup": {
+  "unreg_details": [
+   {
+    "pos": "27",
+    "txval": 1000,
+    "iamt": 180
+   }
+  ],
+  "comp_details": [],
+  "uin_details": []
+ },
+ "itc_elg": {
+  "itc_avl": [
+   {
+    "ty": "IMPG",
+    "iamt": 0,
+    "camt": 0,
+    "samt": 0,
+    "csamt": 0
+   },
+   {
+    "ty": "IMPS",
+    "iamt": 0,
+    "camt": 0,
+    "samt": 0,
+    "csamt": 0
+   },
+   {
+    "ty": "ISRC",
+    "iamt": 0,
+    "camt": 90,
+    "samt": 90,
+    "csamt": 0
+   },
+   {
+    "ty": "ISD",
+    "iamt": 0,
+    "camt": 0,
+    "samt": 0,
+    "csamt": 0
+   },
+   {
+    "ty": "OTH",
+    "iamt": 100,
+    "camt": 500,
+    "samt": 500,
+    "csamt": 0
+   }
+  ],
+  "itc_rev": [
+   {
+    "ty": "RUL",
+    "iamt": 0,
+    "camt": 0,
+    "samt": 0,
+    "csamt": 0
+   },
+   {
+    "ty": "OTH",
+    "iamt": 0,
+    "camt": 0,
+    "samt": 0,
+    "csamt": 0
+   }
+  ],
+  "itc_net": {
+   "iamt": 100,
+   "camt": 590,
+   "samt": 590,
+   "csamt": 0
+  },
+  "itc_inelg": [
+   {
+    "ty": "RUL",
+    "iamt": 0,
+    "camt": 0,
+    "samt": 0,
+    "csamt": 0
+   },
+   {
+    "ty": "OTH",
+    "iamt": 0,
+    "camt": 0,
+    "samt": 0,
+    "csamt": 0
+   }
+  ]
+ },
+ "inward_sup": {
+  "isup_details": [
+   {
+    "ty": "GST",
+    "inter": 0,
+    "intra": 400
+   },
+   {
+    "ty": "NONGST",
+    "inter": 0,
+    "intra": 25
+   }
+  ]
+ }
+}

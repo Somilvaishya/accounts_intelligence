@@ -9,7 +9,7 @@ composition, PoS-restricted), Portal only (supplier documents in GSTR-2B or IMS 
 import re
 
 import frappe
-from frappe.utils import cint, flt
+from frappe.utils import cint, flt, get_datetime
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import bills, chain, missing, periods, red
@@ -17,6 +17,14 @@ from accounts_intelligence.gst import bills, chain, missing, periods, red
 HEADS = bills.HEADS
 STEP = re.compile(r"^Step (\d)")
 TABS = ("Claimed", "Unclaimed", "Not claimable", "Portal only")
+# Bills whose chain needs a supplier document: B2B (IMS / GSTR-2B), and the classes GSTR-2B alone carries (imports, ISD).
+NEEDS_DOCUMENT = frozenset({bills.RD_B2B}) | chain.TWO_B_CLASSES
+
+
+def no_document(row) -> bool:
+	"""The one test of "a bill with no supplier document" (close step 4 counts it, Claims filters by it: nodoc=1): a
+	bill whose chain needs a supplier document and has none linked."""
+	return row["doctype"] != "GST Inward Supply" and not row["document"] and row["cls"] in NEEDS_DOCUMENT
 
 
 def _state(gstin: str) -> str:
@@ -38,9 +46,13 @@ def _gstins(gstin=None) -> list[str]:
 	return [gstin] if gstin in own else own
 
 
+SETTINGS_ROUTE = "/app/accounts-intelligence-settings"
+
+
 def boot() -> dict:
 	"""What the pages need before anything else: mode, company, GSTINs, periods and what the user may do."""
 	from accounts_intelligence import roles
+	from accounts_intelligence.gst import codes
 	from accounts_intelligence.gst.api import ACT_ROLES, EXPLAIN_ROLES
 
 	settings = frappe.get_cached_doc(gst.SETTINGS)
@@ -53,13 +65,20 @@ def boot() -> dict:
 		"enabled": enabled,
 		"mode": settings.mode or "",
 		"company": company,
-		"gstins": [{"gstin": g, "state": _state(g)} for g in gst.company_gstins(company)] if enabled else [],
+		# isd (round 3, R7): an input service distributor registration: no GSTR-1 / GSTR-3B, claims or GSTR-2B
+		"gstins": [{"gstin": g, "state": _state(g), "isd": gst.is_isd(g)} for g in gst.company_gstins(company)]
+		if enabled
+		else [],
 		"start_period": gst.start_period() if enabled else None,
 		"latest_period": periods.latest_open_period(),
 		"can_explain": bool(user_roles & set(EXPLAIN_ROLES)) or frappe.session.user == "Administrator",
 		"can_act": bool(user_roles & set(ACT_ROLES)) or frappe.session.user == "Administrator",
 		"server_url": roles.dashboard_url() if settings.mode == "Client" else None,
 		"pull_enabled": bool(cint(settings.gst_pull_enabled)),
+		# round 3: the same flag under the contract's name, every issue code's title, and where pulls are turned on
+		"pulls_enabled": bool(cint(settings.gst_pull_enabled)),
+		"codes": dict(codes.TITLES),
+		"settings_route": SETTINGS_ROUTE,
 	}
 
 
@@ -91,35 +110,56 @@ def _bill_row(doctype, row, doc) -> dict:
 		"step": None,
 		"why": None,
 		"ready_for": None,
+		"ready_kind": None,
+		"late_period": None,
+		"late_ok": False,
+		"late_why": None,
 	}
 	result.update({h: flt(row.itc.get(h), 2) for h in HEADS})
+	result["no_document"] = no_document(result)
 	return result
 
 
 def target_period(row, doc) -> str:
 	"""The first period the bill can be claimed in without a defer reason (or this month)."""
-	gstin = row.company_gstin
-	target = periods.return_period(gstin, periods.period_of(row.posting_date))
-	if doc and doc.is_downloaded_from_2b and doc.return_period_2b:
-		target = max(target, periods.return_period(gstin, doc.return_period_2b), key=periods.key)
-	return target
+	return chain.earliest_period(row, doc)
 
 
 def _readiness(doctype, row, doc, result):
-	"""Fill ready_for, or the step the bill is stuck at and why."""
-	latest = periods.return_period(row.company_gstin, periods.latest_open_period())
+	"""Fill ready_for, or the step the bill is stuck at and why (after _late). A bill whose earliest period's
+	GSTR-3B is filed or locked was missed there: it is missed (ready_kind "filed", ready_for that period) when its
+	late claim passes, and stuck with the late claim's reason when it does not."""
+	gstin = row.company_gstin
+	latest = periods.return_period(gstin, periods.latest_open_period())
 	target = target_period(row, doc)
 	first_reason = None
-	for period in dict.fromkeys(p for p in (target, latest) if periods.key(p) <= periods.key(latest)):
-		reason = chain.claim_refusal(doctype, row, doc, period)
-		if reason is None:
-			result["ready_for"] = period
+	if periods.key(target) <= periods.key(latest) and (
+		periods.is_filed(gstin, target) or chain.is_locked(gstin, target)
+	):
+		if result["late_ok"]:
+			result["ready_for"], result["ready_kind"] = target, "filed"
 			return
-		first_reason = first_reason or reason
+		first_reason = result["late_why"]
+	else:
+		for period in dict.fromkeys(p for p in (target, latest) if periods.key(p) <= periods.key(latest)):
+			reason = chain.claim_refusal(doctype, row, doc, period)
+			if reason is None:
+				result["ready_for"] = period
+				result["ready_kind"] = "filed" if periods.is_filed(gstin, period) else "open"
+				return
+			first_reason = first_reason or reason
 	if first_reason:
 		match = STEP.match(first_reason)
 		result["step"] = int(match.group(1)) if match else None
 		result["why"] = first_reason
+
+
+def _late(doctype, row, doc, result):
+	"""Whether the bill can be claimed late, as a bill missed in an earlier return, in the first open return
+	after the filed ones (chain.late_period), and why not. Runs before _readiness, which reads it."""
+	period = chain.late_period(row, doc)
+	reason = chain.late_refusal(doctype, row, doc, period)
+	result.update({"late_period": period, "late_ok": reason is None, "late_why": reason})
 
 
 def _rows_for(doctype, status, gstins, start, end, docstatus=(1,)):
@@ -163,6 +203,7 @@ def claims(tab: str, gstin=None, from_period=None, to_period=None) -> dict:
 						continue
 					result = _bill_row(doctype, row, inward.get(name))
 					if tab == "Unclaimed":
+						_late(doctype, row, inward.get(name), result)
 						_readiness(doctype, row, inward.get(name), result)
 					rows.append(result)
 	rows.sort(
@@ -201,6 +242,9 @@ def _portal_only(gstins, inside) -> list[dict]:
 				"portal_action": doc.previous_ims_action,
 				"period_2b": doc.return_period_2b if doc.is_downloaded_from_2b else None,
 				"itc_availability": doc.itc_availability, "step": None, "why": None, "ready_for": None,
+				"ready_kind": None, "late_period": None, "late_ok": False, "late_why": None, "no_document": False,
+				# not in IMS (GSTR-2B only: imports, ISD and the like): close step 4 links these with notims=1
+				"in_ims": bool(doc.is_downloaded_from_ims),
 				**red.signed(doc),
 			}
 		)  # fmt: skip
@@ -212,23 +256,27 @@ def _tile(rows) -> dict:
 
 
 def overview(gstin=None, from_period=None, to_period=None) -> dict:
-	"""Tiles per GSTIN and overall: Claimed, Ready, Unclaimed, Not claimable, Portal only; red and missing counts."""
-	from accounts_intelligence.gst import pull
+	"""Tiles per GSTIN and overall: Claimed, Ready (for an open period), Missed (in a filed or locked return,
+	claimable late), Unclaimed (stuck), Not claimable, Portal only; red, amber and explained counts of every area's
+	issues but missing data (the Issues page's), and missing-data counts; GSTINs of another PAN (setup, D8: counted
+	nowhere else). Each GSTIN's tabs and issues are the ones its close steps and next actions read (gst/cache.py)."""
+	from accounts_intelligence.gst import cache, pull
 
 	gstins = _gstins(gstin)
-	tabs = {tab: claims(tab, gstin, from_period, to_period)["rows"] for tab in TABS}
-	reds = red.items(gstin)
-	gaps = missing.items(gstin)
+	tabs = {tab: cache.claims_of(tab, gstins, from_period, to_period) for tab in TABS}
+	found = cache.issues_of(gstins)
 	status = {s.name: s for s in frappe.get_all("Accounts Intelligence GSTIN Status", fields=["*"])}
 
-	def tiles(select):
-		unclaimed = [r for r in tabs["Unclaimed"] if select(r)]
+	def tiles(rows_of):
+		unclaimed = rows_of("Unclaimed")
 		return {
-			"claimed": _tile([r for r in tabs["Claimed"] if select(r)]),
-			"ready": _tile([r for r in unclaimed if r["ready_for"]]),
+			"claimed": _tile(rows_of("Claimed")),
+			# ready + missed + unclaimed = the Unclaimed tab
+			"ready": _tile([r for r in unclaimed if r["ready_kind"] == "open"]),
+			"missed": _tile([r for r in unclaimed if r["ready_kind"] == "filed"]),
 			"unclaimed": _tile([r for r in unclaimed if not r["ready_for"]]),
-			"not_claimable": _tile([r for r in tabs["Not claimable"] if select(r)]),
-			"portal_only": _tile([r for r in tabs["Portal only"] if select(r)]),
+			"not_claimable": _tile(rows_of("Not claimable")),
+			"portal_only": _tile(rows_of("Portal only")),
 		}
 
 	def red_counts(items):
@@ -247,6 +295,9 @@ def overview(gstin=None, from_period=None, to_period=None) -> dict:
 			"explained": sum(1 for i in items if i["explained"]),
 		}
 
+	reds = {g: [i for i in found[g] if i["area"] != "data"] for g in gstins}
+	downloads = last_downloads(gstins)
+	gaps = {g: [i for i in found[g] if i["area"] == "data" and i["code"] != "D8"] for g in gstins}
 	result = []
 	for g in gstins:
 		s = status.get(g) or {}
@@ -254,19 +305,27 @@ def overview(gstin=None, from_period=None, to_period=None) -> dict:
 			{
 				"gstin": g,
 				"state": _state(g),
-				"tiles": tiles(lambda r, g=g: r["gstin"] == g),
-				"red": red_counts([i for i in reds if i["gstin"] == g]),
-				"missing": sum(1 for i in gaps if i["gstin"] == g),
+				"tiles": tiles(lambda tab, g=g: tabs[tab][g]["rows"]),
+				"red": red_counts(reds[g]),
+				"missing": len(gaps[g]),
 				"session_valid": pull.session_valid(g),
 				"last_pull": str(s.get("last_pull") or "") or None,
 				"last_pull_result": s.get("last_pull_result"),
 				"last_ims_received": str(s.get("last_ims_received") or "") or None,
+				"last_download": downloads.get(g),
 			}
 		)
+	every = lambda what: [x for g in gstins for x in what[g]]  # noqa: E731
 	return {
 		"gstins": result,
-		"overall": {"tiles": tiles(lambda r: True), "red": red_counts(reds), "missing": len(gaps)},
-		"missing": gaps,
+		"overall": {
+			"tiles": tiles(lambda tab: [r for g in gstins for r in tabs[tab][g]["rows"]]),
+			"red": red_counts(every(reds)),
+			"missing": len(every(gaps)),
+		},
+		"missing": every(gaps),
+		# GSTINs of another PAN on the company's addresses (setup warning D8): not counted anywhere else.
+		"setup": gst.foreign_gstins(gst.site_company()) if gst.enabled() else [],
 	}
 
 
@@ -301,9 +360,13 @@ def bill(doctype: str, name: str) -> dict:
 
 
 def ready_names(gstin: str, period: str) -> dict[str, list[str]]:
-	"""{doctype: [names]} of the GSTIN's unclaimed bills ready to claim in period."""
+	"""{doctype: [names]} of the GSTIN's unclaimed bills ready to claim in period (none in a locked one): posted from the
+	GST start period on, as the Ready tab and close step 6 list them (round 3, R13: a bill posted before it may have
+	been claimed in a return before the start, R0)."""
 	result = {}
-	for row in claims("Unclaimed", gstin=gstin, to_period=period, from_period="011900")["rows"]:
+	if periods.is_valid(period) and chain.is_locked(gstin, period):
+		return result
+	for row in claims("Unclaimed", gstin=gstin, to_period=period)["rows"]:
 		if row["ready_for"] == period:
 			result.setdefault(row["doctype"], []).append(row["name"])
 	return result
@@ -349,12 +412,35 @@ def periods_list(gstin=None) -> list[dict]:
 	)
 
 
+def last_downloads(gstins) -> dict:
+	"""{GSTIN: when its portal data (GSTR-2B, GSTR-2A, any GSTR Import Log) was last downloaded, by the pull or by India
+	Compliance's own screens}: the pull's own time (last_pull) says nothing of downloads made outside it."""
+	if not gstins:
+		return {}
+	found = {}
+	for row in frappe.get_all(
+		"GSTR Import Log", filters={"gstin": ["in", list(gstins)]}, fields=["gstin", "last_updated_on", "modified"]
+	):
+		at = get_datetime(row.last_updated_on or row.modified)
+		if row.gstin not in found or at > found[row.gstin]:
+			found[row.gstin] = at
+	return {g: str(at) for g, at in found.items()}
+
+
+def _unfiled_3b(gstin, period) -> str:
+	"""A GSTR-3B not shown filed whose status is known: "not filed" after its due date (checked since), else "not due"."""
+	from accounts_intelligence.gst import due
+
+	return "not filed" if periods.today() > due.gstr3b(gstin, period) else "not due"
+
+
 def portal(gstin=None) -> list[dict]:
 	"""Per GSTIN: session, stamps and a month-by-month matrix of what has arrived."""
 	from accounts_intelligence.gst import pull
 
 	gaps = missing.items(gstin)
 	result = []
+	downloads = last_downloads(_gstins(gstin))
 	for g in _gstins(gstin):
 		logs = {
 			log.return_period: log
@@ -380,23 +466,31 @@ def portal(gstin=None) -> list[dict]:
 		}
 		months, period = [], gst.start_period()
 		latest = periods.latest_open_period()
-		while periods.key(period) <= periods.key(latest):
-			log, ret = logs.get(period), returns.get(period)
-			codes = sorted({i["code"] for i in gaps if i["gstin"] == g and i["period"] == period})
-			months.append(
-				{
-					"period": period,
-					"gstr2b": ("no data" if log.data_not_found else "downloaded") if log else ("missing" if "D1" in codes else "not due"),
-					"gstr3b": (
-						("filed" if ret.acknowledgement_number else "not verified")
-						if ret and ret.filing_status == "Filed"
-						else ("unknown" if "D2" in codes else "not due")
-					),
-					"figures": records.get(period),
-					"missing": codes,
-				}
-			)  # fmt: skip
-			period = periods.shift(period, 1)
+		with periods.cached():
+			while periods.key(period) <= periods.key(latest):
+				# GSTR-2B is monthly; GSTR-3B is the return the month is in (a quarterly filer's quarter end)
+				filed_in = periods.return_period(g, period)
+				log, ret = logs.get(period), returns.get(filed_in)
+				codes = sorted({i["code"] for i in gaps if i["gstin"] == g and i["period"] == period})
+				unknown = any(
+					i["code"] == "D2" and i.get("return_type") == "GSTR-3B" and i["gstin"] == g and i["period"] == filed_in
+					for i in gaps
+				)
+				months.append(
+					{
+						"period": period,
+						"return_period": filed_in,
+						"gstr2b": ("no data" if log.data_not_found else "downloaded") if log else ("missing" if "D1" in codes else "not due"),
+						"gstr3b": (
+							("filed" if ret.acknowledgement_number else "not verified")
+							if ret and ret.filing_status == "Filed"
+							else ("unknown" if unknown else _unfiled_3b(g, filed_in))
+						),
+						"figures": records.get(filed_in),
+						"missing": codes,
+					}
+				)  # fmt: skip
+				period = periods.shift(period, 1)
 		credential = frappe.db.get_value(
 			"GST Credential",
 			{"gstin": g, "service": "Returns", "parenttype": "GST Settings"},
@@ -416,6 +510,7 @@ def portal(gstin=None) -> list[dict]:
 				"gstin": g, "state": _state(g), "session_valid": pull.session_valid(g),
 				"session_expiry": str(credential) if credential else None,
 				**{k: (str(v) if v else None) for k, v in status.items()},
+				"last_download": downloads.get(g),
 				"months": months,
 				"items": [i for i in gaps if i["gstin"] == g],
 			}

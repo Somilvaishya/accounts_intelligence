@@ -3,6 +3,7 @@
 view                         Accounts User, Accounts Manager, Accounts Intelligence User / Manager, System Manager
 explain / reopen a red item  Accounts Manager, Accounts Intelligence Manager, System Manager
 claim, IMS, pulls            Accounts Manager, System Manager (plus India Compliance's own checks)
+register correction          both of the above (apply_fix)
 """
 
 import re
@@ -23,9 +24,9 @@ VIEW_ROLES = (
 )
 EXPLAIN_ROLES = ("Accounts Manager", "Accounts Intelligence Manager", "System Manager")
 ACT_ROLES = ("Accounts Manager", "System Manager")
-# Red items a review can explain; a tie-out gap (R13) is explained on its period (explain_period), and missing
-# data (D) cannot be explained away.
-RULE = re.compile(r"^R([1-9]|1[0-24-6])$")
+# Issues a review can explain: every code of every area (R, S, E, H and later ones) but missing data (D), which
+# cannot be explained away, and the tie-out gap R13, explained on its period (explain_period).
+RULE = re.compile(r"^(R([1-9]|1[0-24-6])|[A-CE-QS-Z][0-9]{1,2})$")
 REASONS = ("Timing difference", "Supplier to correct", "Accepted risk", "Wrong match", "Other")
 
 
@@ -37,16 +38,19 @@ def require(roles):
 @frappe.whitelist(methods=["POST"])
 def explain(rule: str, reference_doctype: str, reference_name: str, reason: str, note: str, gstin: str | None = None,
 			period: str | None = None) -> str:  # fmt: skip
-	"""Explain a red item: it stays listed, marked Explained. Returns the review's name."""
+	"""Explain an issue: it stays listed, marked Explained. Returns the review's name."""
 	require(EXPLAIN_ROLES)
+	_gstin_arg(gstin)
+	if period:
+		_period_arg(period)
 	if not RULE.match(rule or ""):
-		frappe.throw(_("{0} is not a GST red-list rule.").format(rule))
+		frappe.throw(_("{0} is not an issue that can be explained.").format(rule))
 	if reason not in REASONS:
 		frappe.throw(_("{0} is not a reason.").format(reason))
 	note = (note or "").strip()
 	if not note:
 		frappe.throw(_("Write a note: an explanation needs one."))
-	if not frappe.db.exists(reference_doctype, reference_name):
+	if not frappe.db.exists(reference_doctype, reference_name) and not _make_reference(reference_doctype, reference_name):
 		frappe.throw(_("{0} {1} not found.").format(reference_doctype, reference_name))
 	values = {
 		"status": "Explained",
@@ -71,6 +75,27 @@ def explain(rule: str, reference_doctype: str, reference_name: str, reason: str,
 	return review.name
 
 
+GSTR3B_RECORD = re.compile(r"^GSTR-3B-([0-9A-Z]{15})-(\d{6})$")
+
+
+def _make_reference(doctype: str, name: str) -> bool:
+	"""An issue of a period with no record yet (a V4 or T1 of an open period) points to the period's GSTR-3B record, and
+	a GSTIN-wide one (V4 with no common credit) to the GSTIN's status row: made here, for the explanation to keep."""
+	from accounts_intelligence import gst
+	from accounts_intelligence.gst import periods
+	from accounts_intelligence.gst.liability import gstr3b
+
+	own = gst.company_gstins(gst.site_company()) if gst.enabled() else []
+	match = GSTR3B_RECORD.match(name or "")
+	if doctype == gstr3b.DOCTYPE and match and match.group(1) in own and periods.is_valid(match.group(2)):
+		gstr3b._stub(match.group(1), match.group(2))
+		return True
+	if doctype == "Accounts Intelligence GSTIN Status" and name in own:
+		frappe.get_doc({"doctype": doctype, "gstin": name}).insert(ignore_permissions=True)
+		return True
+	return False
+
+
 @frappe.whitelist(methods=["POST"])
 def reopen(review: str):
 	"""Take an explanation back: the item is red again."""
@@ -85,6 +110,8 @@ def reopen(review: str):
 def set_filed_figures(gstin: str, period: str, figures: str | dict):
 	"""Table 4 typed from a filed GSTR-3B, when it cannot be pulled from the portal."""
 	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
 	from accounts_intelligence.gst import tieout
 
 	doc = tieout.set_filed_figures(gstin, period, frappe.parse_json(figures))
@@ -102,6 +129,8 @@ def set_filed_figures(gstin: str, period: str, figures: str | dict):
 def explain_period(gstin: str, period: str, note: str):
 	"""Accept a period's tie-out gap with a note: the period locks and the gap stays listed, explained."""
 	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
 	note = (note or "").strip()
 	if not note:
 		frappe.throw(_("Write a note: an explanation needs one."))
@@ -130,6 +159,8 @@ def explain_period(gstin: str, period: str, note: str):
 def reopen_period(gstin: str, period: str):
 	"""Unlock a tied or explained period and tie it out again."""
 	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
 	from accounts_intelligence.gst import tieout
 
 	name = tieout.name_of(gstin, period)
@@ -151,6 +182,12 @@ def _own_gstin(gstin: str):
 		frappe.throw(_("{0} is not a GSTIN of this company.").format(gstin))
 
 
+def _gstin_arg(gstin: str | None):
+	"""An optional GSTIN filter must be one of the company's own (a GSTIN of another PAN is refused)."""
+	if gstin:
+		_own_gstin(gstin)
+
+
 def _pulls_on():
 	"""Nothing reaches the GST portal unless "Pull from GST Portal" is on (spec section 10)."""
 	from accounts_intelligence import gst
@@ -169,7 +206,11 @@ def pull_now(gstin: str):
 	require(ACT_ROLES)
 	_pulls_on()
 	_own_gstin(gstin)
-	frappe.enqueue("accounts_intelligence.gst.pull.pull", queue="long", timeout=1800, gstin=gstin, force=True)
+	# one job per GSTIN: pressing it again while one is queued or running queues nothing more
+	frappe.enqueue(
+		"accounts_intelligence.gst.pull.pull", queue="long", timeout=1800, gstin=gstin, force=True,
+		job_id=f"ai-gst-pull-{gstin}", deduplicate=True,
+	)  # fmt: skip
 
 
 @frappe.whitelist(methods=["POST"])
@@ -221,9 +262,20 @@ def dashboard_boot() -> dict:
 @frappe.whitelist(methods=["GET"])
 def overview(gstin: str | None = None, from_period: str | None = None, to_period: str | None = None) -> dict:
 	require(VIEW_ROLES)
+	_gstin_arg(gstin)
 	from accounts_intelligence.gst import views
 
 	return views.overview(gstin, from_period, to_period)
+
+
+@frappe.whitelist(methods=["GET"])
+def verdict(gstin: str | None = None) -> dict:
+	"""Is GST in order: a summary and the lines that say why not (gst/verdict.py)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import verdict as answer
+
+	return answer.verdict(gstin or None)
 
 
 @frappe.whitelist(methods=["GET"])
@@ -231,6 +283,7 @@ def claims(
 	tab: str, gstin: str | None = None, from_period: str | None = None, to_period: str | None = None
 ) -> dict:
 	require(VIEW_ROLES)
+	_gstin_arg(gstin)
 	from accounts_intelligence.gst import views
 
 	return views.claims(tab, gstin, from_period, to_period)
@@ -238,9 +291,19 @@ def claims(
 
 @frappe.whitelist(methods=["GET"])
 def bill_detail(doctype: str, name: str) -> dict:
+	"""The bill drawer: only a bill of the company, on one of its own GSTINs."""
 	require(VIEW_ROLES)
+	from accounts_intelligence import gst
 	from accounts_intelligence.gst import views
 
+	if doctype not in gst.DOCTYPES:
+		frappe.throw(_("{0} is not a bill doctype").format(doctype))
+	bill = frappe.db.get_value(doctype, name, ["company", "company_gstin"], as_dict=True)
+	if not bill:
+		frappe.throw(_("{0} {1} not found").format(doctype, name))
+	if bill.company != gst.site_company():
+		frappe.throw(_("{0} is a bill of another company.").format(name))
+	_own_gstin(bill.company_gstin)
 	return views.bill(doctype, name)
 
 
@@ -256,15 +319,17 @@ def table4(gstin: str, period: str) -> dict:
 @frappe.whitelist(methods=["GET"])
 def red_list(gstin: str | None = None) -> dict:
 	require(VIEW_ROLES)
-	from accounts_intelligence.gst import red
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import cache, issues
 
-	items = red.items(gstin)
-	return {"items": items, "summary": red.summary(items)}
+	items = cache.issues(gstin or None)
+	return {"items": items, "summary": issues.summary(items)}
 
 
 @frappe.whitelist(methods=["GET"])
 def missing_data(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
+	_gstin_arg(gstin)
 	from accounts_intelligence.gst import missing
 
 	return missing.items(gstin)
@@ -273,6 +338,7 @@ def missing_data(gstin: str | None = None) -> list:
 @frappe.whitelist(methods=["GET"])
 def filed_periods(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
+	_gstin_arg(gstin)
 	from accounts_intelligence.gst import views
 
 	return views.periods_list(gstin)
@@ -281,6 +347,7 @@ def filed_periods(gstin: str | None = None) -> list:
 @frappe.whitelist(methods=["GET"])
 def portal_status(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
+	_gstin_arg(gstin)
 	from accounts_intelligence.gst import views
 
 	return views.portal(gstin)
@@ -293,6 +360,13 @@ def portal_status(gstin: str | None = None) -> list:
 def claim(doctype: str, names: str | list, period: str) -> dict:
 	require(ACT_ROLES)
 	return register.claim(doctype, frappe.parse_json(names) if isinstance(names, str) else names, period)
+
+
+@frappe.whitelist(methods=["POST"])
+def claim_late(doctype: str, names: str | list) -> dict:
+	"""Claim bills missed in a filed GSTR-3B in the latest open period, as "Missed in an earlier return"."""
+	require(ACT_ROLES)
+	return register.claim_late(doctype, frappe.parse_json(names) if isinstance(names, str) else names)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -322,10 +396,39 @@ def claim_ready(gstin: str, period: str) -> dict:
 	return result
 
 
+@frappe.whitelist(methods=["GET"])
+def fix_suggestion(gstin: str, period: str) -> dict:
+	"""The claims and unclaims that would close a filed period's tie-out gap (gst/fix.py)."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import fix
+
+	return fix.suggest(gstin, period)
+
+
+@frappe.whitelist(methods=["POST"])
+def apply_fix(gstin: str, period: str, unclaim: str | list, claim: str | list) -> dict:
+	"""Apply a register correction to a filed, unlocked period; it is tied out again at the end. It claims and
+	unclaims bills, so it needs the claim roles as well as the explain roles."""
+	require(EXPLAIN_ROLES)
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import fix
+
+	return fix.apply(
+		gstin,
+		period,
+		frappe.parse_json(unclaim) if isinstance(unclaim, str) else unclaim,
+		frappe.parse_json(claim) if isinstance(claim, str) else claim,
+	)
+
+
 @frappe.whitelist(methods=["POST"])
 def lock_period(gstin: str, period: str):
 	"""Tie a reopened period out again with its stored filed figures; it locks if it ties."""
 	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
 	from accounts_intelligence.gst import tieout
 
 	doc = tieout.relock(gstin, period)
@@ -337,3 +440,413 @@ def lock_period(gstin: str, period: str):
 		message=f"Locked again: {doc.status}",
 	)
 	return doc.status
+
+
+# ── IMS and matching (gst/ims.py) ───────────────────────────────────────────
+
+
+def _inward_gstin(inward: str) -> str:
+	"""The supplier document's company GSTIN, which must be one of the company's own."""
+	gstin = frappe.db.get_value("GST Inward Supply", inward, "company_gstin")
+	if not gstin:
+		frappe.throw(_("Supplier document {0} not found.").format(inward))
+	_own_gstin(gstin)
+	return gstin
+
+
+@frappe.whitelist(methods=["GET"])
+def ims_rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import ims
+
+	return ims.rows(gstin, view or "all", period or None)
+
+
+@frappe.whitelist(methods=["POST"])
+def ims_action(gstin: str, names: str | list, action: str) -> dict:
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import ims
+
+	return ims.act(gstin, frappe.parse_json(names) if isinstance(names, str) else names, action)
+
+
+@frappe.whitelist(methods=["POST"])
+def ims_upload(gstin: str) -> dict:
+	require(ACT_ROLES)
+	_pulls_on()
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import ims
+
+	return ims.upload(gstin)
+
+
+@frappe.whitelist(methods=["POST"])
+def ims_download(gstin: str) -> dict:
+	require(ACT_ROLES)
+	_pulls_on()
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import ims
+
+	return ims.download(gstin)
+
+
+@frappe.whitelist(methods=["GET"])
+def match_candidates(inward: str) -> list:
+	require(VIEW_ROLES)
+	_inward_gstin(inward)
+	from accounts_intelligence.gst import ims
+
+	return ims.candidates(inward)
+
+
+@frappe.whitelist(methods=["POST"])
+def match_link(inward: str, doctype: str, name: str) -> dict:
+	require(ACT_ROLES)
+	_inward_gstin(inward)
+	from accounts_intelligence.gst import ims
+
+	return ims.link(inward, doctype, name)
+
+
+@frappe.whitelist(methods=["POST"])
+def match_unlink(inward: str) -> dict:
+	require(ACT_ROLES)
+	_inward_gstin(inward)
+	from accounts_intelligence.gst import ims
+
+	return ims.unlink(inward)
+
+
+# ── month close (gst/close.py) ──────────────────────────────────────────────
+
+
+@frappe.whitelist(methods=["GET"])
+def close_steps(gstin: str, period: str) -> dict:
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import close
+
+	return close.steps(gstin, period)
+
+
+@frappe.whitelist(methods=["GET"])
+def next_actions(gstin: str | None = None) -> list:
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import close
+
+	return close.next_actions(gstin or None)
+
+
+# ── sales: GSTR-1 (gst/sales/gstr1.py) ──────────────────────────────────────
+
+
+def _period_arg(period: str):
+	from accounts_intelligence.gst import periods
+
+	if not periods.is_valid(period):
+		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
+
+
+@frappe.whitelist(methods=["GET"])
+def gstr1_periods(gstin: str | None = None) -> list:
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.sales import gstr1
+
+	return gstr1.periods_list(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
+def gstr1_detail(gstin: str, period: str) -> dict:
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst.sales import gstr1
+
+	return gstr1.detail(gstin, period)
+
+
+@frappe.whitelist(methods=["POST"])
+def gstr1_recompute(gstin: str, period: str) -> dict:
+	"""Work the period out again from the books and India Compliance's filed data (changes no books, but stores
+	the result and commits it: the claim roles)."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst.sales import gstr1
+
+	return gstr1.recompute(gstin, period)
+
+
+@frappe.whitelist(methods=["GET"])
+def sales_checks(gstin: str | None = None, code: str | None = None) -> dict:
+	"""E-invoice, e-way bill and HSN issues (E1–E5, H1–H3) with their counts."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import sales
+
+	if code and code not in sales.CHECK_CODES:
+		frappe.throw(_("{0} is not a sales check.").format(code))
+	return sales.checks(gstin or None, code or None)
+
+
+# ── GSTR-3B every table, interest and late fee, credit ledger (gst/liability/) ───
+
+
+@frappe.whitelist(methods=["GET"])
+def gstr3b_periods(gstin: str | None = None) -> list:
+	"""Every GSTR-3B period from the start period, newest first: status, due date, days late, every table's books
+	against filed, interest and late fee due against paid."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.liability import gstr3b
+
+	return gstr3b.periods_list(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
+def gstr3b_prepare(gstin: str, period: str) -> dict:
+	"""The figures to file for a GSTR-3B: 3.1, 3.1.1, 3.2 and 5 from the books, 4 from the register, 6.1 from them."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst.liability import gstr3b
+
+	return gstr3b.prepare(gstin, period, with_warnings=True)
+
+
+@frappe.whitelist(methods=["GET"])
+def credit_ledger(gstin: str) -> dict:
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.liability import ledger
+
+	return ledger.credit_ledger(gstin)
+
+
+@frappe.whitelist(methods=["POST"])
+def set_ledger_opening(gstin: str, values: str | dict) -> dict:
+	"""The electronic credit ledger's balance before the first period under control, per head."""
+	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.liability import ledger
+
+	heads = frappe.parse_json(values) if isinstance(values, str) else values
+	ledger.set_opening(gstin, heads)
+	register.log("Tie-out", ledger.STATUS, [gstin], message=f"Credit ledger opening set: {frappe.as_json(heads)}")
+	return {"ok": True}
+
+
+@frappe.whitelist(methods=["POST"])
+def set_due_date(gstin: str, return_type: str, period: str, due_date: str | None = None) -> dict:
+	"""The due date of one return period as extended by notification (empty: the statutory one again). Returns the
+	period's row (GSTR-1 or GSTR-3B)."""
+	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst import due
+
+	doc = due.set_override(gstin, return_type, period, due_date or None)
+	register.log(
+		"Tie-out", doc.doctype, [doc.name], period=doc.period,
+		message=f"{return_type} due date set by hand: {due_date or 'statutory again'}",
+	)  # fmt: skip
+	if return_type == "GSTR-1":
+		from accounts_intelligence.gst.sales import gstr1
+
+		return gstr1.row_of(gstin, doc.period)
+	from accounts_intelligence.gst.liability import gstr3b
+
+	return gstr3b.row_of(gstin, doc.period)
+
+
+@frappe.whitelist(methods=["POST"])
+def set_filed_tables(gstin: str, period: str, tables: str | dict) -> dict:
+	"""Tables 5.1 / 6.1 typed from the filed GSTR-3B where the portal's data cannot be read. Returns the period row."""
+	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst.liability import gstr3b
+
+	values = frappe.parse_json(tables) if isinstance(tables, str) else tables
+	row = gstr3b.set_hand_tables(gstin, period, values)
+	register.log(
+		"Tie-out", gstr3b.DOCTYPE, [gstr3b.name_of(gstin, row["period"])], period=row["period"],
+		message=f"Filed tables entered by hand: {', '.join(sorted(values))}",
+	)  # fmt: skip
+	return row
+
+
+# ── reversals: Rules 37, 37A, 42 / 43 and 17(5) (gst/reversal/) ─────────────
+
+
+@frappe.whitelist(methods=["GET"])
+def rule42(gstin: str, fy: str) -> dict:
+	"""Rules 42 / 43 for one GSTIN and financial year ("2026-2027"): every period's common credit, exempt and total
+	turnover, ratio, required, booked and difference, the annual true-up, and whether the rules apply."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.reversal import rule42 as rules
+
+	return rules.months(gstin, fy)
+
+
+@frappe.whitelist(methods=["GET"])
+def reversals(gstin: str | None = None, rule: str | None = None, state: str | None = "all") -> dict:
+	"""Every reversal due, booked, reclaim due or reclaimed (Rules 37, 37A, 42 / 43) and the 17(5) credit India Compliance
+	books itself: {"rows", "counts", "notes"}."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.reversal import view
+
+	return view.reversals(gstin or None, rule or None, state or "all")
+
+
+def _json_list(value) -> list:
+	value = frappe.parse_json(value) if isinstance(value, str) else value
+	if value is None:
+		return []
+	if not isinstance(value, list):
+		frappe.throw(_("Expected a list."))
+	return value
+
+
+@frappe.whitelist(methods=["POST"])
+def book_reversal(rule: str, gstin: str, items: str | list, period: str | None = None) -> dict:
+	"""A draft "Reversal Of ITC" journal entry for the bills (Rules 37 / 37A: [{doctype, name}]) or periods (Rules 42 / 43:
+	[] for every period up to period with more to reverse, or [{period}]), posted on the last day of period (an open
+	GSTR-3B period; by default the first open one from the period it is due in), tied to new register rows that keep
+	the period each was due for. The user submits it. Returns {"journal_entry", "rows"}."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.reversal import book
+
+	return book.book_reversal(rule, gstin, _json_list(items), period or None)
+
+
+@frappe.whitelist(methods=["POST"])
+def book_reclaim(register_names: str | list, period: str | None = None) -> dict:
+	"""A draft "Reclaim of ITC Reversal" journal entry for register rows due for reclaim (period: the open return when
+	not given). Returns {"journal_entry"}."""
+	require(ACT_ROLES)
+	from accounts_intelligence.gst.reversal import book
+
+	return book.book_reclaim(_json_list(register_names), period or None)
+
+
+# ── other returns: suppliers, TDS / TCS, ISD, job work (gst/other/) ─────────
+
+
+@frappe.whitelist(methods=["GET"])
+def suppliers(gstin: str | None = None) -> dict:
+	"""Every supplier GSTIN of the company's bills: {"gstr2a_on", "source", "rows"}; a row's GSTR-2A counts are None while
+	GSTR-2A is off."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.other import suppliers as view
+
+	return view.view(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
+def tdstcs(gstin: str | None = None) -> list:
+	"""TDS / TCS credits per GSTIN, period and kind: the portal (GSTR-2A) against the receivable accounts' debits, and the
+	operators e-commerce sales went through."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.other import tdstcs as credits
+
+	return credits.rows(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
+def isd(gstin: str | None = None) -> dict:
+	"""ISD credit: as distributor (received against distributed per ISD GSTIN and month) and as recipient (ISD credit in
+	GSTR-2B against ISD Recipient Invoices booked)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.other import isd as distribution
+
+	return distribution.view(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
+def jobwork(gstin: str | None = None) -> dict:
+	"""Goods at job workers: every challan line with what came back and its one- / three-year limit, and the ITC-04
+	periods with movements and whether each is marked filed."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst.other import itc04
+
+	return itc04.view(gstin or None)
+
+
+@frappe.whitelist(methods=["POST"])
+def mark_itc04_filed(gstin: str, period: str, filed: str | int = 1) -> dict:
+	"""Mark the GSTIN's ITC-04 for period ("H1 2026-27", "H2 2026-27" or "2026-27") filed on the portal, or not."""
+	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.other import itc04
+
+	done = frappe.utils.cint(filed)
+	doc = itc04.mark_filed(gstin, period, bool(done))
+	register.log("Tie-out", doc.doctype, [doc.name], message=f"ITC-04 {period} of {gstin} marked {'filed' if done else 'not filed'}")
+	return {"ok": True, "filed": bool(done)}
+
+
+# ── annual: GSTR-9 and GSTR-9C (gst/annual/) ─────────────────────────────────
+
+
+@frappe.whitelist(methods=["GET"])
+def annual(gstin: str, fy: str) -> dict:
+	"""GSTR-9 and GSTR-9C of the GSTIN's financial year ("2026-2027") as stored: every line with its source, the
+	checks (Y1, Y2), whether the year is complete and what it is missing. Never worked out here (annual_recompute)."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.annual import year
+
+	return year.view(gstin, fy)
+
+
+@frappe.whitelist(methods=["POST"])
+def annual_recompute(gstin: str, fy: str) -> dict:
+	"""Work the year out again from the filed returns, the register, GSTR-2B and the books (lines typed by hand stay);
+	stores the result: the claim roles."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.annual import DOCTYPE, name_of, parse_fy, year
+
+	result = year.compute(gstin, fy)
+	register.log("Tie-out", DOCTYPE, [name_of(gstin, parse_fy(fy))], message=f"GSTR-9 / 9C {fy} of {gstin} worked out")
+	return result
+
+
+@frappe.whitelist(methods=["POST"])
+def annual_manual(gstin: str, fy: str, key: str, values: str | dict | None = None) -> dict:
+	"""Type a line the returns cannot give (values: {taxable, igst, cgst, sgst, cess}; {} takes it back)."""
+	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.annual import DOCTYPE, name_of, parse_fy, year
+
+	parsed = frappe.parse_json(values) if isinstance(values, str) else values
+	result = year.set_manual(gstin, fy, key, parsed)
+	register.log(
+		"Tie-out", DOCTYPE, [name_of(gstin, parse_fy(fy))], message=f"GSTR-9 / 9C {fy} of {gstin}: line {key} typed by hand"
+	)
+	return result
+
+
+@frappe.whitelist(methods=["GET"])
+def annual_csv(gstin: str, fy: str):
+	"""The year as stored, as a CSV file download."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.annual import fy_label, parse_fy, year
+
+	content = year.csv_content(gstin, fy)
+	frappe.response["filename"] = f"GSTR-9 {gstin} {fy_label(parse_fy(fy))}.csv"
+	frappe.response["filecontent"] = content
+	frappe.response["type"] = "download"

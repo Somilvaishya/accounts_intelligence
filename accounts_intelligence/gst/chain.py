@@ -90,8 +90,7 @@ def steps(doctype: str, bill, inward, period: str) -> list[dict]:
 			{
 				"step": 1,
 				"ok": False,
-				"why": f"{bill.name} is not matched to any supplier document. Match it in Purchase "
-				"Reconciliation or the IMS tool first.",
+				"why": f"{bill.name} is not matched to any supplier document. Match it on IMS & matching first.",
 			},
 			{"step": 2, "ok": False, "why": missing},
 			{"step": 3, "ok": False, "why": missing},
@@ -167,9 +166,16 @@ def claim_refusal(doctype: str, bill, inward, period: str) -> str | None:
 		return f"{period or 'An empty value'} is not a valid GSTR-3B period (MMYYYY)."
 	gstin = bill.get("company_gstin")
 	if is_locked(gstin, period):
-		return f"GSTR-3B {period} is locked (before the GST start period {gst.start_period()}). Claim {name} in an open period."
-	if periods.key(period) > periods.key(periods.latest_open_period()):
-		return f"{period} is in the future. Claim {name} in {periods.latest_open_period()} or earlier."
+		if periods.key(period) < periods.key(gst.start_period()):
+			return f"GSTR-3B {period} is locked (before the GST start period {gst.start_period()}). Claim {name} in an open period."
+		return (
+			f"GSTR-3B {period} is locked: it is filed and tied out with the register (or its gap explained). "
+			f"Claim {name} in an open period, or reopen {period} on the GSTR-3B page first."
+		)
+	# A quarterly filer's open return is the current quarter's period (its last month), even mid-quarter.
+	latest = periods.return_period(gstin, periods.latest_open_period())
+	if periods.key(period) > periods.key(latest):
+		return f"{period} is in the future. Claim {name} in {latest} or earlier."
 	quarter = periods.return_period(gstin, period)
 	if quarter != period:
 		return f"{gstin} files GSTR-3B quarterly: claim {name} in the quarter's period {quarter}."
@@ -222,6 +228,54 @@ def claim_refusal(doctype: str, bill, inward, period: str) -> str | None:
 				f"{deadline.strftime('%d %b %Y')} (period {last} at the latest)."
 			)
 	return None
+
+
+def earliest_period(bill, inward) -> str:
+	"""The first GSTR-3B period the bill can be claimed in without a defer reason: the later of its posting
+	period and its document's GSTR-2B period (quarter ends for a quarterly filer)."""
+	gstin = bill.get("company_gstin")
+	earliest = periods.return_period(gstin, periods.period_of(bill.get("posting_date")))
+	if inward and inward.get("is_downloaded_from_2b") and inward.get("return_period_2b"):
+		earliest = max(earliest, periods.return_period(gstin, inward.return_period_2b), key=periods.key)
+	return earliest
+
+
+def late_period(bill, inward) -> str:
+	"""Where a bill missed in a filed return is claimed late: the first open GSTR-3B period (neither filed nor
+	locked) from its earliest period on, up to the open return (a quarterly filer's quarter ends only)."""
+	gstin = bill.get("company_gstin")
+	latest = periods.return_period(gstin, periods.latest_open_period())
+	period = earliest_period(bill, inward)
+	while periods.key(period) < periods.key(latest):
+		if not periods.is_filed(gstin, period) and not is_locked(gstin, period):
+			return period
+		period = periods.return_period(gstin, periods.shift(period, 1))
+	return latest
+
+
+def late_closed(gstin: str, period: str) -> bool:
+	"""late_period found no open return: the one it gives (the open return) is filed or locked."""
+	return periods.is_filed(gstin, period) or is_locked(gstin, period)
+
+
+def late_refusal(doctype: str, bill, inward, period: str) -> str | None:
+	"""Why the bill cannot be claimed late in period (late_period's answer), or None when it can. A return that
+	is filed or locked was filed without the bill: claiming into it would put the bill in a return it is not in."""
+	if late_closed(bill.get("company_gstin"), period):
+		return (
+			f"No open GSTR-3B return to claim {bill.name} late in: every return up to {period} is filed. "
+			"Claim it in the next return once that period opens."
+		)
+	return claim_refusal(doctype, late_row(bill), inward, period)
+
+
+def late_row(bill):
+	"""The bill as a late claim sees it: with the defer reason "Missed in an earlier return" when it has none
+	(or only "Awaiting portal"), the reason that allows a claim later than its earliest period."""
+	late = frappe._dict(bill)
+	if (bill.get("ai_itc_defer_reason") or gst.AWAITING_PORTAL) == gst.AWAITING_PORTAL:
+		late.ai_itc_defer_reason = gst.MISSED_EARLIER
+	return late
 
 
 def unclaim_refusal(bill) -> str | None:

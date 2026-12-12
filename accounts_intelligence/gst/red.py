@@ -12,16 +12,20 @@ applies to every unclaimed bill. R13 and R14 (tie-out) come from the filed-perio
 	R4  claimed before the period its document reached GSTR-2B
 	R5  document in a filed period's GSTR-2B, bill unclaimed without a defer reason
 	R6  GSTR-2B document (ITC available) with no bill
-	R7  IMS action changed here and not uploaded (amber while open, red once filed)
+	R7  IMS action changed here and not uploaded (amber while open, red once filed); No Action here is to be
+	    decided, not uploaded
+Every item carries area "itc" (missing-data items carry "data").
 	R8  IMS document still No Action after it reached GSTR-2B (open periods)
 	R9  claimed amount differs from GSTR-2B by the tolerance or more in a head
 	R10 claimed while GSTR-2B says ITC not available
 	R11 supplier credit note accepted with a declared ITC reduction that does not fit the claim
 	R12 claimed bill cancelled
-	R15 unclaimed bill past its Section 16(4) date (amber in the days before it)
+	R15 unclaimed bill past its Section 16(4) date (amber in the days before it); amber for a bill posted before the
+	    start period, whose claim in a return before it is not known
 	R16 bill in a locked period whose ITC Claim Period differs from the register
 """
 
+import calendar
 import json
 
 import frappe
@@ -76,7 +80,7 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 	if not gst.enabled():
 		return []
 	company = gst.site_company()
-	gstins = [gstin] if gstin else gst.company_gstins(company)
+	gstins = gst.return_gstins(gstin)  # R7: an ISD registration claims nothing
 	if not company or not gstins:
 		return []
 	ctx = _Context(company, gstins, today)
@@ -110,17 +114,26 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 
 
 def summary(found: list[dict]) -> dict:
-	"""{code: {section: {"count", "explained", "red", "amber", "igst", "cgst", "sgst", "cess"}}}."""
+	"""{code: {section: {"count", "explained", "red", "amber", "igst", "cgst", "sgst", "cess", "gross"}}}.
+
+	The heads are netted (signs kept); "gross" sums their absolute values per head, so gaps of opposite sign
+	in one rule do not hide each other."""
 	result = {}
 	for item in found:
 		bucket = result.setdefault(item["code"], {}).setdefault(
-			item["section"], {"count": 0, "explained": 0, "red": 0, "amber": 0, **dict.fromkeys(HEADS, 0)}
-		)
+			item["section"],
+			{
+				"count": 0, "explained": 0, "red": 0, "amber": 0, **dict.fromkeys(HEADS, 0),
+				"gross": dict.fromkeys(HEADS, 0),
+			},
+		)  # fmt: skip
 		bucket["count"] += 1
 		bucket["explained"] += 1 if item["explained"] else 0
 		bucket[item["severity"]] += 1
 		for head in HEADS:
-			bucket[head] = flt(bucket[head] + flt(item["amounts"].get(head)), 2)
+			amount = flt(item["amounts"].get(head))
+			bucket[head] = flt(bucket[head] + amount, 2)
+			bucket["gross"][head] = flt(bucket["gross"][head] + abs(amount), 2)
 	return result
 
 
@@ -128,6 +141,7 @@ def _item(ctx, code, gstin, period, reference_doctype, reference_name, message, 
 		  document=None, amounts=None, severity="red", section=None):  # fmt: skip
 	return {
 		"code": code,
+		"area": "itc",
 		"severity": severity,
 		"section": section or ctx.section(gstin, period),
 		"gstin": gstin,
@@ -235,7 +249,7 @@ def _claimed(ctx, doctype) -> list[dict]:
 			diffs = [h for h in HEADS if abs(flt(row.tax.get(h)) - portal[h]) >= ctx.tolerance]
 			if diffs:
 				text = ", ".join(
-					f"{HEAD_LABEL[h]} books {flt(row.tax.get(h)):.2f} vs GSTR-2B {portal[h]:.2f}"
+					f"{HEAD_LABEL[h]} books {gst.money(flt(row.tax.get(h)))} vs GSTR-2B {gst.money(portal[h])}"
 					for h in diffs
 				)
 				add(
@@ -293,21 +307,44 @@ def _section_16_4(ctx, doctype, name, row) -> list[dict]:
 	deadline = periods.deadline_16_4(invoice_date)
 	last = periods.last_claim_period_16_4(invoice_date)
 	when = deadline.strftime("%d %b %Y")
-	if ctx.today > deadline:
+	past = ctx.today > deadline
+	if not past and ctx.today < add_days(deadline, -ctx.amber_days):
+		return []
+	# R15 judges every unclaimed bill; the Claims page (and the Overview's tiles) lists those posted from the start period
+	before_start = periods.key(periods.period_of(row.posting_date)) < ctx.start_key
+	if before_start:
+		# Round 3, R0: Unclaimed because India Compliance's ITC Claim Period was Deferred at the opening; the app kept no
+		# register before the start period, so whether a return before it claimed the bill is not known: never "lost".
+		start = gst.start_period()
+		severity = "amber"
+		message = (
+			f"{name} was posted before the GST start period and India Compliance shows its ITC deferred: whether it was "
+			f"claimed in a return before {calendar.month_abbr[int(start[:2])]} {start[2:]} is not known. "
+		)
+		if past:
+			message += f"Its Section 16(4) limit was {when}."
+			action = "Confirm it was claimed (explain this issue with the return), or record it as lost."
+		else:
+			message += f"Its Section 16(4) limit is {when} (GSTR-3B {last} at the latest)."
+			action = f"Confirm it was claimed (explain this issue with the return), or claim it in GSTR-3B {last} filed by {when}."
+	elif past:
 		severity = "red"
 		message = f"{name} is unclaimed and past its Section 16(4) limit ({when}): its ITC is lost."
+		# never a claim deadline in the past: the claim cannot be made any more
+		action = (
+			f"Mark {name} not claimable (Section 16(4) passed) by explaining this issue, or record why its ITC is not "
+			"lost."
+		)
 	else:
-		if ctx.today < add_days(deadline, -ctx.amber_days):
-			return []
 		severity = "amber"
 		message = f"{name} is unclaimed; its Section 16(4) limit is {when} (GSTR-3B {last} at the latest)."
-	return [
-		_item(
-			ctx, "R15", row.company_gstin, last, doctype, name, message,
-			f"Claim {name} in GSTR-3B {last} filed by {when}, or record why not.",
-			bill=name, amounts=row.itc, severity=severity,
-		)
-	]  # fmt: skip
+		action = f"Claim {name} in GSTR-3B {last} filed by {when}, or record why not."
+	item = _item(
+		ctx, "R15", row.company_gstin, last, doctype, name, message, action, bill=name, amounts=row.itc,
+		severity=severity,
+	)  # fmt: skip
+	item["before_start"] = before_start
+	return [item]
 
 
 def _documents(ctx) -> list[dict]:
@@ -344,11 +381,18 @@ def _documents(ctx) -> list[dict]:
 			)
 			if ctx.in_scope(period):
 				filed = periods.is_filed(gstin, period)
+				# No Action here is not a decision: uploading it only resets the portal's (KGO report).
+				action = (
+					f"Decide {_doc(doc)} in IMS: accept it if the bill is right, reject it if not. Uploading No "
+					"Action does not settle it."
+					if doc.ims_action == "No Action"
+					else f"Upload IMS actions for {gstin}."
+				)
 				add(
 					"R7",
 					period,
 					f"IMS action on {_doc(doc)} is {doc.ims_action} here but {doc.previous_ims_action} on the portal.",
-					f"Upload IMS actions for {gstin}.",
+					action,
 					severity="red" if filed else "amber",
 				)
 		if (
@@ -380,7 +424,8 @@ def _documents(ctx) -> list[dict]:
 
 
 def _periods(ctx) -> list[dict]:
-	"""R13 (tie-out gap) and R14 (books changed after the period locked) from the filed-period records."""
+	"""R13 (tie-out gap; of a reopened period too, round 3 R8) and R14 (books changed after the period locked) from the
+	filed-period records."""
 	out = []
 	for doc in frappe.get_all(
 		"Accounts Intelligence GST Period",
@@ -389,13 +434,18 @@ def _periods(ctx) -> list[dict]:
 	):
 		if not ctx.in_scope(doc.period):
 			continue
-		if doc.status in ("Gap", "Explained") and doc.difference:
+		reopened_gap = (
+			doc.status == "Reopened"
+			and doc.difference
+			and any(abs(flt(v)) >= ctx.tolerance for v in json.loads(doc.difference).values())
+		)
+		if (doc.status in ("Gap", "Explained") and doc.difference) or reopened_gap:
 			diff = json.loads(doc.difference)
 			out.append(
 				_item(
 					ctx, "R13", doc.gstin, doc.period, "Accounts Intelligence GST Period", doc.name,
 					f"GSTR-3B {doc.period} of {doc.gstin}: net ITC (4C) filed differs from the register by "
-					+ ", ".join(f"{HEAD_LABEL[h]} {flt(diff.get(h)):.2f}" for h in HEADS if flt(diff.get(h))) + ".",
+					+ ", ".join(f"{HEAD_LABEL[h]} {gst.money(flt(diff.get(h)))}" for h in HEADS if flt(diff.get(h))) + ".",
 					"Correct the register to what was filed (claim or unclaim), or explain the gap.",
 					amounts=diff, section="earlier",
 				)
@@ -406,7 +456,7 @@ def _periods(ctx) -> list[dict]:
 				_item(
 					ctx, "R14", doc.gstin, doc.period, "Accounts Intelligence GST Period", doc.name,
 					f"GSTR-3B {doc.period} of {doc.gstin} is locked but the books changed since: "
-					+ ", ".join(f"{HEAD_LABEL[h]} {flt(drift.get(h)):.2f}" for h in HEADS if flt(drift.get(h))) + ".",
+					+ ", ".join(f"{HEAD_LABEL[h]} {gst.money(flt(drift.get(h)))}" for h in HEADS if flt(drift.get(h))) + ".",
 					"Find the back-dated entry (reversal journal or cancelled claimed bill) and report it in the next GSTR-3B.",
 					amounts=drift, section="earlier",
 				)
@@ -452,7 +502,7 @@ def _credit_note(ctx, doc, period, originals, add) -> list:
 	diffs = [h for h in HEADS if abs(declared[h] - expected[h]) >= ctx.tolerance]
 	if diffs:
 		text = ", ".join(
-			f"{HEAD_LABEL[h]} declared {declared[h]:.2f}, should be {expected[h]:.2f}" for h in diffs
+			f"{HEAD_LABEL[h]} declared {gst.money(declared[h])}, should be {gst.money(expected[h])}" for h in diffs
 		)
 		add(
 			"R11",

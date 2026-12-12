@@ -1,15 +1,15 @@
 // Small building blocks of the GST pages: badges, dialogs, tiles and the period and GSTIN pickers.
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
 import type { Boot, ReadyBoot, Tile } from "./api";
 import {
-  BADGE, count, financialYear, periodKey, periodLabel, periodsBetween, quarter, rupees, shiftPeriod, taxOf, type Tone,
+  BADGE, count, financialYear, isPeriod, periodKey, periodLabel, periodsBetween, quarter, rupees, shiftPeriod, taxOf, type Tone,
 } from "./format";
 
 export function Badge({ tone = "muted", children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
   return (
-    <span title={title} className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${BADGE[tone]}`}>
+    <span title={title} className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${BADGE[tone] ?? BADGE.muted}`}>
       {children}
     </span>
   );
@@ -130,7 +130,16 @@ export function CountCard({ label, value, to, tone, caption }: { label: string; 
   );
 }
 
-export function GstinPicker({ boot, value, onChange }: { boot: Boot; value: string; onChange: (gstin: string) => void }) {
+/** An ISD registration on a page of GSTR-1 / GSTR-3B work: shown, not chosen. */
+const ISD_NOTE = "ISD: see the ISD page";
+const gstinOption = (g: Boot["gstins"][number], noIsd: boolean) => (
+  <option key={g.gstin} value={g.gstin} disabled={noIsd && !!g.isd}>
+    {g.state} · {g.gstin}{noIsd && g.isd ? ` · ${ISD_NOTE}` : ""}
+  </option>
+);
+
+/** `noIsd`: the page is about GSTR-1 / GSTR-3B work, which an ISD registration does not have. */
+export function GstinPicker({ boot, value, onChange, noIsd = false }: { boot: Boot; value: string; onChange: (gstin: string) => void; noIsd?: boolean }) {
   if (boot.gstins.length < 2) {
     const only = boot.gstins[0];
     return only ? <span className="text-sm text-ink-2">{only.state} · <span className="tabular-nums">{only.gstin}</span></span> : null;
@@ -138,7 +147,7 @@ export function GstinPicker({ boot, value, onChange }: { boot: Boot; value: stri
   return (
     <select className="field max-w-full" value={value} onChange={(e) => onChange(e.target.value)} aria-label="GSTIN">
       <option value="">Overall · {boot.gstins.length} GSTINs</option>
-      {boot.gstins.map((g) => <option key={g.gstin} value={g.gstin}>{g.state} · {g.gstin}</option>)}
+      {boot.gstins.map((g) => gstinOption(g, noIsd))}
     </select>
   );
 }
@@ -166,8 +175,10 @@ export function PeriodPicker({ boot, value, onChange }: { boot: ReadyBoot; value
   const latest = boot.latest_period;
   const first = shiftPeriod(boot.start_period, -12);
   const months = periodsBetween(first, latest).reverse();
-  const [mode, setMode] = useState<Mode>(() => modeOf(value));
-  useEffect(() => setMode((current) => (current === "range" && modeOf(value) !== "all" ? current : modeOf(value))), [value.from, value.to]);
+  // Only an end (a link "up to this period"): a range from the start period, not "since the start".
+  const filled: Range = value.to && !value.from ? { from: boot.start_period, to: value.to } : value;
+  const [mode, setMode] = useState<Mode>(() => modeOf(filled));
+  useEffect(() => setMode((current) => (current === "range" && modeOf(filled) !== "all" ? current : modeOf(filled))), [filled.from, filled.to]);
 
   const quarters = [...new Map(months.map((p) => [quarter(p).from, quarter(p)])).values()];
   const years = [...new Map(months.map((p) => [financialYear(p).from, financialYear(p)])).values()];
@@ -226,9 +237,169 @@ export function PeriodPicker({ boot, value, onChange }: { boot: ReadyBoot; value
   );
 }
 
+/** The GSTR-3B period a page was opened for, such as by a month close step: `period` in the address, with
+ * `quarter=1` when it is a quarterly filer's quarter (its last month). Without `period` the page shows every period. */
+export interface PeriodFilter {
+  /** Null: every period. */
+  period: string | null;
+  /** "Nov 2026", or "Oct–Dec 2026 (quarter)". */
+  label: string;
+  /** Whether a month ("MMYYYY") falls in the period; always true when there is none. */
+  has: (month: string | null | undefined) => boolean;
+  /** Show every period again. */
+  clear: () => void;
+}
+
+export function usePeriodFilter(): PeriodFilter {
+  const [params, setParams] = useSearchParams();
+  const asked = params.get("period");
+  const period = isPeriod(asked) ? asked : null;
+  const quarterly = !!period && params.get("quarter") === "1";
+  // The same function while the period stays: pages memoise their rows on it.
+  const has = useMemo(() => {
+    const months = new Set(!period ? [] : quarterly ? periodsBetween(quarter(period).from, period) : [period]);
+    return (month: string | null | undefined) => !period || (!!month && months.has(month));
+  }, [period, quarterly]);
+  return {
+    period,
+    label: !period ? "" : quarterly ? `${quarter(period).label} (quarter)` : periodLabel(period),
+    has,
+    clear: () => setParams((p) => {
+      const n = new URLSearchParams(p);
+      n.delete("period");
+      n.delete("quarter");
+      return n;
+    }, { replace: true }),
+  };
+}
+
+/** "<what> · show all": the page shows only some rows, such as one period's (the link that opened it asked for
+ * them); the button shows every row again. */
+export function FilterChip({ children, onClear, title, action = "show all" }: {
+  children: ReactNode; onClear: () => void; title: string; action?: string;
+}) {
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
+      {children}
+      <button type="button" onClick={onClear} className="inline-flex items-center gap-1 hover:underline" title={title}>
+        · {action} {action === "show all" && <Icon name="close" className="h-3 w-3" />}
+      </button>
+    </span>
+  );
+}
+
+/** "Period: Nov 2026 · show all". */
+export function PeriodChip({ filter }: { filter: PeriodFilter }) {
+  if (!filter.period) return null;
+  return <FilterChip onClear={filter.clear} title="Show every period">Period: {filter.label}</FilterChip>;
+}
+
 /** "Apr 2026 – Dec 2026", or the one month. */
 export function rangeLabel(boot: ReadyBoot, range: Range) {
   const from = range.from ?? boot.start_period;
   const to = range.to ?? boot.latest_period;
   return from === to ? periodLabel(from) : `${periodLabel(from)} – ${periodLabel(to)}`;
+}
+
+export interface TabItem<T extends string> {
+  key: T;
+  label: string;
+  /** Shown beside the label; undefined while it loads, null for none. */
+  count?: number | null;
+  /** Colours the count when it is not zero, such as red for a tab of problems. */
+  tone?: Tone;
+  title?: string;
+}
+
+/** A row of real tabs: one is selected, its panel is what the page shows. Left and right arrows move between
+ * them. On a phone the strip scrolls sideways by itself; the page does not. */
+export function Tabs<T extends string>({ tabs, value, onChange, label, wrap = false }: {
+  tabs: TabItem<T>[]; value: T; onChange: (key: T) => void; label: string;
+  /** Many tabs: on a wide screen they wrap onto a second row instead of scrolling. */
+  wrap?: boolean;
+}) {
+  const strip = useRef<HTMLDivElement>(null);
+  // The selected tab stays in view inside the strip on a phone; only the strip scrolls, never the page.
+  useEffect(() => {
+    const box = strip.current?.parentElement;
+    const tab = strip.current?.querySelector<HTMLElement>(`[data-tab="${value}"]`);
+    if (!box || !tab) return;
+    const left = tab.offsetLeft - box.offsetLeft;
+    if (left < box.scrollLeft) box.scrollLeft = left - 16;
+    else if (left + tab.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = left + tab.offsetWidth - box.clientWidth + 16;
+  }, [value]);
+  const onKey = (e: ReactKeyboardEvent, index: number) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    const next = tabs[(index + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+    onChange(next.key);
+    strip.current?.querySelector<HTMLElement>(`[data-tab="${next.key}"]`)?.focus();
+  };
+  const countTone = (tab: TabItem<T>, active: boolean) => {
+    if (active) return "bg-accent text-white";
+    if (!tab.count || !tab.tone) return "bg-sunken text-ink-2";
+    return BADGE[tab.tone];
+  };
+  return (
+    <div className="-mx-4 overflow-x-auto px-4 lg:mx-0 lg:px-0">
+      <div ref={strip} role="tablist" aria-label={label}
+        className={`flex min-w-max gap-1 border-b border-line ${wrap ? "lg:min-w-0 lg:flex-wrap lg:gap-y-0" : ""}`}>
+        {tabs.map((tab, i) => {
+          const active = tab.key === value;
+          return (
+            <button key={tab.key} type="button" role="tab" data-tab={tab.key} aria-selected={active} tabIndex={active ? 0 : -1}
+              title={tab.title} onClick={() => onChange(tab.key)} onKeyDown={(e) => onKey(e, i)}
+              className={`-mb-px flex items-center gap-2 whitespace-nowrap border-b-2 px-3 pb-2.5 pt-2 text-sm transition-colors ${
+                active ? "border-accent font-semibold text-ink" : "border-transparent text-ink-2 hover:border-line hover:text-ink"}`}>
+              {tab.label}
+              {tab.count !== null && (
+                <span className={`min-w-[1.5rem] rounded-full px-1.5 py-0.5 text-center text-xs font-medium tabular-nums ring-inset ${countTone(tab, active)}`}>
+                  {tab.count === undefined ? "…" : count(tab.count)}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** A page that works on one GSTIN at a time: the GSTIN in the address, or the only one the company has. */
+export function oneGstin(boot: Boot, gstin: string) {
+  return gstin || (boot.gstins.length === 1 ? boot.gstins[0].gstin : "");
+}
+
+/** The GSTIN picker of a page that needs one GSTIN (no "Overall"). */
+export function OneGstinPicker({ boot, value, onChange, noIsd = false }: { boot: Boot; value: string; onChange: (gstin: string) => void; noIsd?: boolean }) {
+  if (boot.gstins.length < 2) return <GstinPicker boot={boot} value={value} onChange={onChange} noIsd={noIsd} />;
+  return (
+    <select className="field max-w-full" value={value} onChange={(e) => onChange(e.target.value)} aria-label="GSTIN">
+      {!value && <option value="">Choose a GSTIN…</option>}
+      {boot.gstins.map((g) => gstinOption(g, noIsd))}
+    </select>
+  );
+}
+
+/** "Pick a GSTIN": every GSTIN of the company as a card, with what `note` says about it. */
+export function GstinChooser({ boot, title, onPick, note, noIsd = false }: {
+  boot: Boot; title: string; onPick: (gstin: string) => void; note?: (gstin: string) => ReactNode; noIsd?: boolean;
+}) {
+  return (
+    <section className="card p-4">
+      <h2 className="font-semibold tracking-tight">{title}</h2>
+      <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+        {boot.gstins.map((g) => (
+          <button key={g.gstin} type="button" onClick={() => onPick(g.gstin)} disabled={noIsd && !!g.isd} title={noIsd && g.isd ? ISD_NOTE : undefined}
+            className="flex items-center justify-between gap-3 rounded-lg border border-line px-3 py-2.5 text-left transition-colors enabled:hover:border-accent/50 enabled:hover:bg-sunken disabled:opacity-50">
+            <span className="min-w-0">
+              <span className="block font-medium">{g.state}</span>
+              <span className="block text-xs tabular-nums text-ink-3">{g.gstin}</span>
+            </span>
+            <span className="shrink-0 text-right text-xs">{noIsd && g.isd ? <span className="text-ink-3">{ISD_NOTE}</span> : note?.(g.gstin)}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
 }

@@ -231,25 +231,37 @@ def check(gstin: str, period: str):
 	now = books(gstin, period)
 	doc.books = frappe.as_json(now)
 	doc.last_checked = now_datetime()
+	# round 3, R8: a period the accountant reopened stays Reopened (never locked here) until they lock it again
+	# (relock); its figures and gap are still worked out, the gap listed as R13
+	reopened = doc.status == "Reopened"
 	if doc.locked:
 		at_lock = json.loads(doc.books_at_lock) if doc.books_at_lock else now
 		drift = _difference(now["4C"], at_lock["4C"])
 		doc.drift = None if _within(drift) else frappe.as_json(drift)
 	elif not doc.filed_json:
-		doc.status = "Awaiting filed data"
+		if not reopened:
+			doc.status = "Awaiting filed data"
 	else:
 		filed = parse_filed(doc.filed_json)
 		if filed is None:
-			doc.status, doc.filed, doc.difference = "Unreadable", None, None
+			doc.filed, doc.difference = None, None
+			if not reopened:
+				doc.status = "Unreadable"
 		else:
 			diff = _difference(filed["4C"], now["4C"])
 			doc.filed = frappe.as_json(filed)
 			doc.difference = frappe.as_json(diff)
-			if not _within(diff):
+			if reopened:
+				pass
+			elif not _within(diff):
 				doc.status = "Gap"
-			elif doc.status != "Reopened":
+			else:
 				doc.status, doc.locked, doc.books_at_lock, doc.drift = "Tied", 1, doc.books, None
 	doc.save(ignore_permissions=True)
+	# every other table of the period's GSTR-3B keeps this Table 4 (gst/liability/gstr3b.py)
+	from accounts_intelligence.gst.liability import gstr3b
+
+	gstr3b.after_tieout(gstin, period, now)
 	return doc
 
 
@@ -264,7 +276,8 @@ def store_filed(gstin: str, period: str, data, source: str = "Portal"):
 		)
 	doc.filed_json = data if isinstance(data, str) else frappe.as_json(data)
 	doc.source = source
-	doc.status = "Awaiting filed data"  # new figures: a reopened period may lock again
+	if doc.status != "Reopened":  # round 3, R8: new figures never lock a reopened period (relock does)
+		doc.status = "Awaiting filed data"
 	if doc.is_new():
 		doc.insert(ignore_permissions=True)
 	else:
@@ -298,7 +311,8 @@ def relock(gstin: str, period: str):
 def explain(gstin: str, period: str, note: str):
 	"""Accept the period's gap with a reason: it locks, and stays listed as explained."""
 	doc = frappe.get_doc(DOCTYPE, name_of(gstin, period))
-	if doc.status not in ("Gap", "Explained"):
+	reopened_gap = doc.status == "Reopened" and doc.difference and not _within(json.loads(doc.difference))
+	if doc.status not in ("Gap", "Explained") and not reopened_gap:
 		frappe.throw(_("Only a period with a gap can be explained; this one is {0}.").format(doc.status))
 	doc.status, doc.locked, doc.explanation = "Explained", 1, note
 	doc.explained_by = frappe.session.user
@@ -308,8 +322,9 @@ def explain(gstin: str, period: str, note: str):
 
 
 def reopen(gstin: str, period: str):
-	"""Unlock the period so its claims or filed figures can be corrected. It stays unlocked (Reopened, or Gap
-	if it does not tie) until new filed figures are stored."""
+	"""Unlock the period so its claims or filed figures can be corrected. It stays unlocked and Reopened (a gap meanwhile
+	is R13) until the accountant locks it again (relock): new filed figures, a register change or the daily check
+	never lock it (round 3, R8)."""
 	doc = frappe.get_doc(DOCTYPE, name_of(gstin, period))
 	doc.locked, doc.books_at_lock, doc.drift, doc.explanation, doc.explained_by = 0, None, None, None, None
 	doc.status = "Reopened"
@@ -337,17 +352,19 @@ def recheck(pairs):
 
 
 def check_all():
-	"""Daily: every filed period of the company from the GST start period, each on its own."""
+	"""Daily (long queue): every filed period of the company from the GST start period, each on its own; each GSTIN's
+	filing preference and filed periods read once."""
 	if not gst.enabled():
 		return
 	start = periods.key(gst.start_period())
-	for gstin in gst.company_gstins(gst.site_company()):
-		for period in sorted(periods.filed_periods(gstin), key=periods.key):
-			if periods.key(period) < start:
-				continue
-			try:
-				check(gstin, period)
-				frappe.db.commit()  # one failure does not undo the others
-			except Exception:
-				frappe.db.rollback()
-				frappe.log_error(title=f"Accounts Intelligence: tie-out of {gstin} {period} failed")
+	for gstin in gst.return_gstins():
+		with periods.cached():
+			for period in sorted(periods.filed_periods(gstin), key=periods.key):
+				if periods.key(period) < start:
+					continue
+				try:
+					check(gstin, period)
+					frappe.db.commit()  # one failure does not undo the others
+				except Exception:
+					frappe.db.rollback()
+					frappe.log_error(title=f"Accounts Intelligence: tie-out of {gstin} {period} failed")

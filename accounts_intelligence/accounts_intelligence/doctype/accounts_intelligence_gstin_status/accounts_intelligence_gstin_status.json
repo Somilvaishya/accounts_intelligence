@@ -14,7 +14,9 @@
   "last_returns_check",
   "regen_reference",
   "regen_period",
-  "regen_requested_on"
+  "regen_requested_on",
+  "ledger_section",
+  "ledger_opening"
  ],
  "fields": [
   {
@@ -79,11 +81,23 @@
    "fieldtype": "Datetime",
    "label": "GSTR-2B Regeneration Asked On",
    "read_only": 1
+  },
+  {
+   "fieldname": "ledger_section",
+   "fieldtype": "Section Break",
+   "label": "Electronic Credit Ledger"
+  },
+  {
+   "fieldname": "ledger_opening",
+   "fieldtype": "JSON",
+   "label": "Credit Ledger Opening",
+   "read_only": 1,
+   "description": "The electronic credit ledger's balance per head before the first GSTR-3B period under control"
   }
  ],
  "in_create": 1,
  "links": [],
- "modified": "2026-12-11 18:00:00.000000",
+ "modified": "2026-12-12 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence GSTIN Status",

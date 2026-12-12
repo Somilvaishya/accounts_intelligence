@@ -1,0 +1,339 @@
+"""The electronic credit ledger, rebuilt from the filed GSTR-3B returns, against the books (spec round 2, sections 4
+and 11: L5, L6). India Compliance has no GSTN ledger API: the portal's ledger is rebuilt here.
+
+Per GSTIN, from an opening balance entered once (the ledger before the first period under control), each filed
+return in period order (a return not filed does not move the ledger):
+	in      the return's net ITC, 4(C)
+	used    the credit 6.1 shows used, summed per credit head (IGST credit used for IGST, CGST and SGST is IGST used)
+	closing the period before's closing + in - used
+An opening not entered is not zero: no closing at all until it is (D12, missing.py). A return whose 4(C) or 6.1
+cannot be read has no in / used, and no closing from it on: never zero.
+
+Books, per head, of the GL entries of India Compliance's Input (credit) and Output (liability) accounts carrying
+the GSTIN (GL Entry company_gstin), up to the period's end; the set-off of a period is often booked after its end,
+on the day its return is filed, so journal entries that set it off (debit an Output account and credit an Input
+account, or pay output tax) dated after the period's end and up to its filing date count as the period's:
+	books input        Input balance (debit - credit), less the ITC of the bills posted by the period's end that no
+	                   return up to the period claims (unclaimed, or claimed in a later period): the Input account
+	                   takes a bill's ITC when it is posted, the ledger when a return claims it
+	L5                 closing ≠ books input, by the tolerance on a head: red per period when the books record the
+	                   set-off (a journal entry debiting an Output account and crediting an Input account of the
+	                   GSTIN, from the start period); else one amber per GSTIN: the ledger cannot be compared
+	L6                 Output balance (credit - debit) ≠ 0 at a filed period's end (with its set-off) when a set-off
+	                   entry is in the period: output tax left after the set-off
+A return filed after the end of the next period would take that period's set-off into its own: it is not judged
+(state "na", why); the next return filed on time is compared with every set-off up to its filing, as balances are
+cumulative.
+"""
+
+import json
+
+import frappe
+from frappe import _
+from frappe.utils import flt, get_last_day, getdate
+
+from accounts_intelligence import gst
+from accounts_intelligence.gst import periods
+from accounts_intelligence.gst.liability import HEADS, add, gstr3b, issue, zero
+
+STATUS = "Accounts Intelligence GSTIN Status"
+ACCOUNT_HEADS = {
+	"igst_account": "igst",
+	"cgst_account": "cgst",
+	"sgst_account": "sgst",
+	"cess_account": "cess",
+	"cess_non_advol_account": "cess",
+}
+T_TIES, T_DIFFERS, T_UNREADABLE, T_NA = "ties", "differs", "unreadable", "na"
+NO_OPENING = "the credit ledger's opening is not entered (enter it on this page)"
+FILED_LATE = "filed late; compared cumulatively at the next period that was filed on time"
+
+
+def accounts(company: str, account_type: str) -> dict:
+	"""{account: head} of India Compliance's GST accounts of the type ("Input", "Output") for the company."""
+	from india_compliance.gst_india.utils import get_gst_accounts_by_type
+
+	found = get_gst_accounts_by_type(company, account_type, throw=False) or {}
+	return {found[field]: head for field, head in ACCOUNT_HEADS.items() if found.get(field)}
+
+
+def opening(gstin: str) -> dict | None:
+	"""The credit ledger's opening per head; None when it is not entered (or what is stored is not a figure per
+	head): never zero by default."""
+	return parse_opening(frappe.db.get_value(STATUS, gstin, "ledger_opening"))
+
+
+def parse_opening(value) -> dict | None:
+	try:
+		found = json.loads(value) if isinstance(value, str) else value
+	except ValueError:
+		return None
+	if not isinstance(found, dict):
+		return None
+	return {h: flt(found.get(h), 2) for h in HEADS}
+
+
+def set_opening(gstin: str, values: dict):
+	"""The credit ledger's balance before the first period under control, per head."""
+	if not isinstance(values, dict):
+		frappe.throw(_("The opening is a figure per head."))
+	heads = {}
+	for head in HEADS:
+		value = values.get(head) or 0
+		if isinstance(value, bool) or not isinstance(value, int | float | str):
+			frappe.throw(_("{0}: every figure must be a number.").format(head))
+		try:
+			heads[head] = flt(float(value), 2)
+		except ValueError:
+			frappe.throw(_("{0}: every figure must be a number.").format(head))
+	if frappe.db.exists(STATUS, gstin):
+		frappe.db.set_value(STATUS, gstin, "ledger_opening", json.dumps(heads))
+	else:
+		frappe.get_doc({"doctype": STATUS, "gstin": gstin, "ledger_opening": json.dumps(heads)}).insert(
+			ignore_permissions=True
+		)
+
+
+# ── books ───────────────────────────────────────────────────────────────────
+
+
+def _balance(company, gstin, names: dict, until, sign: int, vouchers=None, after=None) -> dict:
+	"""Per head, sign × (debit − credit) of the GL entries of the accounts carrying the GSTIN up to until (only the
+	given journal entries, after a date, when vouchers is given)."""
+	result = zero()
+	if not names or (vouchers is not None and not vouchers):
+		return result
+	conditions = ["company = %(company)s", "company_gstin = %(gstin)s", "account in %(accounts)s",
+				  "is_cancelled = 0", "posting_date <= %(until)s"]  # fmt: skip
+	if vouchers is not None:
+		conditions += ["voucher_type = 'Journal Entry'", "voucher_no in %(vouchers)s", "posting_date > %(after)s"]
+	rows = frappe.db.sql(
+		f"""select account, sum(debit - credit) as amount from `tabGL Entry`
+		where {' and '.join(conditions)} group by account""",
+		{"company": company, "gstin": gstin, "accounts": list(names), "until": until,
+		 "vouchers": list(vouchers or []) or [""], "after": after},
+		as_dict=True,
+	)  # fmt: skip
+	for row in rows:
+		head = names[row.account]
+		result[head] = flt(result[head] + sign * flt(row.amount), 2)
+	return result
+
+
+def setoff_entries(company: str, gstin: str, inputs: dict, outputs: dict) -> dict:
+	"""{journal entry: (posting date, sets off with credit)} of the GSTIN's submitted journal entries from the start
+	period that debit an Output account: with credit when they also credit an Input account, else a cash payment."""
+	if not outputs:
+		return {}
+	rows = frappe.db.sql(
+		"""
+		select je.name, je.posting_date,
+			max(case when jea.account in %(outputs)s and jea.debit > 0 then 1 else 0 end) as debits_output,
+			max(case when jea.account in %(inputs)s and jea.credit > 0 then 1 else 0 end) as credits_input
+		from `tabJournal Entry` je
+		join `tabJournal Entry Account` jea on jea.parent = je.name and jea.parenttype = 'Journal Entry'
+		where je.docstatus = 1 and je.company = %(company)s and je.company_gstin = %(gstin)s
+			and je.posting_date >= %(start)s and ifnull(je.is_opening, 'No') = 'No'
+		group by je.name, je.posting_date
+		""",
+		{"company": company, "gstin": gstin, "outputs": list(outputs), "inputs": list(inputs) or [""],
+		 "start": periods.to_date(gst.start_period())},
+		as_dict=True,
+	)  # fmt: skip
+	return {r.name: (getdate(r.posting_date), bool(r.credits_input)) for r in rows if r.debits_output}
+
+
+def register_bills(gstin: str) -> list[tuple]:
+	"""[(posting date, key of the GSTR-3B period it is claimed in or None, ITC per head)] of the GSTIN's bills under
+	the register (Unclaimed or Claimed) that carry ITC: the books' Input account takes a bill's ITC when it is posted,
+	the credit ledger when a return claims it (round 3, R4)."""
+	from accounts_intelligence.gst import bills
+
+	company, out = gst.site_company(), []
+	for doctype in gst.DOCTYPES:
+		names = frappe.get_all(
+			doctype,
+			filters={"company": company, "company_gstin": gstin, "docstatus": 1,
+					 "ai_itc_status": ["in", [gst.STATUS_UNCLAIMED, gst.STATUS_CLAIMED]]},
+			pluck="name",
+		)  # fmt: skip
+		for first in range(0, len(names), 500):
+			for row in bills.load(doctype, names[first : first + 500]).values():
+				if not bills.has_itc(row):
+					continue
+				claimed = row.ai_itc_claimed_in if row.ai_itc_status == gst.STATUS_CLAIMED else None
+				key = periods.key(periods.return_period(gstin, claimed)) if periods.is_valid(claimed) else None
+				out.append((getdate(row.posting_date), key, row.itc))
+	return out
+
+
+def _not_claimed(found: list[tuple], period: str, end) -> dict:
+	"""ITC per head of the bills posted by end and not claimed in a return up to period (unclaimed, or claimed later)."""
+	total, key = zero(), periods.key(period)
+	for posted, claimed, itc in found:
+		if posted <= end and (claimed is None or claimed > key):
+			add(total, itc)
+	return total
+
+
+# ── the ledger ──────────────────────────────────────────────────────────────
+
+
+def _rows(gstin: str, books: bool = True):
+	"""(opening, rows, set-off in books, per-period set-off facts) of the GSTIN's credit ledger. Without books, a row's
+	books_input is read only where it is compared (a closing is known and the return was not filed late): the issues
+	need nothing else."""
+	company = gst.site_company()
+	inputs, outputs = accounts(company, "Input"), accounts(company, "Output")
+	entries = setoff_entries(company, gstin, inputs, outputs)
+	with_credit = {name: day for name, (day, credit) in entries.items() if credit}
+	data = gstr3b._load([gstin])
+	start = opening(gstin)
+	closing = None if start is None else dict(start)
+	broken = None  # the first return whose 4(C) or 6.1 cannot be read
+	rows, facts = [], {}
+	bills_of = None  # read once, when a books input is first worked out
+
+	for period in gstr3b.return_periods(gstin):
+		if not periods.is_filed(gstin, period):
+			continue
+		end = getdate(get_last_day(periods.to_date(period)))
+		filed_on = periods.filing_date(gstin, period)
+		until = max(end, filed_on) if filed_on else end
+		next_end = getdate(
+			get_last_day(periods.to_date(periods.return_period(gstin, periods.shift(period, 1))))
+		)
+		late = bool(filed_on and filed_on > next_end)  # its window would take in the next period's set-off
+		later = [n for n, day in with_credit.items() if end < day <= until]
+
+		def books_input(end=end, until=until, later=later, period=period):
+			balance = add(_balance(company, gstin, inputs, end, 1), _balance(company, gstin, inputs, until, 1, later, end))
+			return add(balance, _not_claimed(bills_of, period, end), -1)
+
+		record = data["records"].get((gstin, period))
+		filed = gstr3b.filed_tables(
+			data["raws"].get((gstin, period)), gstr3b._json(record.hand_tables) if record else None
+		)
+		itc_in = filed["4"]["4C"] if filed and filed.get("4") is not None else None
+		itc_used = None
+		if filed and filed.get("6.1") is not None:
+			itc_used = {credit: flt(sum(filed["6.1"]["itc"][credit].values()), 2) for credit in HEADS}
+		if itc_in is None or itc_used is None:
+			broken = broken or period
+		if closing is not None and itc_in is not None and itc_used is not None:
+			closing = add(add(dict(closing), itc_in), itc_used, -1)
+		else:
+			closing = None
+		difference, why = None, None
+		compared = closing is not None and not late
+		if (books or compared) and bills_of is None:
+			bills_of = register_bills(gstin)
+		book = books_input() if books or compared else None
+		if closing is None:
+			state = T_UNREADABLE
+			why = NO_OPENING if start is None else f"4(C) or 6.1 of GSTR-3B {broken} cannot be read"
+		elif late:
+			state, why = T_NA, FILED_LATE
+		else:
+			difference = {h: flt(closing[h] - book[h], 2) for h in HEADS}
+			state = T_DIFFERS if any(abs(difference[h]) >= gst.tolerance() for h in HEADS) else T_TIES
+		rows.append({
+			"period": period, "itc_in": itc_in, "itc_used": itc_used, "closing": None if closing is None else dict(closing),
+			"books_input": book, "difference": difference, "state": state, "why": why,
+		})  # fmt: skip
+		payments = [n for n, (day, _credit) in entries.items() if end < day <= until]
+		in_period = any(periods.to_date(period) <= day <= until for day in with_credit.values())
+		facts[period] = {
+			"until": until,
+			"end": end,
+			"payments": payments,
+			"in_period": in_period,
+			"late": late,
+		}
+	return start, rows, bool(with_credit), facts, (company, outputs)
+
+
+def credit_ledger(gstin: str) -> dict:
+	"""{"opening": heads | None, "opening_set": bool, "rows": [{period, itc_in, itc_used, closing, books_input,
+	difference, state, why}], "setoff_in_books": bool}; a figure that cannot be had (no opening, 4C or 6.1
+	unreadable, or after one) is None; why says why a row is not compared."""
+	with periods.cached():
+		start, rows, setoff, _facts, _books = _rows(gstin)
+	return {"opening": start, "opening_set": start is not None, "rows": rows, "setoff_in_books": setoff}
+
+
+# ── issues L5, L6 ───────────────────────────────────────────────────────────
+
+
+def _text(heads: dict) -> str:
+	from accounts_intelligence.gst.red import HEAD_LABEL
+
+	return ", ".join(f"{HEAD_LABEL[h]} {gst.money(flt(heads[h]))}" for h in HEADS if flt(heads[h]))
+
+
+def _gstin_issues(gstin: str, names: set) -> list[dict]:
+	start, rows, setoff, facts, (company, outputs) = _rows(gstin, books=False)
+	out = []
+	differing = [r for r in rows if r["state"] == T_DIFFERS]
+	if setoff:
+		for row in differing:
+			reference = gstr3b._reference(names, gstin, row["period"])
+			out.append(
+				issue(
+					"L5", gstin, row["period"],
+					f"Credit ledger of {gstin} after GSTR-3B {row['period']} (rebuilt from the filed returns) differs "
+					f"from the books' input tax (ledger − books): {_text(row['difference'])}.",
+					"Find the credit booked but not filed (or filed but not booked) and the set-off not booked as filed; "
+					"correct the books or the next return.",
+					section="earlier", reference_doctype=reference[0], reference_name=reference[1],
+					amounts=row["difference"],
+				)
+			)  # fmt: skip
+	elif differing:
+		row = differing[-1]
+		reference = gstr3b._reference(names, gstin, row["period"])
+		out.append(
+			issue(
+				"L5", gstin, row["period"],
+				f"Books of {gstin} do not record the GST set-off (no journal entry moves output tax against input "
+				"tax): the credit ledger rebuilt from the filed returns cannot be compared with them.",
+				"Book each period's set-off (output tax against input tax, the rest paid in cash) as filed in 6.1.",
+				severity="amber", section="earlier", reference_doctype=reference[0], reference_name=reference[1],
+			)
+		)  # fmt: skip
+	for period, fact in facts.items():
+		if not fact["in_period"] or fact["late"]:  # a late return's window holds the next period's set-off
+			continue
+		left = add(
+			_balance(company, gstin, outputs, fact["end"], -1),
+			_balance(company, gstin, outputs, fact["until"], -1, fact["payments"], fact["end"]),
+		)
+		if any(abs(left[h]) >= gst.tolerance() for h in HEADS):
+			reference = gstr3b._reference(names, gstin, period)
+			out.append(
+				issue(
+					"L6", gstin, period,
+					f"Output tax of {gstin} is left in the books after the set-off of GSTR-3B {period}: {_text(left)}.",
+					"Book the rest of the set-off (credit used and cash paid as in 6.1) so the output tax accounts "
+					"close at nil.",
+					section="earlier", reference_doctype=reference[0], reference_name=reference[1], amounts=left,
+				)
+			)  # fmt: skip
+	return out
+
+
+def issues(gstin: str | None = None) -> list[dict]:
+	"""L5 and L6 of the company's GSTINs (or one)."""
+	if not gst.enabled():
+		return []
+	gstins = gst.return_gstins(gstin)
+	if not gstins:
+		return []
+	names = set(
+		frappe.get_all(gstr3b.DOCTYPE, filters={"gstin": ["in", gstins], "return_type": gstr3b.RETURN_TYPE}, pluck="name")
+	)
+	out = []
+	with periods.cached():
+		for g in gstins:
+			out += _gstin_issues(g, names)
+	return out

@@ -14,6 +14,8 @@ export interface GstinRef {
   gstin: string;
   /** The state's name, such as "Uttar Pradesh". */
   state: string;
+  /** An Input Service Distributor registration: it files only GSTR-6 (the ISD page), no GSTR-1 / GSTR-3B. */
+  isd?: boolean;
 }
 
 export interface Boot {
@@ -29,15 +31,27 @@ export interface Boot {
   can_act: boolean;
   /** The group server's dashboard, on a connected company site. */
   server_url: string | null;
-  pull_enabled: boolean;
+  /** Older servers: whether scheduled pulls from the GST portal are on. */
+  pull_enabled?: boolean;
+  /** Whether pulls from the GST portal are on (Accounts Intelligence Settings); read it through pullsOn(). */
+  pulls_enabled?: boolean;
+  /** Where Accounts Intelligence Settings are, in Desk. */
+  settings_route?: string;
+  /** Every issue code with its one-line title: R1, D2, V1… */
+  codes?: Record<string, string>;
 }
 
 /** The boot data of a site with GST control on: what every company page works with. */
 export type ReadyBoot = Boot & { start_period: string };
 
+/** ready + missed + unclaimed = every unclaimed bill (the Claims page's Ready, Missed and Stuck tabs). */
 export interface Tiles {
   claimed: Tile;
+  /** Ready for an open GSTR-3B period. */
   ready: Tile;
+  /** Ready only for a filed period: missed in that return, to be claimed late. */
+  missed: Tile;
+  /** Stuck at a step: ready for no period. */
   unclaimed: Tile;
   not_claimable: Tile;
   portal_only: Tile;
@@ -52,11 +66,15 @@ export interface RedCounts {
 
 export interface MissingItem {
   code: string;
+  /** "data" for D-codes. */
+  area?: string;
   severity: "red" | "amber";
   gstin: string;
   period: string | null;
   message: string;
   action: string;
+  /** D2: the return whose filing status is not known, "GSTR-3B" or "GSTR-1". */
+  return_type?: string;
 }
 
 export interface GstinOverview extends GstinRef {
@@ -67,12 +85,22 @@ export interface GstinOverview extends GstinRef {
   last_pull: string | null;
   last_pull_result: string | null;
   last_ims_received: string | null;
+  /** When portal data was last downloaded, by the pull or by India Compliance's own screens. */
+  last_download?: string | null;
+}
+
+/** A GSTIN of another PAN on a company address: not counted as the company's. */
+export interface SetupWarning {
+  gstin: string;
+  pan: string;
+  addresses: string[];
 }
 
 export interface Overview {
   gstins: GstinOverview[];
   overall: { tiles: Tiles; red: RedCounts; missing: number };
   missing: MissingItem[];
+  setup: SetupWarning[];
 }
 
 export const TABS = ["Claimed", "Unclaimed", "Not claimable", "Portal only"] as const;
@@ -109,6 +137,19 @@ export interface Row extends Heads {
   step: number | null;
   why: string | null;
   ready_for: string | null;
+  /** Unclaimed rows: "open" when ready_for is an open period, "filed" when it is a filed one, null when not ready. */
+  ready_kind?: "open" | "filed" | null;
+  /** Unclaimed rows: the latest open period, where a late claim goes. */
+  late_period?: string | null;
+  late_ok?: boolean;
+  /** Why a late claim in late_period would be refused. */
+  late_why?: string | null;
+  /** A bill whose chain needs a supplier document and has none linked (false on Portal only rows): what Month
+   * close counts as "with no supplier document" and Claims shows with nodoc=1. */
+  no_document?: boolean;
+  /** Portal only rows: the document came through IMS. False: GSTR-2B only (imports, ISD and the like), what Month
+   * close counts as "not in IMS" and Claims shows with notims=1. */
+  in_ims?: boolean;
 }
 
 export interface ClaimsResult {
@@ -193,12 +234,15 @@ export interface FiledTable {
 
 export interface RedItem {
   code: string;
+  /** "itc" for R-codes, "data" for D-codes; more areas come later. */
+  area?: string;
   severity: "red" | "amber";
   section: "current" | "earlier";
   gstin: string;
   period: string | null;
-  reference_doctype: string;
-  reference_name: string;
+  /** Null for an issue of a period or a GSTIN as a whole. */
+  reference_doctype: string | null;
+  reference_name: string | null;
   bill: string | null;
   /** Purchase Invoice, Bill of Entry or ISD Recipient Invoice: the bill's doctype, when there is a bill. */
   bill_doctype: string | null;
@@ -208,7 +252,21 @@ export interface RedItem {
   action: string;
   explained: boolean;
   review: string | null;
+  /** R15: a bill posted before the GST start period (not on the Claims page): claimed or not is not known. */
+  before_start?: boolean;
 }
+
+export interface RedBucket extends Heads {
+  count: number;
+  explained: number;
+  red: number;
+  amber: number;
+  /** Per head, the sum of absolute values: plus and minus are not netted. */
+  gross?: Heads;
+}
+
+/** Per rule, per section ("current" / "earlier"). */
+export type RedSummary = Record<string, Partial<Record<"current" | "earlier", RedBucket>>>;
 
 export interface FiledPeriod {
   name: string;
@@ -225,8 +283,11 @@ export interface FiledPeriod {
 
 export interface PortalMonth {
   period: string;
-  gstr2b: "downloaded" | "no data" | "missing" | "not due";
-  gstr3b: "filed" | "not verified" | "unknown" | "not due";
+  /** The GSTR-3B period the month is filed in: a quarterly filer's quarter-end month. */
+  return_period?: string;
+  gstr2b: "downloaded" | "no data" | "missing" | "not due" | (string & {});
+  /** "not filed": known not filed after its due date (checked since); "unknown": not checked since. */
+  gstr3b: "filed" | "not verified" | "unknown" | "not due" | "not filed" | (string & {});
   /** The filed-period record's status, if there is one. */
   figures: string | null;
   missing: string[];
@@ -239,8 +300,604 @@ export interface PortalStatus extends GstinRef {
   last_pull_result: string | null;
   last_ims_received: string | null;
   last_ims_upload: string | null;
+  /** When portal data was last downloaded, by the pull or by India Compliance's own screens. */
+  last_download?: string | null;
   months: PortalMonth[];
   items: MissingItem[];
+}
+
+// Month close, next actions ---------------------------------------------------------------------------------
+export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger", "reversals",
+  "jobwork", "isd", "tdstcs", "suppliers", "annual"] as const;
+export type PageName = (typeof PAGES)[number];
+
+/** A screen and its query string: gstin, period, tab, view, rule. */
+export interface PageLink {
+  page: PageName;
+  params: Record<string, string | null | undefined>;
+}
+
+export type StepState = "done" | "todo" | "blocked" | "missing" | "na";
+
+export interface CloseStep {
+  key: string;
+  number: number;
+  title: string;
+  state: StepState;
+  count: number;
+  detail: string | null;
+  link: PageLink | null;
+  /** More screens the step's work is on, each with its own button. */
+  /** Each part of the step's count that has any, with its own count; one may be the main link again. */
+  links?: (PageLink & { label: string; count?: number })[];
+}
+
+export interface CloseSteps {
+  gstin: string;
+  /** The GSTR-3B period the steps are for: a quarter-end month for a quarterly filer. */
+  period: string;
+  filed: boolean;
+  locked: boolean;
+  steps: CloseStep[];
+  /** The GSTIN files GSTR-3B quarterly: its periods are quarter-end months. */
+  quarterly: boolean;
+  /** Every GSTR-3B period of the GSTIN from the start period to the open one, newest first. */
+  periods: string[];
+}
+
+export interface NextAction {
+  gstin: string;
+  state: StepState;
+  period: string | null;
+  key: string;
+  title: string;
+  detail: string | null;
+  count: number;
+  link: PageLink | null;
+  /** Every period the action covers, oldest first, when one step is left in several. */
+  periods?: string[];
+  /** The due date of the return the action is about ("YYYY-MM-DD"), if it has one. */
+  due_date?: string | null;
+  /** Its due date has passed. */
+  overdue?: boolean;
+  /** A return past its due date whose filing status was not checked since. */
+  status_unknown?: boolean;
+  /** The step's number in Month close. */
+  number?: number;
+}
+
+/** One reason GST is not in order, with the screen that deals with it. */
+export interface VerdictLine {
+  tone: "red" | "amber";
+  text: string;
+  count: number | null;
+  amount: number | null;
+  link: PageLink | null;
+}
+
+/** Whether GST is in order: in order only with no red line and no return whose status is not known. */
+export interface Verdict {
+  in_order: boolean;
+  /** Such as "Not in order: 2 returns overdue, 3 statuses not known, 325 red issues". */
+  summary: string;
+  lines: VerdictLine[];
+}
+
+/** Something to do before filing a GSTR-3B, with the screen that does it. */
+export interface Warning {
+  text: string;
+  link: PageLink | null;
+}
+
+// IMS and matching -------------------------------------------------------------------------------------------
+export const IMS_VIEWS = ["decide", "upload", "unmatched", "all"] as const;
+export type ImsView = (typeof IMS_VIEWS)[number];
+export type ImsDecision = "Accepted" | "Rejected" | "Pending" | "No Action";
+
+/** A supplier document (GST Inward Supply) downloaded from IMS. Amounts carry our sign: credit notes negative. */
+export interface ImsRow extends Heads {
+  name: string;
+  supplier_gstin: string | null;
+  supplier_name: string | null;
+  bill_no: string | null;
+  bill_date: string | null;
+  doc_type: string | null;
+  classification: string | null;
+  return_period_2b: string | null;
+  sup_return_period: string | null;
+  taxable_value: number;
+  document_value: number;
+  ims_action: string | null;
+  /** What the portal has (the last upload or download). */
+  previous_ims_action: string | null;
+  /** Decided here, not uploaded yet. */
+  pending_upload: boolean;
+  is_pending_action_allowed: boolean;
+  link_doctype: string | null;
+  link_name: string | null;
+  match_status: string | null;
+  /** The linked bill's register status (ai_itc_status). */
+  bill_status: string | null;
+  claimed_in: string | null;
+  accept_ok: boolean;
+  /** Why accepting it would be refused. */
+  why: string | null;
+}
+
+export interface ImsRows {
+  rows: ImsRow[];
+  counts: Record<ImsView, number>;
+  /** The GSTIN has a valid portal session: Upload and Download need one. */
+  session_valid: boolean;
+}
+
+export interface MatchCandidate extends Heads {
+  doctype: string;
+  name: string;
+  supplier: string | null;
+  bill_no: string | null;
+  bill_date: string | null;
+  score: number;
+  why: string | null;
+}
+
+// Sales: GSTR-1, e-invoice, e-way bill, HSN --------------------------------------------------------------------
+/** A return not shown filed whose filing status was not checked since its due date: not known to be late. */
+export const STATUS_UNKNOWN = "Status not known";
+
+export const GSTR1_STATUSES = ["Not due", "Due", "Overdue", STATUS_UNKNOWN, "Filed – no data", "Ties", "Differs", "Not computed"] as const;
+export type Gstr1Status = (typeof GSTR1_STATUSES)[number];
+
+/** Tax per head and the taxable value. */
+export interface TaxableHeads extends Heads {
+  taxable: number;
+}
+
+export interface Gstr1Period {
+  gstin: string;
+  /** The GSTIN's state, such as "Haryana". */
+  state: string;
+  period: string;
+  status: Gstr1Status;
+  due_date: string | null;
+  filing_date: string | null;
+  /** null until the period is worked out. */
+  books: TaxableHeads | null;
+  /** null until the filed GSTR-1 data is here. Amendments of earlier periods are kept out of the total. */
+  filed: (TaxableHeads & { amendments?: TaxableHeads }) | null;
+  /** Books − filed per head; null without filed data. */
+  difference: (Heads & { taxable?: number }) | null;
+  /** Missing (as zeros) until the period is worked out. */
+  counts?: { mismatch?: number; missing_in_gstr1?: number; missing_in_books?: number } | null;
+  checked_on: string | null;
+}
+
+/** A row of India Compliance's GSTR-1 summary: a section (indent 0) or one of its parts (indent 1). */
+export interface Gstr1SummaryRow {
+  description: string;
+  indent: number;
+  no_of_records?: number | string | null;
+  total_taxable_value?: number;
+  total_igst_amount?: number;
+  total_cgst_amount?: number;
+  total_sgst_amount?: number;
+  total_cess_amount?: number;
+}
+
+export interface Gstr1Row {
+  /** The GSTR-1 section, such as "B2B, SEZ, DE". */
+  subcategory: string;
+  /** The row's key in its section: the document number, or the HSN code / B2CS line for rows without one. */
+  key: string;
+  document_number: string | null;
+  document_date: string | null;
+  customer_gstin: string | null;
+  customer_name: string | null;
+  match_status: "Mismatch" | "Missing in GSTR-1" | "Missing in Books" | string;
+  /** The fields that differ, as words: "Taxable Value, Igst Amount". */
+  differences: string | null;
+  books: Partial<TaxableHeads>;
+  filed: Partial<TaxableHeads>;
+  /** The Sales Invoice behind the row, when it is one. */
+  doctype: string | null;
+  name: string | null;
+}
+
+export interface Gstr1Detail {
+  summary_books: Gstr1SummaryRow[];
+  summary_filed: Gstr1SummaryRow[] | null;
+  /** Why the stored result may not hold: never worked out, or the books changed since. */
+  note?: string | null;
+  /** At most 2,000 rows: when the period's counts add up to more, the list is cut. */
+  rows: Gstr1Row[];
+}
+
+export const SALES_CODES = ["E1", "E2", "E3", "E4", "E5", "H1", "H2", "H3"] as const;
+export type SalesCode = (typeof SALES_CODES)[number];
+
+/** An issue of the sales area: the common issue, and what a sales document adds when the server sends it. */
+export interface SalesIssue extends RedItem {
+  posting_date?: string | null;
+  document_date?: string | null;
+  customer?: string | null;
+  customer_name?: string | null;
+  grand_total?: number | null;
+}
+
+export interface SalesChecks {
+  counts: Partial<Record<SalesCode, number>>;
+  rows: SalesIssue[];
+}
+
+// GSTR-3B every table, interest and late fee, credit ledger ------------------------------------------------------
+export const GSTR3B_TABLES = ["3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "4C", "5", "5.1", "6.1"] as const;
+export type Gstr3bTable = (typeof GSTR3B_TABLES)[number];
+export type TableState = "ties" | "differs" | "unreadable" | "na";
+
+/** One table of a period: books, filed and their difference, and whether they tie. */
+export interface Gstr3bTableRow {
+  books: TaxableHeads | null;
+  filed: TaxableHeads | null;
+  difference: (Heads & { taxable?: number }) | null;
+  state: TableState;
+}
+
+/** Interest or late fee: what is due for the period against what was paid, per head. "na": not late; "cannot
+ * compute": `why` names the missing input. */
+export interface DueVsPaid {
+  due: Heads | null;
+  paid: Heads | null;
+  state: "ok" | "short" | "cannot compute" | "na";
+  /** Why it cannot be worked out; on the late fee also a late GSTR-1's note, whatever the state. */
+  why: string | null;
+  /** Interest: what this return and the ones filed after it paid against it, per head. */
+  settled?: Heads | null;
+  /** Interest: the GSTR-3B periods that paid it. */
+  settled_in?: string[];
+  /** Interest: a GSTR-3B was filed after this one (where the portal puts a late return's interest). */
+  later_filed?: boolean;
+  /** Interest: such as a quarterly filer's PMT-06 deposits not being known. */
+  note?: string | null;
+  /** Late fee only: the GSTR-1 of the period filed late (levied with the next GSTR-3B). */
+  gstr1?: { source: string; period: string; filing_date: string; due_date: string; days_late: number; due: Heads | null; why: string | null; note: string } | null;
+}
+
+export const GSTR3B_STATUSES = ["Ties", "Differs", "Awaiting filed data", "Partly unreadable", "Not filed", STATUS_UNKNOWN] as const;
+
+export interface Gstr3bPeriod {
+  gstin: string;
+  state: string;
+  period: string;
+  filed: boolean;
+  filing_date: string | null;
+  due_date: string | null;
+  days_late: number | null;
+  status: (typeof GSTR3B_STATUSES)[number] | string;
+  tables: Partial<Record<Gstr3bTable, Gstr3bTableRow>>;
+  interest: DueVsPaid | null;
+  late_fee: DueVsPaid | null;
+  checked_on?: string | null;
+  /** An open period: what to do before filing it (reversals to book, bills to claim). */
+  warnings?: Warning[];
+}
+
+/** A 3.2 line: supplies to one place of supply. */
+export interface PosRow {
+  pos: string;
+  taxable: number;
+  igst: number;
+}
+
+/** Inter-state and intra-state values of Table 5. */
+export interface InterIntra {
+  inter: number;
+  intra: number;
+}
+
+/** Figures to file for an open period, from the books (3.1, 3.1.1, 3.2, 5) and the claim register (4). */
+export interface Gstr3bPrepare {
+  gstin: string;
+  period: string;
+  "3.1": { a: TaxableHeads; b: TaxableHeads; c: { taxable: number }; d: TaxableHeads; e: { taxable: number } };
+  "3.1.1": { i: TaxableHeads; ii: TaxableHeads };
+  "3.2": { unreg: PosRow[]; comp: PosRow[]; uin: PosRow[] };
+  "4": { A: Record<Row4A, Heads>; B: Record<Row4B, Heads>; C: Heads; D: Record<Row4B, Heads> };
+  "5": { gst: InterIntra; nongst: InterIntra };
+  "6.1": {
+    liability: { other: Heads; rcm: Heads };
+    itc_available: Heads;
+    /** Per credit head: the amounts of that credit used against each liability head. */
+    itc_use: Record<Head, Heads>;
+    cash: { other: Heads; rcm: Heads };
+  };
+  notes: string[];
+  /** What to do before filing: reversals to book, bills ready and not claimed, missed bills to claim late in it. */
+  warnings?: Warning[];
+}
+
+/** A period of the credit ledger. A figure that cannot be read from the filed return is null, never zero. */
+export interface LedgerRow {
+  period: string;
+  itc_in: Heads | null;
+  itc_used: Heads | null;
+  closing: Heads | null;
+  books_input: Heads | null;
+  difference: Heads | null;
+  state: "ties" | "differs" | "unreadable" | "na" | string;
+  /** Why a row is not compared, such as "filed late; compared at the next period filed on time". */
+  why?: string | null;
+}
+
+export interface CreditLedger {
+  /** null until entered. */
+  opening: Heads | null;
+  /** The opening balance is entered: only then are closing balances worked out and judged. */
+  opening_set?: boolean;
+  rows: LedgerRow[];
+  /** The books record the GST set-off (output against input): only then is the ledger judged against them. */
+  setoff_in_books: boolean;
+}
+
+/** 5.1 and 6.1 typed from the filed GSTR-3B when the portal's summary could not be read. */
+export interface HandTables {
+  "5.1"?: { interest: Heads; late_fee: Heads };
+  "6.1"?: {
+    liability: { other: Heads; rcm: Heads };
+    cash: { tax: Heads; interest: Heads; late_fee: Heads };
+    itc: { igst: Heads; cgst: Heads; sgst: Heads; cess: Heads };
+  };
+}
+
+// Reversals: Rules 37, 37A, 42/43, Section 17(5) ---------------------------------------------------------------
+/** "Rule 37", "Rule 37A", "Rule 42", "Rule 43" or "17(5)". */
+export type ReversalRule = string;
+export type ReversalState = "due" | "booked" | "reclaim due" | "reclaimed";
+
+export interface ReversalRow extends Heads {
+  rule: ReversalRule;
+  gstin: string;
+  /** The GSTR-3B period the reversal (or reclaim) belongs in. */
+  period_due: string | null;
+  /** The bill; empty for Rules 42/43, which reverse a period's common credit. */
+  reference_doctype: string | null;
+  reference_name: string | null;
+  supplier: string | null;
+  invoice_date: string | null;
+  /** Rule 37: the 180th day after the invoice date. */
+  day_180: string | null;
+  /** Rule 37: what is still unpaid. */
+  unpaid: number | null;
+  state: ReversalState | string;
+  journal_entry: string | null;
+  reclaim_journal_entry: string | null;
+  why: string | null;
+  /** The reversal register row (null for a due row with nothing booked): what a reclaim reverses. */
+  register: string | null;
+  register_status: string | null;
+  severity: "red" | "amber" | null;
+  /** The period the reversal was booked in, and the reclaim's. */
+  period: string | null;
+  reclaim_period: string | null;
+  supplier_name: string | null;
+  bill_no: string | null;
+  /** Rule 37: unpaid now (unpaid is at day 180). */
+  unpaid_today?: number | null;
+  /** Rule 37A: whether the supplier filed GSTR-3B for the bill's period; null when not known. */
+  supplier_filed?: boolean | null;
+  /** 17(5): what the filed GSTR-3B shows in 4B(1); null when not filed. */
+  filed_4b1?: Heads | null;
+}
+
+/** A bill the rules cannot judge yet, such as one with no payment ledger entry. */
+export interface ReversalNote {
+  rule: string;
+  gstin: string;
+  severity: "red" | "amber";
+  count: number;
+  bills: string[];
+  message: string;
+}
+
+export interface Reversals {
+  rows: ReversalRow[];
+  /** Every row whatever the state asked: due, booked, reclaim due, reclaimed, and per rule. */
+  counts: Record<string, number> & { rules?: Record<string, number> };
+  notes: ReversalNote[];
+}
+
+export interface Rule42Month {
+  period: string;
+  common: Heads;
+  exempt_turnover: number | null;
+  total_turnover: number | null;
+  ratio: number | null;
+  /** The period the ratio is taken from, when not this one. */
+  ratio_from: string | null;
+  required: Heads | null;
+  required_42: Heads | null;
+  required_43: Heads | null;
+  common_43: Heads | null;
+  booked: Heads;
+  difference: Heads | null;
+  /** na, unreadable, due, over, no common credit, booked, ties. */
+  state: string;
+}
+
+export interface Rule42 {
+  months: Rule42Month[];
+  /** The year's true-up: the same figures over the financial year. */
+  annual: Partial<Omit<Rule42Month, "period">> | null;
+  applicable: boolean;
+  why: string | null;
+}
+
+// Other returns: job work (ITC-04), ISD, TDS / TCS credits, suppliers ------------------------------------------
+export interface Challan {
+  doctype: string;
+  name: string;
+  gstin: string;
+  job_worker: string | null;
+  sent_on: string | null;
+  item_code: string | null;
+  qty_sent: number;
+  qty_back: number;
+  qty_open: number;
+  capital_goods: boolean | number;
+  /** One year after sending (inputs), three (capital goods): past it, a deemed supply on the day sent. */
+  limit_date: string | null;
+  state: "open" | "overdue" | "closed";
+}
+
+export interface Itc04Period {
+  /** "H1 2026-27" (half-yearly) or "2026-27" (annual). */
+  period: string;
+  movements: number;
+  filed: boolean;
+  due_date: string | null;
+  gstin?: string;
+  /** Why half-yearly or yearly, such as "half-yearly: turnover band not set". */
+  basis?: string | null;
+}
+
+export interface Jobwork {
+  challans: Challan[];
+  itc04: Itc04Period[];
+}
+
+export interface IsdDistributor {
+  gstin: string;
+  period: string;
+  received: Heads;
+  distributed: Heads;
+  difference: Heads;
+}
+
+export interface IsdRecipient {
+  gstin: string;
+  period: string;
+  in_2b: Heads;
+  booked: Heads;
+  /** GST Inward Supply documents with no ISD Recipient Invoice. */
+  missing: string[];
+}
+
+export interface Isd {
+  distributor: IsdDistributor[];
+  recipient: IsdRecipient[];
+}
+
+export interface TdsTcsRow {
+  gstin: string;
+  period: string;
+  kind: "TDS" | "TCS";
+  portal: Heads | null;
+  /** Per head only when each head has its own receivable account ("compared": "heads"); else null. */
+  books: Heads | null;
+  difference: Heads | null;
+  /** One account for every head: the comparison is of totals. */
+  total: { portal: number | null; books: number | null; difference: number | null };
+  compared: "heads" | "total";
+  accounts_set: boolean;
+  operators: { etin: string; sales_value: number; credit: number | null }[];
+}
+
+export interface SupplierRow {
+  supplier_gstin: string;
+  supplier: string | null;
+  supplier_name?: string | null;
+  bills: number;
+  claimed_tax: number;
+  cancelled_on: string | null;
+  /** Bills dated on or after the GSTIN's cancellation. */
+  a1: number;
+  /** Bills whose date against the cancellation cannot be told. */
+  a1_unknown?: number | null;
+  /** A1 bills an explanation covers. */
+  a1_explained?: number;
+  /** GSTR-3B periods GSTR-2A was not downloaded late enough to judge: not known, never fine. */
+  gstr3b_not_known?: number | null;
+  /** null when GSTR-2A is off: not known. */
+  not_in_gstr1: number | null;
+  gstr3b_not_filed: number | null;
+  /** Bills GSTR-2A cannot settle yet. */
+  not_known: number | null;
+  state: "cancelled" | "amber" | "unknown" | "ok" | string;
+  /** The GSTR-3B periods of its bills from a cancelled GSTIN (A1, red or amber), oldest first: the periods Month
+   * close counts them in. */
+  periods?: string[];
+  /** Its bills from a cancelled GSTIN per GSTR-3B period. */
+  bills_by_period?: Record<string, number>;
+  /** Those of them not explained, per period: what Month close counts for the period. */
+  open_by_period?: Record<string, number>;
+}
+
+export interface Suppliers {
+  gstr2a_on: boolean;
+  /** What the supplier data comes from, in words. */
+  source: string;
+  rows: SupplierRow[];
+}
+
+// Annual: GSTR-9 and GSTR-9C ------------------------------------------------------------------------------------
+/** A line of GSTR-9 or 9C: a figure that cannot be built from what is here is null, never zero. */
+export interface AnnualLine {
+  key: string;
+  label: string;
+  taxable: number | null;
+  igst: number | null;
+  cgst: number | null;
+  sgst: number | null;
+  cess: number | null;
+  /** "GSTR-1 filed", "GSTR-3B filed", "Register", "GSTR-2B", "Books" or "Manual". */
+  source: string | null;
+  /** Typed by hand (a line the returns cannot give). */
+  manual: boolean;
+}
+
+export interface Annual {
+  gstin: string;
+  fy: string;
+  computed_on: string | null;
+  tables: Record<string, AnnualLine[]>;
+  gstr9c: Record<string, AnnualLine[]>;
+  checks: RedItem[];
+  /** Every check of the year: differs (an issue is raised), ok, or not known with why. */
+  check_states?: { code: string; check: string; state: "ok" | "differs" | "not known" | (string & {}); why: string | null }[];
+  complete: boolean;
+  /** What the year is missing, in words: months or returns not filed or not downloaded. */
+  missing: string[];
+  /** Below this an unreconciled figure is not flagged. */
+  tolerance?: number;
+}
+
+// Register correction of a filed period ------------------------------------------------------------------------
+export interface FixRow extends Heads {
+  doctype: string;
+  name: string;
+  supplier: string | null;
+  bill_no: string | null;
+  bill_date: string | null;
+  reason: string;
+}
+
+export interface FixSuggestion {
+  gstin: string;
+  period: string;
+  status: string;
+  locked: boolean;
+  /** Filed − register, per head. */
+  gap: Heads;
+  unclaim: FixRow[];
+  claim: FixRow[];
+  /** What is left of the gap after every suggestion. */
+  residual: Heads;
+}
+
+export interface FixResult {
+  unclaimed: string[];
+  claimed: string[];
+  refused: Record<string, string>;
+  status: string;
 }
 
 export type Outcome = { claimed?: string[]; unclaimed?: string[]; refused: Record<string, string> };
@@ -251,6 +908,7 @@ export const DEFER_REASONS = [
   "Payment pending over 180 days - Rule 37",
   "Disputed / supplier to issue CN",
   "Supplier to amend",
+  "Missed in an earlier return",
   "Other",
 ];
 
@@ -265,7 +923,7 @@ export const getClaims = (tab: Tab, gstin: string, from?: string, to?: string) =
   call<ClaimsResult>(m("claims"), { tab, gstin, from_period: from, to_period: to });
 export const getBill = (doctype: string, name: string) => call<BillDetail>(m("bill_detail"), { doctype, name });
 export const getTable4 = (gstin: string, period: string) => call<Table4>(m("table4"), { gstin, period });
-export const getRedList = (gstin: string) => call<{ items: RedItem[] }>(m("red_list"), { gstin });
+export const getRedList = (gstin: string) => call<{ items: RedItem[]; summary?: RedSummary }>(m("red_list"), { gstin });
 export const getFiledPeriods = (gstin: string) => call<FiledPeriod[]>(m("filed_periods"), { gstin });
 export const getPortal = (gstin: string) => call<PortalStatus[]>(m("portal_status"), { gstin });
 
@@ -282,7 +940,7 @@ export const explainItem = (item: RedItem, reason: string, note: string) =>
   call<string>(
     m("explain"),
     {
-      rule: item.code, reference_doctype: item.reference_doctype, reference_name: item.reference_name, reason, note,
+      rule: item.code, reference_doctype: item.reference_doctype ?? undefined, reference_name: item.reference_name ?? undefined, reason, note,
       gstin: item.gstin, period: item.period ?? undefined,
     },
     true,
@@ -296,23 +954,103 @@ export const lockPeriod = (gstin: string, period: string) => call<string>(m("loc
 export const setFiledFigures = (gstin: string, period: string, figures: { "4A": Record<Row4A, Heads>; "4B": Record<Row4B, Heads> }) =>
   call<string>(m("set_filed_figures"), { gstin, period, figures: JSON.stringify(figures) }, true);
 
+/** Claim bills missed in a filed return late, each in the first open period after its filed one, with the reason
+ * "Missed in an earlier return". The answer's `period` lists every period used, joined with ", ". */
+export const claimLate = (doctype: string, names: string[]) =>
+  call<Outcome & { period: string }>(m("claim_late"), { doctype, names: JSON.stringify(names) }, true);
+export const getFixSuggestion = (gstin: string, period: string) => call<FixSuggestion>(m("fix_suggestion"), { gstin, period });
+export const applyFix = (gstin: string, period: string, unclaim: { doctype: string; name: string }[], claim: { doctype: string; name: string }[]) =>
+  call<FixResult>(m("apply_fix"), { gstin, period, unclaim: JSON.stringify(unclaim), claim: JSON.stringify(claim) }, true);
+
+export const getGstr1Periods = (gstin?: string) => call<Gstr1Period[]>(m("gstr1_periods"), { gstin });
+export const getGstr1Detail = (gstin: string, period: string) => call<Gstr1Detail>(m("gstr1_detail"), { gstin, period });
+/** Work the period's books against the filed GSTR-1 again. Reads the books; writes only the stored result. */
+export const recomputeGstr1 = (gstin: string, period: string) => call<Gstr1Period>(m("gstr1_recompute"), { gstin, period }, true);
+export const getSalesChecks = (gstin?: string, code?: string) => call<SalesChecks>(m("sales_checks"), { gstin, code });
+
+export const getGstr3bPeriods = (gstin?: string) => call<Gstr3bPeriod[]>(m("gstr3b_periods"), { gstin });
+export const getGstr3bPrepare = (gstin: string, period: string) => call<Gstr3bPrepare>(m("gstr3b_prepare"), { gstin, period });
+export const getCreditLedger = (gstin: string) => call<CreditLedger>(m("credit_ledger"), { gstin });
+export const setLedgerOpening = (gstin: string, values: Heads) =>
+  call<{ ok: boolean }>(m("set_ledger_opening"), { gstin, values: JSON.stringify(values) }, true);
+/** A notified extension: the due date the period is judged by (days late, interest, late fee). Empty clears it. */
+export const setDueDate = (gstin: string, returnType: string, period: string, dueDate: string) =>
+  call<Gstr3bPeriod | null>(m("set_due_date"), { gstin, return_type: returnType, period, due_date: dueDate || undefined }, true);
+export const setFiledTables = (gstin: string, period: string, tables: HandTables) =>
+  call<Gstr3bPeriod>(m("set_filed_tables"), { gstin, period, tables: JSON.stringify(tables) }, true);
+
+export const getReversals = (gstin?: string, rule?: string, state = "all") => call<Reversals>(m("reversals"), { gstin, rule, state });
+/** Creates a DRAFT "Reversal Of ITC" journal entry for the period; someone checks and submits it in Desk. */
+export const bookReversal = (rule: string, gstin: string, items: ({ doctype: string; name: string } | { period: string })[], period: string) =>
+  call<{ journal_entry: string; rows: string[] }>(m("book_reversal"), { rule, gstin, items: JSON.stringify(items), period }, true);
+/** Creates a DRAFT "Reclaim of ITC Reversal" journal entry for the register rows. */
+export const bookReclaim = (registerNames: string[], period?: string) =>
+  call<{ journal_entry: string }>(m("book_reclaim"), { register_names: JSON.stringify(registerNames), period }, true);
+export const getRule42 = (gstin: string, fy: string) => call<Rule42>(m("rule42"), { gstin, fy });
+
+export const getJobwork = (gstin?: string) => call<Jobwork>(m("jobwork"), { gstin });
+export const markItc04Filed = (gstin: string, period: string, filed: boolean) =>
+  call<unknown>(m("mark_itc04_filed"), { gstin, period, filed: filed ? "1" : "0" }, true);
+export const getIsd = (gstin?: string) => call<Isd>(m("isd"), { gstin });
+export const getTdsTcs = (gstin?: string) => call<TdsTcsRow[]>(m("tdstcs"), { gstin });
+export const getSuppliers = (gstin?: string) => call<Suppliers>(m("suppliers"), { gstin });
+
+export const getAnnual = (gstin: string, fy: string) => call<Annual>(m("annual"), { gstin, fy });
+export const recomputeAnnual = (gstin: string, fy: string) => call<Annual>(m("annual_recompute"), { gstin, fy }, true);
+/** Empty values clear the line. */
+export const setAnnualManual = (gstin: string, fy: string, key: string, values: Partial<Record<"taxable" | Head, number>>) =>
+  call<Annual>(m("annual_manual"), { gstin, fy, key, values: JSON.stringify(values) }, true);
+/** The year as CSV: a file download, not JSON. */
+export const annualCsvUrl = (gstin: string, fy: string) =>
+  `/api/method/accounts_intelligence.gst.api.annual_csv?${new URLSearchParams({ gstin, fy })}`;
+
+export const getCloseSteps = (gstin: string, period: string) => call<CloseSteps>(m("close_steps"), { gstin, period });
+export const getNextActions = (gstin?: string) => call<NextAction[]>(m("next_actions"), { gstin });
+export const getVerdict = (gstin?: string) => call<Verdict>(m("verdict"), { gstin });
+
+export const getImsRows = (gstin: string, view: ImsView, period?: string) => call<ImsRows>(m("ims_rows"), { gstin, view, period });
+/** Saved here; the portal gets it on the next upload. */
+export const imsAction = (gstin: string, names: string[], action: ImsDecision) =>
+  call<{ done: string[]; refused: Record<string, string> }>(m("ims_action"), { gstin, names: JSON.stringify(names), action }, true);
+export const getMatchCandidates = (inward: string) => call<MatchCandidate[]>(m("match_candidates"), { inward });
+export const matchLink = (inward: string, doctype: string, name: string) =>
+  call<{ message: string }>(m("match_link"), { inward, doctype, name }, true);
+export const matchUnlink = (inward: string) => call<{ message: string }>(m("match_unlink"), { inward }, true);
+
 // Portal calls: each reaches the GST portal through India Compliance. Only ever on a person's click.
 export const pullNow = (gstin: string) => call<null>(m("pull_now"), { gstin }, true);
 export const regenerate2b = (gstin: string, period: string) => call<null>(m("regenerate_2b"), { gstin, period }, true);
 export const requestOtp = (gstin: string) => call<unknown>(m("request_otp"), { gstin }, true);
 export const authenticateOtp = (gstin: string, otp: string) => call<unknown>(m("authenticate_otp"), { gstin, otp }, true);
+/** Send the IMS decisions made here to the portal. */
+export const imsUpload = (gstin: string) => call<{ message: string }>(m("ims_upload"), { gstin }, true);
+/** Fetch IMS from the portal and match it to bills. */
+export const imsDownload = (gstin: string) => call<{ message: string }>(m("ims_download"), { gstin }, true);
 
 // Group server -----------------------------------------------------------------------------------------------
 export type CellStatus = "ok" | "red" | "amber" | "missing" | "none";
 
+/** Unexplained red and amber issues of an area, and the explained ones. */
+export interface AreaCount {
+  red: number;
+  amber: number;
+  explained: number;
+}
+
 export interface GridCell {
   period: string;
+  /** With an area asked for, the status and counts are that area's only. */
   status: CellStatus;
   red: number;
   amber: number;
   missing: number;
   claimed: Tile;
   unclaimed: Tile;
+  /** Every area's counts (older company sites send none). */
+  areas?: Record<string, AreaCount>;
+  /** The period's GSTR-1 and GSTR-3B status, as the company site has them. */
+  gstr1?: string | null;
+  gstr3b?: string | null;
 }
 
 export interface GridGstin extends GstinRef {
@@ -350,5 +1088,12 @@ export interface ChainRow extends Heads {
   state: "ok" | "red";
 }
 
-export const getGrid = () => call<Grid>("gst.group.grid", {});
+export const getGrid = (area?: string) => call<Grid>("gst.group.grid", { area });
+
+/** Company × area over the last twelve months. */
+export interface GroupAreas {
+  areas: string[];
+  companies: { pan: string; name: string | null; site_url: string | null; cells: Record<string, AreaCount & { periods_red: number }> }[];
+}
+export const getGroupAreas = () => call<GroupAreas>("gst.group.areas", {});
 export const getChain = (a?: string, b?: string) => call<{ rows: ChainRow[]; truncated: boolean }>("gst.group.chain", { a, b });

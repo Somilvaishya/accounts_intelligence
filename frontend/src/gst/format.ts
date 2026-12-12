@@ -1,5 +1,5 @@
 // Periods, amounts, links and labels for the GST pages.
-import { HEADS, type Head, type Heads } from "./api";
+import { HEADS, STATUS_UNKNOWN, type Boot, type Head, type Heads, type PageName, type StepState } from "./api";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const PERIOD = /^(0[1-9]|1[0-2])\d{4}$/;
@@ -72,6 +72,14 @@ export function rupees(value: number | null | undefined) {
 
 export const count = (value: number | null | undefined) => (value == null ? "—" : whole.format(value));
 
+// An amount standing alone in a server message: digits with exactly two decimals, not already grouped or after ₹,
+// not part of a word, a document number ("INV-2026.01") or a rate ("18.00%"). Older servers write them bare.
+const BARE_AMOUNT = /(?<![\w₹,./-])(-?\d+)\.(\d{2})(?![\w%]|\.\d)/g;
+
+/** "tax payable 70241.63" → "tax payable ₹70,241.63": amounts inside a server message, in Indian format. */
+export const moneyText = (text: string | null | undefined) =>
+  (text ?? "").replace(BARE_AMOUNT, (_, units: string, paise: string) => rupees(Number(`${units}.${paise}`)));
+
 /** "1 bill", "12 bills". */
 export const bills = (n: number) => `${whole.format(n)} ${n === 1 ? "bill" : "bills"}`;
 
@@ -99,13 +107,73 @@ export function parseJson<T>(text: string | null | undefined): T | null {
 }
 
 /** A document in Desk, on this site. */
-export const deskUrl = (doctype: string, name: string) =>
-  `/app/${doctype.toLowerCase().replace(/ /g, "-")}/${encodeURIComponent(name)}`;
+export const deskUrl = (doctype: string | null | undefined, name: string | null | undefined) =>
+  `/app/${(doctype ?? "").toLowerCase().replace(/ /g, "-")}/${encodeURIComponent(name ?? "")}`;
 
-/** India Compliance's IMS tool. */
-export const IMS_URL = "/app/gst-invoice-management-system";
+/** Where each page of the GST section lives. The overview is `home` (it differs on the group server). */
+export function pagePath(page: PageName, home: string) {
+  if (page === "overview") return home;
+  // Filed periods became the GSTR-3B page; its Table 4 tab is the tie-out.
+  return page === "periods" ? "/gst/gstr3b" : `/gst/${page}`;
+}
 
-export const isBill = (doctype: string) => ["Purchase Invoice", "Bill of Entry", "ISD Recipient Invoice"].includes(doctype);
+export const PAGE_LABEL: Record<PageName, string> = {
+  overview: "Overview",
+  close: "Month close",
+  issues: "Issues",
+  ims: "IMS & matching",
+  claims: "Claims",
+  periods: "GSTR-3B",
+  portal: "Portal data",
+  gstr1: "GSTR-1",
+  sales: "Invoices & HSN",
+  gstr3b: "GSTR-3B",
+  ledger: "Credit ledger",
+  reversals: "Reversals",
+  jobwork: "Job work (ITC-04)",
+  isd: "ISD",
+  tdstcs: "TDS / TCS credits",
+  suppliers: "Suppliers",
+  annual: "Annual (GSTR-9 / 9C)",
+};
+
+export const STATE_LABEL: Record<StepState, string> = {
+  done: "Done",
+  todo: "To do",
+  blocked: "Blocked",
+  missing: "Data missing",
+  na: "Not applicable",
+};
+
+/** A return step (GSTR-1, GSTR-3B) whose filing status was not checked since its due date: the server marks it
+ * "missing" with the detail "Filing status not checked since …". Shown amber as "Status not known", never late. */
+export const statusUnknownStep = (s: { key: string; state: StepState; detail: string | null; status_unknown?: boolean }) =>
+  s.status_unknown ?? (s.state === "missing" && (s.key === "gstr1" || s.key === "filed") && /^Filing status (not|never) checked/.test(s.detail ?? ""));
+
+/** A label and tone for a server value: the map's, else the value itself, muted (a value a newer server adds). */
+export const lookup = (map: Record<string, [Tone | "none", string]>, value: string): [Tone | "none", string] => map[value] ?? ["muted", value];
+
+/** A step's state badge: its label and tone. */
+export function stepBadge(s: { key: string; state: StepState; detail: string | null; status_unknown?: boolean }): [string, Tone] {
+  if (statusUnknownStep(s)) return [STATUS_UNKNOWN, "warn"];
+  return [STATE_LABEL[s.state] ?? s.state, STATE_TONE[s.state] ?? "muted"];
+}
+
+export const STATE_TONE: Record<StepState, Tone> = {
+  done: "good",
+  todo: "warn",
+  blocked: "bad",
+  missing: "bad",
+  na: "muted",
+};
+
+export const isBill = (doctype: string | null | undefined) => !!doctype && ["Purchase Invoice", "Bill of Entry", "ISD Recipient Invoice"].includes(doctype);
+
+/** Whether pulls from the GST portal are on; an older server calls it pull_enabled. */
+export const pullsOn = (boot: Boot | undefined) => !!(boot?.pulls_enabled ?? boot?.pull_enabled);
+
+/** Accounts Intelligence Settings in Desk. */
+export const settingsRoute = (boot: Boot | undefined) => boot?.settings_route || "/app/accounts-intelligence-settings";
 
 export const STEP_LABEL: Record<number, string> = {
   1: "Matched",
@@ -131,6 +199,40 @@ export const RULES: Record<string, string> = {
   R14: "Books changed after the period locked",
   R15: "Unclaimed near or past the Section 16(4) date",
   R16: "ITC claim period changed outside the register",
+  S1: "Invoice differs between books and filed GSTR-1",
+  S2: "Sales books changed after GSTR-1 was filed",
+  S3: "GSTR-1 tax differs from GSTR-3B 3.1",
+  S4: "GSTR-1 not filed by its due date",
+  E1: "E-invoice (IRN) missing",
+  E2: "E-invoice failed or cancellation pending",
+  E3: "Cancelled invoice with a live IRN",
+  E4: "E-way bill missing",
+  E5: "Cancelled invoice with a live e-way bill",
+  H1: "HSN code missing or too short",
+  H2: "HSN code not in the HSN master",
+  H3: "HSN summary filed differs from the books",
+  L1: "Filed GSTR-3B table differs from the books",
+  L2: "RCM credit taken ahead of RCM tax paid",
+  L3: "Interest due is more than interest paid",
+  L4: "Late fee due is more than late fee paid",
+  L5: "Credit ledger differs from the books' input tax",
+  L6: "Output tax left in the books after the set-off",
+  V1: "Rule 37: unpaid after 180 days, credit not reversed",
+  V2: "Rule 37: credit reclaimed while still unpaid",
+  V3: "Rule 37A: supplier's GSTR-3B not filed, credit not reversed",
+  V4: "Rules 42/43: common credit reversal not as required",
+  J1: "Inputs at a job worker for over a year",
+  J2: "Capital goods at a job worker for over three years",
+  J3: "ITC-04 not marked filed after its due date",
+  I1: "ISD credit received and not distributed",
+  I2: "ISD credit in GSTR-2B with no ISD invoice booked",
+  T1: "TDS / TCS credit on the portal differs from the books",
+  T2: "E-commerce sales with no TCS credit",
+  A1: "Bill from a supplier whose GSTIN was cancelled",
+  A2: "Bill not in the supplier's GSTR-1",
+  A3: "Supplier's GSTR-3B not filed",
+  Y1: "GSTR-9 table differs from the year's returns",
+  Y2: "GSTR-9C: books and GSTR-9 not reconciled",
 };
 
 export const MISSING: Record<string, string> = {
@@ -141,7 +243,50 @@ export const MISSING: Record<string, string> = {
   D5: "GSTR-2B older than the last IMS upload",
   D6: "Portal session expired",
   D7: "Download queued for over 24 hours",
+  D8: "GSTIN of another PAN on a company address",
+  D9: "GSTR-1 filed figures not downloaded",
+  D10: "GSTR-2A not downloaded",
+  D11: "Turnover band not set",
 };
+
+// The server's titles of every issue code (boot.codes), known once the boot data is in.
+let serverCodes: Record<string, string> = {};
+
+export function knowCodes(codes: Record<string, string> | undefined) {
+  if (codes) serverCodes = codes;
+}
+
+/** "V1" → "Rule 37: unpaid after 180 days, credit not reversed": the server's title, else the one kept here. */
+export const codeTitle = (code: string) => serverCodes[code] ?? RULES[code] ?? MISSING[code] ?? "";
+
+/** Words the pages use that need a line of help, shown as a tooltip. */
+export const HELP: Record<string, string> = {
+  "RD - B2B": "Registered supplier, business to business: the bill goes through IMS and GSTR-2B before it can be claimed",
+  "RD - SEZ / UIN / Overseas goods": "From an SEZ unit, a UIN holder or overseas: claimed once it is in GSTR-2B, with no IMS step",
+  "RD - Imports": "Import of goods (Bill of Entry): claimed once it is in GSTR-2B",
+  "RD - ISD": "Credit distributed by an Input Service Distributor: claimed once it is in GSTR-2B",
+  "RD - PoS-restricted": "Place-of-supply rules block the credit: it goes to 4(D)(2), not claimed",
+  "RCM - import of services": "Reverse charge on imported services: credit once the tax is paid in GSTR-3B",
+  "RCM - registered": "Reverse charge from a registered supplier: credit once the tax is paid in GSTR-3B",
+  "RCM - unregistered": "Reverse charge from an unregistered supplier: credit once the tax is paid in GSTR-3B",
+  "URD / Composition / no ITC": "Unregistered or composition supplier, or no ITC on the bill: nothing to claim",
+  "4A IMPG": "GSTR-3B Table 4A(1): import of goods",
+  "4A IMPS": "GSTR-3B Table 4A(2): import of services",
+  "4A ISRC": "GSTR-3B Table 4A(3): inward supplies liable to reverse charge",
+  "4A ISD": "GSTR-3B Table 4A(4): inward supplies from an ISD",
+  "4A OTH": "GSTR-3B Table 4A(5): all other ITC (ordinary bills from registered suppliers)",
+  "Tie-out": "After filing: the filed GSTR-3B (Table 4 and the other tables) checked against the books and the claim register",
+  "Filed – no data": "The GSTR-1 is filed, but what was filed is not downloaded yet: the books cannot be compared with it",
+  [STATUS_UNKNOWN]: "Not shown filed, and its filing status was not checked since the due date: fetch it on Portal data",
+  Desk: "Open the document in ERPNext (Desk), in a new tab",
+};
+
+/** Issue areas: what the Issues page filters on. More come with later milestones. */
+export const AREAS: [string, string][] = [
+  ["itc", "ITC claims"], ["reversal", "Reversals"], ["suppliers", "Suppliers"], ["sales", "Sales"], ["liability", "Liability"],
+  ["jobwork", "Job work"], ["isd", "ISD"], ["tdstcs", "TDS / TCS"], ["annual", "Annual"], ["data", "Missing data"],
+];
+export const AREA_LABEL: Record<string, string> = Object.fromEntries(AREAS);
 
 export const codeOrder = (a: string, b: string) =>
   a.charAt(0).localeCompare(b.charAt(0)) || Number(a.slice(1)) - Number(b.slice(1));
@@ -156,6 +301,9 @@ export const BADGE = {
 };
 export type Tone = keyof typeof BADGE;
 
+/** A tie-out status in words: a reopened period stays reopened, gap or not, until someone locks it again. */
+export const periodStatusLabel = (status: string) => (status === "Reopened" ? "Reopened — lock again when done" : status);
+
 export const PERIOD_TONE: Record<string, Tone> = {
   Tied: "good",
   Gap: "bad",
@@ -164,6 +312,65 @@ export const PERIOD_TONE: Record<string, Tone> = {
   Unreadable: "bad",
   Reopened: "warn",
 };
+
+export const GSTR1_TONE: Record<string, Tone> = {
+  "Not due": "muted",
+  Due: "warn",
+  Overdue: "bad",
+  "Filed – no data": "warn",
+  Ties: "good",
+  Differs: "bad",
+  "Not computed": "warn",
+  [STATUS_UNKNOWN]: "warn",
+};
+
+export const GSTR3B_TONE: Record<string, Tone> = {
+  Ties: "good",
+  Differs: "bad",
+  "Awaiting filed data": "warn",
+  "Partly unreadable": "bad",
+  "Not filed": "warn",
+  [STATUS_UNKNOWN]: "warn",
+};
+
+export const TABLE_TONE: Record<string, Tone> = { ties: "good", differs: "bad", unreadable: "warn", na: "muted" };
+export const TABLE_STATE_LABEL: Record<string, string> = { ties: "ties", differs: "differs", unreadable: "unreadable", na: "n.a." };
+
+/** What each GSTR-3B table holds, in the return's own words, shortened. */
+export const TABLE_LABEL: Record<string, string> = {
+  "3.1a": "3.1(a) Outward taxable supplies",
+  "3.1b": "3.1(b) Zero-rated supplies",
+  "3.1c": "3.1(c) Nil-rated and exempt supplies",
+  "3.1d": "3.1(d) Inward supplies under reverse charge",
+  "3.1e": "3.1(e) Non-GST supplies",
+  "3.1.1": "3.1.1 Supplies through e-commerce operators",
+  "3.2": "3.2 Inter-state supplies to unregistered, composition and UIN holders",
+  "4C": "4(C) Net ITC available",
+  "5": "5 Exempt, nil-rated and non-GST inward supplies",
+  "5.1": "5.1 Interest and late fee",
+  "6.1": "6.1 Payment of tax",
+};
+
+/** Interest and late fee: due against paid. */
+export const DUE_TONE: Record<string, Tone> = { ok: "good", short: "bad", "cannot compute": "warn", na: "muted" };
+export const DUE_LABEL: Record<string, string> = { ok: "paid in full", short: "short", "cannot compute": "cannot compute", na: "not late" };
+
+/** GST state codes (the first two digits of a GSTIN, and a place of supply). */
+const STATE_CODES: Record<string, string> = {
+  "01": "Jammu and Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh", "05": "Uttarakhand", "06": "Haryana",
+  "07": "Delhi", "08": "Rajasthan", "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh",
+  "13": "Nagaland", "14": "Manipur", "15": "Mizoram", "16": "Tripura", "17": "Meghalaya", "18": "Assam", "19": "West Bengal",
+  "20": "Jharkhand", "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat", "25": "Daman and Diu",
+  "26": "Dadra and Nagar Haveli and Daman and Diu", "27": "Maharashtra", "28": "Andhra Pradesh (before 2014)", "29": "Karnataka",
+  "30": "Goa", "31": "Lakshadweep", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry", "35": "Andaman and Nicobar Islands",
+  "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh", "96": "Other country", "97": "Other territory",
+};
+
+/** "07" or "07-Delhi" → "07 Delhi": a place of supply with its state's name. */
+export function placeOfSupply(pos: string | null | undefined) {
+  const code = (pos ?? "").slice(0, 2);
+  return STATE_CODES[code] ? `${code} ${STATE_CODES[code]}` : pos ?? "—";
+}
 
 export function imsTone(action: string | null | undefined): Tone {
   if (action === "Accepted") return "good";

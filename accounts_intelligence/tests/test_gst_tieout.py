@@ -14,8 +14,9 @@ def _heads(values):
 	return dict(zip(("iamt", "camt", "samt", "csamt"), values, strict=True))
 
 
-def retsum(oth=ZERO, isrc=ZERO, rul=ZERO, oth_rev=ZERO, net=True):
-	"""A GSTR-3B summary in GSTN's JSON shape (what RETSUM returns and India Compliance's report writes)."""
+def retsum(oth=ZERO, isrc=ZERO, rul=ZERO, oth_rev=ZERO, net=True, full=False):
+	"""A GSTR-3B summary in GSTN's JSON shape (what RETSUM returns and India Compliance's report writes): Table 4,
+	and with full every other table too, each zero (a return whose other tables can all be read)."""
 	avl = [{"ty": ty, **_heads(ZERO)} for ty in ("IMPG", "IMPS", "ISD")]
 	avl += [{"ty": "ISRC", **_heads(isrc)}, {"ty": "OTH", **_heads(oth)}]
 	rev = [{"ty": "RUL", **_heads(rul)}, {"ty": "OTH", **_heads(oth_rev)}]
@@ -26,7 +27,19 @@ def retsum(oth=ZERO, isrc=ZERO, rul=ZERO, oth_rev=ZERO, net=True):
 	}
 	if net:
 		itc["itc_net"] = _heads([oth[i] + isrc[i] - rul[i] - oth_rev[i] for i in range(4)])
-	return {"gstin": COMPANY_GSTIN, "ret_period": this_period(), "itc_elg": itc}
+	data = {"gstin": COMPANY_GSTIN, "ret_period": this_period(), "itc_elg": itc}
+	if full:
+		zero = {"txval": 0, **_heads(ZERO)}
+		data.update(
+			sup_details=dict.fromkeys(("osup_det", "osup_zero", "osup_nil_exmp", "isup_rev", "osup_nongst"), zero),
+			eco_dtls={"eco_sup": zero, "eco_reg_sup": {"txval": 0}},
+			inter_sup={"unreg_details": [], "comp_details": [], "uin_details": []},
+			inward_sup={"isup_details": [{"ty": "GST", "inter": 0, "intra": 0}, {"ty": "NONGST", "inter": 0, "intra": 0}]},
+			intr_ltfee={"intr_details": _heads(ZERO), "ltfee_details": _heads(ZERO)},
+			tx_pmt={"tx_py": [{"trans_typ": 30002, **_heads(ZERO)}, {"trans_typ": 30003, **_heads(ZERO)}],
+					"pdcash": [{"trans_typ": 30002, "ipd": 0, "cpd": 0, "spd": 0, "cspd": 0}], "pditc": {"i_pdi": 0}},
+		)  # fmt: skip
+	return data
 
 
 class TestTieout(GSTTestCase):
@@ -149,17 +162,23 @@ class TestTieout(GSTTestCase):
 			tieout.reopen(COMPANY_GSTIN, this_period()).status, "Reopened"
 		)  # unlocked, not re-tied
 		self.assertFalse(chain.is_locked(COMPANY_GSTIN, this_period()))
-		# practice 2: 4A(5) left at the full GSTR-2B, the deferred part reversed in 4B(2)
+		# practice 2: 4A(5) left at the full GSTR-2B, the deferred part reversed in 4B(2); round 3, R8: a reopened
+		# period locks again only when the accountant locks it
 		record = tieout.store_filed(
 			COMPANY_GSTIN, this_period(), retsum(oth=(0, 19, 19, 0), oth_rev=(0, 10, 10, 0))
 		)
-		self.assertEqual(record.status, "Tied")
+		self.assertEqual(record.status, "Reopened")
+		self.assertEqual(api.lock_period(COMPANY_GSTIN, this_period()), "Tied")
 
 	def test_r14_drift_after_lock(self):
 		self.claim()
 		self.file()
 		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 9, 0)))
-		self.reversal(2)  # booked later, dated in the locked period
+		with self.assertRaisesRegex(frappe.ValidationError, "is locked"):
+			self.reversal(2)  # a GST journal entry dated in a locked period is refused (M8 block) ...
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)
+		self.reversal(2)  # ... so drift comes from entries booked while control was off
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 1)
 		tieout.check(COMPANY_GSTIN, this_period())
 		item = next(i for i in red.items() if i["code"] == "R14")
 		self.assertEqual(item["amounts"]["cgst"], -2)
@@ -176,7 +195,8 @@ class TestTieout(GSTTestCase):
 		self.assertEqual((record.status, record.locked), ("Explained", 1))
 		self.assertTrue(next(i for i in red.items() if i["code"] == "R13")["explained"])
 		api.reopen_period(COMPANY_GSTIN, this_period())
-		self.assertEqual((self.record().status, self.record().locked), ("Gap", 0))
+		self.assertEqual((self.record().status, self.record().locked), ("Reopened", 0))  # round 3, R8
+		self.assertTrue([i for i in red.items() if i["code"] == "R13"])  # its gap is still listed
 
 	def test_d3_awaiting_and_unreadable(self):
 		self.file()
@@ -214,6 +234,30 @@ class TestTieout(GSTTestCase):
 		api.lock_period(COMPANY_GSTIN, this_period())
 		self.assertEqual((self.record().status, self.record().locked), ("Tied", 1))
 
+	def test_a_reopened_period_stays_open_until_the_accountant_locks_it(self):
+		"""Round 3, R8: new filed figures (the pull fetches a reopened period again), a register change and the daily
+		check never lock a period the accountant reopened; Lock again does. A gap meanwhile is R13."""
+		self.claim()
+		self.file()
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 9, 0)))
+		tieout.reopen(COMPANY_GSTIN, this_period())
+		state = lambda: (self.record().status, self.record().locked)  # noqa: E731
+		self.assertEqual(state(), ("Reopened", 0))
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 9, 0)))
+		self.assertEqual(state(), ("Reopened", 0))
+		tieout.check(COMPANY_GSTIN, this_period())  # a register change or the daily check
+		self.assertEqual(state(), ("Reopened", 0))
+		self.assertFalse(chain.is_locked(COMPANY_GSTIN, this_period()))
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 7, 0)))
+		self.assertEqual(state(), ("Reopened", 0))
+		[item] = [i for i in red.items() if i["code"] == "R13"]
+		self.assertEqual(item["amounts"]["sgst"], -2)
+		tieout.store_filed(COMPANY_GSTIN, this_period(), {"error": "something else"})
+		self.assertEqual(state(), ("Reopened", 0))  # unreadable figures keep it reopened too
+		tieout.store_filed(COMPANY_GSTIN, this_period(), retsum(oth=(0, 9, 9, 0)))
+		self.assertEqual(api.lock_period(COMPANY_GSTIN, this_period()), "Tied")
+		self.assertEqual(state(), ("Tied", 1))
+
 	def test_manual_figures_do_not_replace_portal_figures(self):
 		self.claim()
 		self.file()
@@ -228,3 +272,30 @@ class TestTieout(GSTTestCase):
 		self.reload(bill).cancel()  # locked: the claim stays, the books lose it
 		tieout.check(COMPANY_GSTIN, this_period())
 		self.assertEqual(next(i for i in red.items() if i["code"] == "R14")["amounts"]["cgst"], -9)
+
+
+class TestCheckAllSchedule(GSTTestCase):
+	"""Round 2 review, item 11: the daily tie-out of every filed period runs in the long queue (it can take long on a
+	company with many GSTINs and periods) and reads each GSTIN's filing data once."""
+
+	def test_runs_in_daily_long(self):
+		from accounts_intelligence import hooks
+
+		job = "accounts_intelligence.gst.tieout.check_all"
+		self.assertIn(job, hooks.scheduler_events["daily_long"])
+		self.assertNotIn(job, hooks.scheduler_events.get("daily", []))
+
+	def test_reads_filing_data_once(self):
+		from unittest.mock import patch
+
+		from accounts_intelligence import gst
+		from accounts_intelligence.gst import periods, tieout
+
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		seen = []
+		with patch.object(periods, "filed_periods", return_value={"052026", "062026"}), patch.object(
+			tieout, "check", side_effect=lambda g, p: seen.append(periods._cache() is not None)
+		), patch("frappe.db.commit"):
+			tieout.check_all()
+		self.assertTrue(seen)
+		self.assertTrue(all(seen))

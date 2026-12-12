@@ -1,12 +1,14 @@
 // The group grid (group server): every company's GSTINs over the last 12 months, each cell the worst status of
-// that GSTIN and month with its red count. A company opens its own site's GST pages in a new tab.
+// that GSTIN and month with its red count, for every area or the one picked. Hovering a cell shows each area's
+// counts; a GSTIN's cell also carries its GSTR-1 and GSTR-3B status. A company opens its own site in a new tab.
 import { Fragment } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { ago, short } from "../../format";
 import { Message } from "../../Layout";
 import { getGrid, type CellStatus, type GridCell, type GridCompany } from "../../gst/api";
-import { count, periodLabel, rupees, taxOf } from "../../gst/format";
+import { AREAS, AREA_LABEL, BADGE, GSTR1_TONE, GSTR3B_TONE, count, periodLabel, rupees, taxOf } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
 import { PageHead } from "../../gst/ui";
 
@@ -30,24 +32,49 @@ function companyCell(company: GridCompany, index: number): GridCell | null {
     (t, c) => ({ count: t.count + c[key].count, igst: t.igst + c[key].igst, cgst: t.cgst + c[key].cgst, sgst: t.sgst + c[key].sgst, cess: t.cess + c[key].cess }),
     { count: 0, igst: 0, cgst: 0, sgst: 0, cess: 0 },
   );
+  const areas: Record<string, { red: number; amber: number; explained: number }> = {};
+  for (const c of cells) {
+    for (const [area, n] of Object.entries(c.areas ?? {})) {
+      const t = (areas[area] ??= { red: 0, amber: 0, explained: 0 });
+      t.red += n.red;
+      t.amber += n.amber;
+      t.explained += n.explained;
+    }
+  }
   return {
     period: worst.period, status: worst.status, red: cells.reduce((t, c) => t + c.red, 0), amber: cells.reduce((t, c) => t + c.amber, 0),
     missing: cells.reduce((t, c) => t + c.missing, 0), claimed: add("claimed"), unclaimed: add("unclaimed"),
+    areas: cells.some((c) => c.areas) ? areas : undefined,
   };
 }
 
 const siteGst = (company: GridCompany, query = "") =>
   company.site_url ? `${company.site_url.replace(/\/$/, "")}/intelligence/gst${query}` : undefined;
 
+const AREA_KEYS = AREAS.map(([a]) => a);
+
 export default function GroupGrid() {
   const shell = useGst();
-  const loaded = useLoad(getGrid, `grid|${shell.version}`);
+  const [params, setParams] = useSearchParams();
+  const area = AREA_KEYS.includes(params.get("area") ?? "") ? params.get("area")! : "";
+  const loaded = useLoad(() => getGrid(area || undefined), `grid|${area}|${shell.version}`);
   const data = loaded.data;
   const months = data?.months ?? [];
 
   return (
     <div className="space-y-5">
       <PageHead title="Group GST" caption="Each company's GSTINs over the last 12 months: the worst status of the month, with its red count. Open a company to work on its site." />
+
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Area">
+        <span className="caps mr-1">Area</span>
+        {[["", "All"] as [string, string], ...AREAS].map(([key, label]) => (
+          <button key={key} aria-pressed={area === key}
+            onClick={() => setParams((p) => { const n = new URLSearchParams(p); if (key) n.set("area", key); else n.delete("area"); return n; }, { replace: true })}
+            className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${area === key ? "bg-accent text-white" : "bg-sunken text-ink-2 hover:text-ink"}`}>
+            {label}
+          </button>
+        ))}
+      </div>
 
       {loaded.error && (
         <Message tone="error">
@@ -61,7 +88,7 @@ export default function GroupGrid() {
         <>
           <div className="flex flex-wrap items-center gap-3 text-xs text-ink-2">
             {(["ok", "amber", "red", "missing"] as const).map((s) => (
-              <span key={s} className="flex items-center gap-1.5"><span className={`inline-block h-3.5 w-5 rounded ${STYLE[s]}`} /> {LABEL[s]}</span>
+              <span key={s} className="flex items-center gap-1.5"><span className={`inline-block h-3.5 w-5 rounded ${STYLE[s]}`} /> {LABEL[s] ?? s}</span>
             ))}
             <span className="flex items-center gap-1.5"><span className="inline-block h-3.5 w-5 rounded border border-dashed border-line" /> Nothing that month</span>
           </div>
@@ -88,7 +115,7 @@ export default function GroupGrid() {
                         </td>
                         {months.map((m, i) => (
                           <td key={m} className="px-1 py-1.5">
-                            <CellChip cell={companyCell(company, i)} href={siteGst(company, `?from=${m}&to=${m}`)} strong />
+                            <CellChip cell={companyCell(company, i)} href={siteGst(company, area ? `/issues?area=${area}` : `?from=${m}&to=${m}`)} strong />
                           </td>
                         ))}
                       </tr>
@@ -100,7 +127,8 @@ export default function GroupGrid() {
                           </td>
                           {months.map((m, i) => (
                             <td key={m} className="px-1 py-1">
-                              <CellChip cell={g.cells.find((c) => c.period === m) ?? g.cells[i] ?? null} href={siteGst(company, `?gstin=${g.gstin}&from=${m}&to=${m}`)} />
+                              <CellChip cell={g.cells.find((c) => c.period === m) ?? g.cells[i] ?? null} returns
+                                href={siteGst(company, area ? `/issues?gstin=${g.gstin}&area=${area}` : `?gstin=${g.gstin}&from=${m}&to=${m}`)} />
                             </td>
                           ))}
                         </tr>
@@ -111,26 +139,46 @@ export default function GroupGrid() {
               </table>
             </div>
           </section>
-          <p className="text-xs text-ink-3">Amber: something to look at soon. Data missing: the portal data for the month has not arrived, so it cannot show as fine.</p>
+          <p className="text-xs text-ink-3">
+            Amber: something to look at soon. Data missing: the portal data for the month has not arrived, so it cannot show as fine.
+            {area ? ` Counts are ${AREA_LABEL[area] ?? area} only.` : ""} Hover a cell for each area's counts; the two bars under a GSTIN's
+            cell are its GSTR-1 and GSTR-3B.
+          </p>
         </>
       )}
     </div>
   );
 }
 
-function CellChip({ cell, href, strong }: { cell: GridCell | null; href?: string; strong?: boolean }) {
-  if (!cell || cell.status === "none") return <span className="block h-7 rounded border border-dashed border-line/70" />;
+function CellChip({ cell, href, strong, returns }: { cell: GridCell | null; href?: string; strong?: boolean; returns?: boolean }) {
+  const bars = returns && cell && (cell.gstr1 || cell.gstr3b) ? (
+    <span className="mt-0.5 flex gap-0.5" aria-hidden="true">
+      <span title={`GSTR-1: ${cell.gstr1 ?? "—"}`} className={`h-1 flex-1 rounded-full ring-1 ring-inset ${cell.gstr1 ? BADGE[GSTR1_TONE[cell.gstr1] ?? "muted"] : "bg-sunken ring-line"}`} />
+      <span title={`GSTR-3B: ${cell.gstr3b ?? "—"}`} className={`h-1 flex-1 rounded-full ring-1 ring-inset ${cell.gstr3b ? BADGE[GSTR3B_TONE[cell.gstr3b] ?? "muted"] : "bg-sunken ring-line"}`} />
+    </span>
+  ) : null;
+  if (!cell || cell.status === "none") return <><span className="block h-7 rounded border border-dashed border-line/70" />{bars}</>;
+  const areaLines = Object.entries(cell.areas ?? {})
+    .filter(([, n]) => n.red || n.amber || n.explained)
+    .map(([a, n]) => `${AREA_LABEL[a] ?? a}: red ${n.red} · amber ${n.amber}${n.explained ? ` · explained ${n.explained}` : ""}`);
   const title = [
-    `${periodLabel(cell.period)}: ${LABEL[cell.status]}`,
+    `${periodLabel(cell.period)}: ${LABEL[cell.status] ?? cell.status}`,
     `red ${cell.red} · amber ${cell.amber} · data missing ${cell.missing}`,
+    ...areaLines,
+    ...(cell.gstr1 || cell.gstr3b ? [`GSTR-1 ${cell.gstr1 ?? "—"} · GSTR-3B ${cell.gstr3b ?? "—"}`] : []),
     `claimed ${count(cell.claimed.count)} bills, ${rupees(taxOf(cell.claimed))}`,
     `unclaimed ${count(cell.unclaimed.count)} bills, ${rupees(taxOf(cell.unclaimed))}`,
   ].join("\n");
   const text = cell.status === "red" ? cell.red : cell.status === "amber" ? cell.amber : cell.status === "missing" ? "?" : "";
-  const className = `flex h-7 items-center justify-center rounded text-xs tabular-nums ${strong ? "font-bold" : "font-medium"} ${STYLE[cell.status]}`;
-  return href ? (
-    <a href={href} target="_blank" rel="noreferrer" title={title} className={`${className} hover:opacity-80`}>{text || " "}</a>
-  ) : (
-    <span title={title} className={className}>{text || " "}</span>
+  const className = `flex h-7 items-center justify-center rounded text-xs tabular-nums ${strong ? "font-bold" : "font-medium"} ${STYLE[cell.status] ?? STYLE.none}`;
+  return (
+    <>
+      {href ? (
+        <a href={href} target="_blank" rel="noreferrer" title={title} className={`${className} hover:opacity-80`}>{text || " "}</a>
+      ) : (
+        <span title={title} className={className}>{text || " "}</span>
+      )}
+      {bars}
+    </>
   );
 }
