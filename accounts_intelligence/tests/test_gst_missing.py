@@ -72,6 +72,26 @@ class TestMissing(GSTTestCase):
 		self.assertEqual(len(self.codes("D1", "042026")), 1)
 		self.assertEqual(self.codes("D1", "032026"), [])  # before the start period
 
+	def test_no_d1_or_d2_for_months_before_the_gstin_was_registered(self):
+		"""Round 3, R14: a GSTIN registered in August 2026 (India Compliance's GSTIN registration_date) owes no GSTR-2B,
+		GSTR-1 or GSTR-3B for April to July: no D1 / D2 for them, nor return periods."""
+		from accounts_intelligence.gst.liability import gstr3b
+		from accounts_intelligence.gst.sales import gstr1
+
+		if frappe.db.exists("GSTIN", COMPANY_GSTIN):
+			frappe.db.set_value("GSTIN", COMPANY_GSTIN, "registration_date", "2026-08-10")
+		else:
+			frappe.get_doc(
+				{"doctype": "GSTIN", "gstin": COMPANY_GSTIN, "status": "Active", "registration_date": "2026-08-10"}
+			).insert(ignore_permissions=True)
+		found = missing.items(gstin=COMPANY_GSTIN, today="2026-12-21")
+		months = {i["period"] for i in found if i["code"] in ("D1", "D2")}
+		self.assertTrue(months)
+		self.assertFalse(months & {"042026", "052026", "062026", "072026"}, months)
+		self.assertIn("082026", months)
+		self.assertEqual(gstr3b.return_periods(COMPANY_GSTIN)[0], "082026")
+		self.assertEqual(gstr1.return_periods(COMPANY_GSTIN)[0], "082026")
+
 	def test_d1_data_not_found_counts_as_downloaded(self):
 		self.import_log("112026", data_not_found=1)
 		self.assertEqual(self.codes("D1", "112026"), [])

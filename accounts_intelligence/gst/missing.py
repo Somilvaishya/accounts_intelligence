@@ -122,7 +122,10 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 	out, read = setup, []
 	with periods.cached():
 		for g in gstins:
+			first = periods.key(gst.first_period(g))  # R14: nothing is owed before the GSTIN's registration
 			for p in months:
+				if periods.key(p) < first:
+					continue
 				_due_items(out, g, p, today, downloaded, returns, records, read)
 				_gstr1_status(out, g, p, today, gstr1_status.get((g, p)))
 			_gstin_items(out, g, now, today, status.get(g), credentials.get(g))

@@ -178,6 +178,35 @@ def is_isd(gstin: str | None) -> bool:
 	return gstin in found
 
 
+def registered_from(gstin: str | None) -> str | None:
+	"""The month (MMYYYY) the GSTIN was registered in, by India Compliance's GSTIN record (registration_date), or None
+	when not known (round 3, R14: no return, GSTR-2B or filing status is owed before it). Read once inside a
+	periods.cached() block."""
+	if not gstin:
+		return None
+	from accounts_intelligence.gst import periods
+
+	cache = periods._cache()
+	key = ("registered_from", gstin)
+	if cache is not None and key in cache:
+		return cache[key]
+	value = None
+	if frappe.db.exists("DocType", "GSTIN") and frappe.get_meta("GSTIN").has_field("registration_date"):
+		day = frappe.db.get_value("GSTIN", gstin, "registration_date")
+		value = periods.period_of(day) if day else None
+	if cache is not None:
+		cache[key] = value
+	return value
+
+
+def first_period(gstin: str | None) -> str:
+	"""The first month the GSTIN is under control: the GST start period, or its registration month when later."""
+	from accounts_intelligence.gst import periods
+
+	start, registered = start_period(), registered_from(gstin)
+	return registered if registered and periods.key(registered) > periods.key(start) else start
+
+
 def return_gstins(gstin: str | None = None) -> list[str]:
 	"""The GSTINs that file GSTR-1 and GSTR-3B: the one given, or the company's own, without an input service
 	distributor registration (is_isd)."""

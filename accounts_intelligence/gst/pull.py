@@ -50,6 +50,9 @@ def session_valid(gstin: str) -> bool:
 	)
 
 
+STEP_SAVEPOINT = "ai_gst_pull_step"
+
+
 def pulls_enabled() -> bool:
 	return gst.enabled() and bool(cint(frappe.db.get_single_value(gst.SETTINGS, "gst_pull_enabled")))
 
@@ -77,12 +80,21 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 	company = gst.site_company()
 	result = {"done": [], "errors": {}}
 
-	def step(name, fn, *args) -> bool:
+	def step(name, fn, *args, tried=None) -> bool:
+		"""Run one step in its own savepoint (round 3, R14): a step that fails takes back its own writes only. tried
+		(outside the savepoint) records the attempt, so a failing step is tried again the next day, not every hour."""
+		if tried:
+			tried(*args)
+		frappe.db.savepoint(STEP_SAVEPOINT)
 		try:
 			fn(*args)
 			result["done"].append(name)
 			return True
 		except Exception as e:
+			try:
+				frappe.db.rollback(save_point=STEP_SAVEPOINT)
+			except Exception:
+				pass  # the step committed or rolled back itself: nothing of its own is left to take back
 			frappe.clear_last_message()
 			result["errors"][name] = str(e) or type(e).__name__
 			frappe.log_error(title=f"Accounts Intelligence: GST pull step {name} failed for {gstin}")
@@ -109,10 +121,10 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 		step("reconcile ims", _reconcile_ims, company, gstin)
 		step("reconcile 2b", _reconcile_2b, company, gstin, periods.to_date(gst.start_period()), today)
 	for period in _filed_to_fetch(gstin):
-		step(f"gstr3b {period}", _fetch_filed, gstin, period)
+		step(f"gstr3b {period}", _fetch_filed, gstin, period, tried=_tried_filed)
 	if cint(frappe.db.get_single_value(gst.SETTINGS, "gst_download_gstr1")) and _gstr1_api_enabled(gstin):
 		for period in _gstr1_to_fetch(gstin):
-			step(f"gstr1 {period}", _fetch_gstr1, gstin, period)
+			step(f"gstr1 {period}", _fetch_gstr1, gstin, period, tried=_tried_gstr1)
 
 	message = "Done: " + ", ".join(result["done"]) if result["done"] else "Nothing to fetch."
 	if result["errors"]:
@@ -225,9 +237,9 @@ def _filed_to_fetch(gstin) -> list[str]:
 	return wanted
 
 
-def _fetch_filed(gstin, period):
-	from india_compliance.gst_india.api_classes import taxpayer_returns
-
+def _tried_filed(gstin, period):
+	"""Recorded before the call (outside the step's savepoint): a failing or unreadable return is tried again the next
+	day, not every hour."""
 	from accounts_intelligence.gst import tieout
 
 	name = tieout.name_of(gstin, period)
@@ -235,8 +247,14 @@ def _fetch_filed(gstin, period):
 		frappe.get_doc(
 			{"doctype": PERIOD, "gstin": gstin, "period": period, "status": "Awaiting filed data"}
 		).insert(ignore_permissions=True)
-	# Recorded before the call: a failing or unreadable return is tried again the next day, not every hour.
 	frappe.db.set_value(PERIOD, name, "last_fetch", now_datetime(), update_modified=False)
+
+
+def _fetch_filed(gstin, period):
+	from india_compliance.gst_india.api_classes import taxpayer_returns
+
+	from accounts_intelligence.gst import tieout
+
 	response = taxpayer_returns.GSTR3bAPI(company_gstin=gstin, return_period=period).get_data()
 	if isinstance(response, dict) and response.get("error_type"):
 		raise frappe.ValidationError(f"GSTR-3B {period}: {response.get('error_type')}")
@@ -279,9 +297,9 @@ def _gstr1_to_fetch(gstin) -> list[str]:
 	return sorted(wanted, key=periods.key)
 
 
-def _fetch_gstr1(gstin, period):
-	from india_compliance.gst_india.utils.gstr_1.gstr_1_download import download_gstr1_json_data
-
+def _tried_gstr1(gstin, period):
+	"""Recorded before the call (outside the step's savepoint): a failing download is tried again the next day, not
+	every hour."""
 	from accounts_intelligence.gst.sales import gstr1
 
 	name = gstr1.name_of(gstin, period)
@@ -289,8 +307,14 @@ def _fetch_gstr1(gstin, period):
 		frappe.get_doc(
 			{"doctype": gstr1.DOCTYPE, "gstin": gstin, "return_type": gstr1.RETURN_TYPE, "period": period, "stale": 1}
 		).insert(ignore_permissions=True)
-	# Recorded before the call: a failing download is tried again the next day, not every hour.
 	frappe.db.set_value(gstr1.DOCTYPE, name, "last_fetch", now_datetime(), update_modified=False)
+
+
+def _fetch_gstr1(gstin, period):
+	from india_compliance.gst_india.utils.gstr_1.gstr_1_download import download_gstr1_json_data
+
+	from accounts_intelligence.gst.sales import gstr1
+
 	log = frappe.get_doc("GST Return Log", gstr1.log_name(gstin, period))
 	if log.filed:
 		# picked without filed data: the link is to a file gone or unreadable. India Compliance's own

@@ -104,7 +104,8 @@ def return_periods(gstin: str, day=None) -> list[str]:
 	if gst.is_isd(gstin):
 		return []
 	latest = periods.return_period(gstin, periods.period_of(day or _today()))
-	found, period = [], periods.return_period(gstin, gst.start_period())
+	# R14: from the start period, or the GSTIN's registration month when later
+	found, period = [], periods.return_period(gstin, gst.first_period(gstin))
 	while periods.key(period) <= periods.key(latest):
 		found.append(period)
 		period = periods.return_period(gstin, periods.shift(period, 1))

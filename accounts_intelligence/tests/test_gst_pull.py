@@ -119,6 +119,39 @@ class TestPull(PullCase):
 			frappe.db.get_value("Accounts Intelligence GST Period", name, ["status", "locked"]), ("Reopened", 0)
 		)
 
+	def test_a_failed_step_rolls_back_its_own_writes_only(self):
+		"""Round 3, R14: each step of a pull in its own savepoint: one that fails half-way leaves nothing of its own
+		behind, the steps before it stay, and a filed return that failed is still not tried again within a day."""
+		self.session()
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "return_period": "102026",
+			 "filing_status": "Filed", "acknowledgement_number": "AA"}
+		).insert(ignore_permissions=True)  # fmt: skip
+
+		def log(period):
+			frappe.get_doc(
+				{"doctype": "GSTR Import Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR2b", "return_period": period}
+			).insert(ignore_permissions=True)
+
+		def half_way(gstin, wanted):
+			log("052026")
+			raise frappe.ValidationError("portal error")
+
+		stack, m = self.mocks()
+		m["api3b"].return_value.get_data.side_effect = frappe.ValidationError("portal down")
+		with stack, patch.object(pull, "_download_ims", side_effect=lambda gstin: log("042026")), patch.object(
+			pull, "_download_2b", side_effect=half_way
+		):
+			result = pull.pull(COMPANY_GSTIN, today="2026-12-20")
+		self.assertEqual(set(result["errors"]), {"gstr2b", "gstr3b 102026"})
+		self.assertIn("ims", result["done"])
+		logged = set(frappe.get_all("GSTR Import Log", filters={"gstin": COMPANY_GSTIN}, pluck="return_period"))
+		self.assertIn("042026", logged)  # the step before stays
+		self.assertNotIn("052026", logged)  # the failed step's own write is rolled back
+		self.assertTrue(
+			frappe.db.get_value("Accounts Intelligence GST Period", f"{COMPANY_GSTIN}-102026", "last_fetch")
+		)  # tried: not again within a day
+
 	def test_fresh_ims_not_downloaded_again_unless_forced(self):
 		self.session()
 		frappe.get_doc(
