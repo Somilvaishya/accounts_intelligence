@@ -226,8 +226,8 @@ def issues(gstin: str | None = None, today=None, found=None) -> list[dict]:
 			judged = _t1(row, tolerance)
 			if judged and ((judged[0] and row.get("complete")) or (judged[1] and row["settled"])):
 				by_heads = row["compared"] == "heads"
-				portal = heads_text(row["portal"]) if by_heads else f"{row['total']['portal']:.2f} in total"
-				books = heads_text(row["books"]) if by_heads else f"{row['total']['books']:.2f} in total"
+				portal = heads_text(row["portal"]) if by_heads else f"{gst.money(row['total']['portal'])} in total"
+				books = heads_text(row["books"]) if by_heads else f"{gst.money(row['total']['books'])} in total"
 				if judged[0]:
 					gap = "credit on the portal not in the books' receivable"
 				else:
@@ -246,7 +246,7 @@ def issues(gstin: str | None = None, today=None, found=None) -> list[dict]:
 				if operator["sales_value"] > 0 and operator["credit"] == 0 and row["settled"]:
 					out.append(issue(
 						"T2", row["gstin"], row["period"],
-						f"Sales of {operator['sales_value']:.2f} through e-commerce operator {operator['etin']} in "
+						f"Sales of {gst.money(operator['sales_value'])} through e-commerce operator {operator['etin']} in "
 						f"{row['period']} carry no TCS credit in GSTR-2A (downloaded "
 						f"{getdate(row['downloaded_on']).strftime('%d %b %Y')}): the operator has not reported them in "
 						"GSTR-8, or under another GSTIN.",

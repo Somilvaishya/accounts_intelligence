@@ -190,7 +190,7 @@ def gstr1_late_fee(gstin: str, period: str, filed: dict | None = None) -> dict |
 		note = f"GSTR-1 {period} was filed {days} days late; its late fee cannot be worked out: {why}"
 	else:
 		note = (
-			f"GSTR-1 {period} was filed {days} days late: late fee CGST {due['cgst']:.2f}, SGST {due['sgst']:.2f}, "
+			f"GSTR-1 {period} was filed {days} days late: late fee CGST {gst.money(due['cgst'])}, SGST {gst.money(due['sgst'])}, "
 			"levied with the next GSTR-3B."
 		)
 	return {"source": "GSTR-1", "period": period, "filing_date": str(filed_on), "due_date": str(due_on),
@@ -250,7 +250,7 @@ def issues_of(gstin: str, period: str, row: dict, reference: tuple[str, str]) ->
 			issue(
 				code, gstin, period,
 				f"GSTR-3B {period} of {gstin} was filed {row['days_late']} days late: {LABELS[code].lower()} due "
-				f"{sum(value['due'].values()):.2f}, paid {sum(value['paid'].values()):.2f} (short {total:.2f}).",
+				f"{gst.money(sum(value['due'].values()))}, paid {gst.money(sum(value['paid'].values()))} (short {gst.money(total)}).",
 				"Pay the difference with the next GSTR-3B (5.1 / 6.1), or explain it (for example, a due date "
 				"extended by notification: set it on the period).",
 				section="earlier", reference_doctype=reference[0], reference_name=reference[1], amounts=short,

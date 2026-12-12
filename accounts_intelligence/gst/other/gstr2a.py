@@ -134,8 +134,8 @@ def items(gstins, today=None) -> list[dict]:
 				"D10", gstin, periods.period_of(today),
 				f"GSTR-2A checks are off for {gstin}: whether suppliers put bills in their GSTR-1 (A2) and filed GSTR-3B "
 				"(A3, Rule 37A), and the TDS / TCS credits received (T1, T2), are not known.",
-				'Turn on "Download GSTR-2A" in Accounts Intelligence Settings (each download uses India Compliance API '
-				"credits).", severity="amber",
+				'Turn on "Download GSTR-2A" in Accounts Intelligence Settings (a System Manager or Accounts Intelligence '
+				"Manager; each download uses India Compliance API credits).", severity="amber",
 			)
 			for gstin in gstins
 		]  # fmt: skip

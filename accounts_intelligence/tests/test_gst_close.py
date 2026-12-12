@@ -16,7 +16,7 @@ from accounts_intelligence.tests.test_gst_tieout import retsum
 
 INWARD = "GST Inward Supply"
 ACTION_KEYS = {"gstin", "state", "period", "periods", "key", "number", "title", "detail", "count", "link", "due_date",
-			   "overdue"}  # fmt: skip
+			   "overdue", "status_unknown"}  # fmt: skip
 STEP_KEYS = {"key", "number", "title", "state", "count", "detail", "link", "links"}
 
 
@@ -273,8 +273,23 @@ class TestClose(GSTTestCase):
 		flags = [a["overdue"] for a in actions]
 		self.assertEqual(flags, sorted(flags, reverse=True))  # overdue first
 		for group in (True, False):
-			keys = [(periods.key(a["period"]), a["number"]) for a in actions if a["overdue"] == group]
+			keys = [(periods.key(a["period"]), a["number"]) for a in actions if a["overdue"] == group and not a["status_unknown"]]
 			self.assertEqual(keys, sorted(keys))  # then the oldest period, then the step number
+
+	def test_next_actions_put_a_status_not_known_right_after_the_overdue(self):
+		"""Coordinator (round 3): a return whose filing status is not known may be overdue: its step comes right after
+		the overdue ones, before older work that is not overdue."""
+		returns_checked("2026-12-01 02:00:00")  # GSTR-1 Nov (due 11 Dec) not checked since: not known
+		actions = close.next_actions(COMPANY_GSTIN)
+		ranks = [0 if a["overdue"] else 1 if a["status_unknown"] else 2 for a in actions]
+		self.assertEqual(ranks, sorted(ranks))
+		unknown = [a for a in actions if a["status_unknown"]]
+		self.assertEqual([(a["key"], a["periods"]) for a in unknown], [("gstr1", ["112026"])])
+		self.assertEqual(
+			unknown[0]["detail"],
+			"Filing status not checked since 1 Dec 2026, before its due date 11 Dec 2026: fetch it on Portal data.",
+		)
+		self.assertIn(2, ranks)  # older steps not overdue come after it
 
 	def test_tie_out_gaps_stay_one_action_per_period(self):
 		"""Coordinator follow-up: a blocked tie-out needs work in its own period: one action each."""

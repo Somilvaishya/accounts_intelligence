@@ -292,7 +292,8 @@ def filed_step(ctx):
 			detail += f" {_plural(late, 'day')} late: interest and late fee are checked in the tie-out."
 		return _step(ctx, "filed", 7, title, DONE, 0, detail, "gstr3b")
 	if not filing.is_known(ctx.gstin, "GSTR-3B", ctx.period, due, False, getdate()):
-		return _step(ctx, "filed", 7, title, MISSING, 1, filing.not_checked(ctx.gstin, "GSTR-3B", ctx.period), "portal")
+		return _step(ctx, "filed", 7, title, MISSING, 1, filing.not_checked(ctx.gstin, "GSTR-3B", ctx.period, due),
+					 "portal")  # fmt: skip
 	detail = f"Due {due.strftime('%d %b %Y')}." + (" Overdue." if getdate() > due else "")
 	if ctx.get("detailed"):
 		try:
@@ -304,7 +305,7 @@ def filed_step(ctx):
 		tax = sum(figures["liability"][kind][h] for kind in ("other", "rcm") for h in bills.HEADS)
 		used = sum(sum(heads.values()) for heads in figures["itc_use"].values())
 		cash = sum(figures["cash"][kind][h] for kind in ("other", "rcm") for h in bills.HEADS)
-		detail += f" Figures to file: tax payable {tax:.2f}, credit to use {used:.2f}, cash to pay {cash:.2f}."
+		detail += f" Figures to file: tax payable {gst.money(tax)}, credit to use {gst.money(used)}, cash to pay {gst.money(cash)}."
 	else:
 		detail += " Figures to file are on the GSTR-3B page."
 	return _step(ctx, "filed", 7, title, TODO, 1, detail, "gstr3b")
@@ -325,11 +326,11 @@ def _table4_state(ctx):
 	if status == "Gap":
 		diff = json.loads(record.difference or "{}")
 		heads = ", ".join(
-			f"{red.HEAD_LABEL[h]} {flt(diff.get(h)):.2f}" for h in bills.HEADS if flt(diff.get(h))
+			f"{red.HEAD_LABEL[h]} {gst.money(flt(diff.get(h)))}" for h in bills.HEADS if flt(diff.get(h))
 		)
 		gross = sum(abs(flt(diff.get(h))) for h in bills.HEADS)
 		return BLOCKED, (
-			f"Net ITC filed differs from the register: {heads} (gross {gross:.2f}). Correct the register or explain "
+			f"Net ITC filed differs from the register: {heads} (gross {gst.money(gross)}). Correct the register or explain "
 			"the gap."
 		)
 	if status == "Reopened":
@@ -416,7 +417,7 @@ def gstr1_step(ctx):
 	if status == gstr1.DIFFERS:
 		rows = sum(counts.values())
 		diff = row["difference"] or {}
-		heads = ", ".join(f"{red.HEAD_LABEL[h]} {flt(diff.get(h)):.2f}" for h in bills.HEADS if flt(diff.get(h)))
+		heads = ", ".join(f"{red.HEAD_LABEL[h]} {gst.money(flt(diff.get(h)))}" for h in bills.HEADS if flt(diff.get(h)))
 		detail = (
 			f"Filed GSTR-1 differs from the books: {_plural(rows, 'row')} ({counts.get('mismatch', 0)} mismatch, "
 			f"{counts.get('missing_in_gstr1', 0)} missing in GSTR-1, {counts.get('missing_in_books', 0)} missing in "
@@ -431,7 +432,8 @@ def gstr1_step(ctx):
 	if status == gstr1.NOT_COMPUTED:
 		return _step(ctx, "gstr1", 3, title, TODO, 1, "Not compared with the books yet: recompute it.", "gstr1")
 	if status == gstr1.UNKNOWN:
-		return _step(ctx, "gstr1", 3, title, MISSING, 1, filing.not_checked(ctx.gstin, "GSTR-1", ctx.period), "portal")
+		return _step(ctx, "gstr1", 3, title, MISSING, 1,
+					 filing.not_checked(ctx.gstin, "GSTR-1", ctx.period, row["due_date"]), "portal")  # fmt: skip
 	detail = f"Due {due}." + (" Overdue." if status == gstr1.OVERDUE else "")
 	return _step(ctx, "gstr1", 3, title, TODO, 1, detail, "gstr1")
 
@@ -621,20 +623,23 @@ GSTR1_STEPS = frozenset({"sales", "gstr1"})
 
 
 def _due_of(gstin: str, period: str, step: dict, data, day) -> tuple:
-	"""(due date, overdue) of a step: the due date of the return it is about; overdue when that return is known not to
-	be filed after it (gst/filing.py: its status checked since). A step of a filed return, of a return whose status is
-	not known, or of the annual return (whose filing India Compliance does not keep) is never overdue."""
+	"""(due date, overdue, status not known) of a step: the due date of the return it is about; overdue when that return
+	is known not to be filed after it (gst/filing.py: its status checked since). A step of a filed return, of a return
+	whose status is not known, or of the annual return (whose filing India Compliance does not keep) is never overdue.
+	Status not known: the step is the return's own (GSTR-1 step 3, GSTR-3B step 7) and says its status is not known."""
 	if step["key"] == "annual":
-		return f"{period[2:]}-12-31", False
+		return f"{period[2:]}-12-31", False, False
 	if step["key"] in GSTR1_STEPS:
 		from accounts_intelligence.gst.sales import gstr1
 
 		row = data.gstr1.get(period) or gstr1.row_of(gstin, period)
-		return row["due_date"], row["status"] == gstr1.OVERDUE
+		unknown = step["key"] == "gstr1" and row["status"] == gstr1.UNKNOWN
+		return row["due_date"], row["status"] == gstr1.OVERDUE, unknown
 	due_on = due_date(gstin, period)
 	if periods.is_filed(gstin, period) or day <= due_on:
-		return str(due_on), False
-	return str(due_on), filing.checked_since(gstin, "GSTR-3B", period, due_on)
+		return str(due_on), False, False
+	checked = filing.checked_since(gstin, "GSTR-3B", period, due_on)
+	return str(due_on), checked, step["key"] == "filed" and not checked
 
 
 def next_actions(gstin: str | None = None) -> list[dict]:
@@ -663,36 +668,39 @@ def next_actions(gstin: str | None = None) -> list[dict]:
 				for step in _result(g, period, view)["steps"]:
 					if step["state"] not in URGENCY:
 						continue
-					due_on, overdue = _due_of(g, period, step, data, day)
+					due_on, overdue, unknown = _due_of(g, period, step, data, day)
 					items = (
 						[i for i in view.missing if i["period"] is None or i["period"] in months]
 						if step["key"] == "portal"
 						else []
 					)
-					by_step.setdefault((step["key"], step["state"], overdue), []).append(
+					by_step.setdefault((step["key"], step["state"], overdue, unknown), []).append(
 						(period, step, items, due_on)
 					)
-			for (key, state, overdue), group in by_step.items():
+			for (key, state, overdue, unknown), group in by_step.items():
 				if len(group) == 1 or (key == "tieout" and state == BLOCKED):
 					found += [
-						_action(g, [period], step, step["detail"], step["count"], due_on, overdue)
+						_action(g, [period], step, step["detail"], step["count"], due_on, overdue, unknown)
 						for period, step, _i, due_on in group
 					]
 				else:
-					found.append(_collapsed(g, key, group, overdue))
-	found.sort(key=lambda a: (not a["overdue"], periods.key(a["period"]), a["number"], a["gstin"]))
+					found.append(_collapsed(g, key, group, overdue, unknown))
+	# overdue first; then a return whose status is not known (it may be overdue); then the oldest period, step number
+	found.sort(
+		key=lambda a: (not a["overdue"], not a["status_unknown"], periods.key(a["period"]), a["number"], a["gstin"])
+	)
 	return found
 
 
-def _action(gstin, found, step, detail, count, due_on=None, overdue=False) -> dict:
+def _action(gstin, found, step, detail, count, due_on=None, overdue=False, unknown=False) -> dict:
 	return {
 		"gstin": gstin, "period": found[0], "periods": found, "state": step["state"], "key": step["key"],
 		"number": step["number"], "title": step["title"], "detail": detail, "count": count, "link": step["link"],
-		"due_date": str(due_on) if due_on else None, "overdue": bool(overdue),
+		"due_date": str(due_on) if due_on else None, "overdue": bool(overdue), "status_unknown": bool(unknown),
 	}  # fmt: skip
 
 
-def _collapsed(gstin, key, group, overdue) -> dict:
+def _collapsed(gstin, key, group, overdue, unknown=False) -> dict:
 	"""One action for a step left in several periods (oldest first): the earliest's link and due date; for missing
 	data, each kind with its periods ("GSTR-2B not downloaded for 9 periods: Apr 2026 – Dec 2026")."""
 	found = [period for period, _step, _items, _due in group]
@@ -712,4 +720,6 @@ def _collapsed(gstin, key, group, overdue) -> dict:
 		detail = f"{_plural(len(found), 'period')} to do, {_span(found)}. {month_label(found[0])}: "
 		detail += first["detail"] or ""
 	detail = detail.rstrip(" :")
-	return _action(gstin, found, first, detail if detail.endswith(".") else detail + ".", len(found), due_on, overdue)
+	return _action(
+		gstin, found, first, detail if detail.endswith(".") else detail + ".", len(found), due_on, overdue, unknown
+	)

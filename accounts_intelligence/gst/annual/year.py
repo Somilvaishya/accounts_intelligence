@@ -126,7 +126,7 @@ def _heads_text(values: dict, columns=HEADS) -> str:
 	from accounts_intelligence.gst.red import HEAD_LABEL
 
 	label = {"taxable": "taxable value", **HEAD_LABEL}
-	return ", ".join(f"{label[c]} {flt(values.get(c)):,.2f}" for c in columns if flt(values.get(c))) or "nil"
+	return ", ".join(f"{label[c]} {gst.money(flt(values.get(c)))}" for c in columns if flt(values.get(c))) or "nil"
 
 
 def _minus(a: dict, b: dict) -> dict:
@@ -190,7 +190,7 @@ def checks(gstin: str, year: int, name: str, values: dict, gstr9c_tables: dict, 
 	five = {line["key"]: line for line in gstr9c_tables.get("5") or []}.get("5R")
 	if turnover_side and five and five["taxable"] is not None and abs(flt(five["taxable"])) >= tolerance:
 		add("Y2", "5R", f"GSTR-9C {fy} of {gstin}: turnover per books after adjustments (5P) differs from GSTR-9 (5Q) by "
-			f"{flt(five['taxable']):,.2f} (5R).",
+			f"{gst.money(flt(five['taxable']))} (5R).",
 			"Type the adjustments that explain it (5B–5O), or explain the rest.", {})  # fmt: skip
 	twelve = {line["key"]: line for line in gstr9c_tables.get("12") or []}.get("12F")
 	if (

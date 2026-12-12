@@ -228,7 +228,7 @@ def credit_ledger(gstin: str) -> dict:
 def _text(heads: dict) -> str:
 	from accounts_intelligence.gst.red import HEAD_LABEL
 
-	return ", ".join(f"{HEAD_LABEL[h]} {flt(heads[h]):.2f}" for h in HEADS if flt(heads[h]))
+	return ", ".join(f"{HEAD_LABEL[h]} {gst.money(flt(heads[h]))}" for h in HEADS if flt(heads[h]))
 
 
 def _gstin_issues(gstin: str, names: set) -> list[dict]:

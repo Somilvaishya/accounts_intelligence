@@ -248,7 +248,7 @@ def _claimed(ctx, doctype) -> list[dict]:
 			diffs = [h for h in HEADS if abs(flt(row.tax.get(h)) - portal[h]) >= ctx.tolerance]
 			if diffs:
 				text = ", ".join(
-					f"{HEAD_LABEL[h]} books {flt(row.tax.get(h)):.2f} vs GSTR-2B {portal[h]:.2f}"
+					f"{HEAD_LABEL[h]} books {gst.money(flt(row.tax.get(h)))} vs GSTR-2B {gst.money(portal[h])}"
 					for h in diffs
 				)
 				add(
@@ -428,7 +428,7 @@ def _periods(ctx) -> list[dict]:
 				_item(
 					ctx, "R13", doc.gstin, doc.period, "Accounts Intelligence GST Period", doc.name,
 					f"GSTR-3B {doc.period} of {doc.gstin}: net ITC (4C) filed differs from the register by "
-					+ ", ".join(f"{HEAD_LABEL[h]} {flt(diff.get(h)):.2f}" for h in HEADS if flt(diff.get(h))) + ".",
+					+ ", ".join(f"{HEAD_LABEL[h]} {gst.money(flt(diff.get(h)))}" for h in HEADS if flt(diff.get(h))) + ".",
 					"Correct the register to what was filed (claim or unclaim), or explain the gap.",
 					amounts=diff, section="earlier",
 				)
@@ -439,7 +439,7 @@ def _periods(ctx) -> list[dict]:
 				_item(
 					ctx, "R14", doc.gstin, doc.period, "Accounts Intelligence GST Period", doc.name,
 					f"GSTR-3B {doc.period} of {doc.gstin} is locked but the books changed since: "
-					+ ", ".join(f"{HEAD_LABEL[h]} {flt(drift.get(h)):.2f}" for h in HEADS if flt(drift.get(h))) + ".",
+					+ ", ".join(f"{HEAD_LABEL[h]} {gst.money(flt(drift.get(h)))}" for h in HEADS if flt(drift.get(h))) + ".",
 					"Find the back-dated entry (reversal journal or cancelled claimed bill) and report it in the next GSTR-3B.",
 					amounts=drift, section="earlier",
 				)
@@ -485,7 +485,7 @@ def _credit_note(ctx, doc, period, originals, add) -> list:
 	diffs = [h for h in HEADS if abs(declared[h] - expected[h]) >= ctx.tolerance]
 	if diffs:
 		text = ", ".join(
-			f"{HEAD_LABEL[h]} declared {declared[h]:.2f}, should be {expected[h]:.2f}" for h in diffs
+			f"{HEAD_LABEL[h]} declared {gst.money(declared[h])}, should be {gst.money(expected[h])}" for h in diffs
 		)
 		add(
 			"R11",

@@ -480,8 +480,8 @@ def _items(gstin, row, today) -> list[dict]:
 	if row["required"] is None:
 		return []  # a figure cannot be read: D3 / the GSTR-3B page say so; nothing is guessed
 	text = (
-		f"GSTR-3B {period} of {gstin}: exempt turnover {flt(row['exempt_turnover']):,.2f} of "
-		f"{flt(row['total_turnover']):,.2f} (ratio {flt(row['ratio']) * 100:.2f}%"
+		f"GSTR-3B {period} of {gstin}: exempt turnover {gst.money(flt(row['exempt_turnover']))} of "
+		f"{gst.money(flt(row['total_turnover']))} (ratio {flt(row['ratio']) * 100:.2f}%"
 		+ (f", from {row['ratio_from']}" if row["ratio_from"] and row["ratio_from"] != period else "")
 		+ ")"
 	)

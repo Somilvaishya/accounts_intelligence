@@ -633,7 +633,7 @@ def _heads_text(amounts: dict, keys=KEYS) -> str:
 	from accounts_intelligence.gst.red import HEAD_LABEL
 
 	label = {"taxable": "taxable value", **HEAD_LABEL}
-	return ", ".join(f"{label[k]} {flt(amounts.get(k)):.2f}" for k in keys if flt(amounts.get(k)))
+	return ", ".join(f"{label[k]} {gst.money(flt(amounts.get(k)))}" for k in keys if flt(amounts.get(k)))
 
 
 def _reference(record_names: set, gstin: str, period: str) -> tuple[str, str]:

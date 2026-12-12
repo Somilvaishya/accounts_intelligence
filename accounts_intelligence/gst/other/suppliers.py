@@ -219,7 +219,7 @@ def issues(gstin: str | None = None, today=None) -> list[dict]:
 					"A1", bill.company_gstin, bill.period,
 					f"{who} is from {bill.supplier_gstin}, which {bill.cancel_source} shows Cancelled with no date: "
 					"whether it was cancelled before the invoice date cannot be told.",
-					"Check the GSTIN on the portal (India Compliance's GSTIN status refresh).",
+					"Check the GSTIN's registration on the GST portal and set its cancellation date on the GSTIN record.",
 					SUPPLIERS, severity="amber", **reference,
 				))  # fmt: skip
 			if bill.in_gstr1 is False and bill.old:

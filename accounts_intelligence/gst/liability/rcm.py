@@ -22,7 +22,7 @@ from accounts_intelligence.gst.liability import HEADS, add, gstr3b, issue, zero
 def _text(heads: dict) -> str:
 	from accounts_intelligence.gst.red import HEAD_LABEL
 
-	return ", ".join(f"{HEAD_LABEL[h]} {flt(heads[h]):.2f}" for h in HEADS)
+	return ", ".join(f"{HEAD_LABEL[h]} {gst.money(flt(heads[h]))}" for h in HEADS)
 
 
 def _filed(gstin: str, data: dict, names: set) -> list[dict]:

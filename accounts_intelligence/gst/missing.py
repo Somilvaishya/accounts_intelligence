@@ -150,8 +150,8 @@ def _gstr1_items(out, log, start):
 		_item(
 			"D9", log.gstin, period,
 			f"Filed GSTR-1 {period} figures of {log.gstin} are not downloaded: the books cannot be compared with it.",
-			'Turn on "Download GSTR-1 filed data" in Accounts Intelligence Settings (India Compliance\'s GSTR-1 API) '
-			"and pull, or download it from India Compliance's GSTR-1.",
+			'Turn on "Download GSTR-1 filed data" in Accounts Intelligence Settings (a System Manager or Accounts '
+			"Intelligence Manager; India Compliance's GSTR-1 API must be on), then Pull now on Portal data.",
 		)
 	)  # fmt: skip
 
@@ -191,7 +191,8 @@ def _following(period, day) -> datetime.date:
 def _due_items(out, gstin, period, today, downloaded, returns, records, read):
 	if today > _following(period, 14) and (gstin, period) not in downloaded:
 		out.append(
-			_item("D1", gstin, period, f"GSTR-2B {period} of {gstin} is not downloaded.", "Download GSTR-2B.")
+			_item("D1", gstin, period, f"GSTR-2B {period} of {gstin} is not downloaded.",
+				  "Pull now on Portal data: it downloads GSTR-2B.")  # fmt: skip
 		)
 	quarterly = periods.is_quarterly(gstin, period)
 	if quarterly and periods.return_period(gstin, period) != period:
@@ -218,8 +219,9 @@ def _due_items(out, gstin, period, today, downloaded, returns, records, read):
 		else:
 			read.append((gstin, period, log))  # its tables are read once every record's filed figures are in
 	if not log or log.filing_status != "Filed":
-		if not filing.checked_since(gstin, "GSTR-3B", period, due.gstr3b(gstin, period)):
-			out.append(_not_known("GSTR-3B", gstin, period))
+		due_on = due.gstr3b(gstin, period)
+		if not filing.checked_since(gstin, "GSTR-3B", period, due_on):
+			out.append(_not_known("GSTR-3B", gstin, period, due_on))
 	elif not log.acknowledgement_number:
 		out.append(
 			{
@@ -239,14 +241,14 @@ PULLS_OFF = (
 )
 
 
-def _not_known(return_type, gstin, period) -> dict:
+def _not_known(return_type, gstin, period, due_on) -> dict:
 	"""D2: the return is not shown filed after its due date and its filing status was not checked since."""
-	since = filing.since_text(gstin, return_type, period)
+	why = filing.status_text(gstin, return_type, period, due_on)
 	return {
 		**_item(
 			"D2", gstin, period,
-			f"{return_type} {period} filing status of {gstin} is not known: not checked since {since}, after its due "
-			"date.",
+			f"{return_type} {period} of {gstin} is past its due date and its filing status is not known: "
+			f"{why[0].lower()}{why[1:]}.",
 			f"Fetch the filing status on Portal data (Pull now). {PULLS_OFF}",
 		),
 		"return_type": return_type,
@@ -262,7 +264,7 @@ def _gstr1_status(out, gstin, period, today, log):
 		return
 	due_on = gstr1.due_date(gstin, period, log.filing_preference if log else None)
 	if today > due_on and not filing.checked_since(gstin, "GSTR-1", period, due_on):
-		out.append(_not_known("GSTR-1", gstin, period))
+		out.append(_not_known("GSTR-1", gstin, period, due_on))
 
 
 def _read_tables(out, read):
@@ -306,7 +308,7 @@ def _filed_tables(out, gstin, period, log, raw, hand):
 					"D11", gstin, period,
 					f"GSTR-3B {period} of {gstin} was filed {days} days late: its late fee cap depends on the "
 					"aggregate turnover band, which is not set.",
-					"Set the aggregate turnover band in Accounts Intelligence Settings (or add India Compliance's "
+					"Set the aggregate turnover band in Accounts Intelligence Settings (or add the "
 					"Turnover Records of the preceding year for every GSTIN's state).",
 				)
 			)  # fmt: skip
@@ -345,13 +347,15 @@ def _gstin_items(out, gstin, now, today, status, credential):
 				"D4", gstin, latest,
 				f"No IMS row received for {gstin} in the last 24 hours"
 				+ (f" (last {received})." if received else "."),
-				"Download IMS.",
+				"Download IMS on IMS & matching, or Pull now on Portal data.",
 			)
 		)  # fmt: skip
 	if not credential:
 		out.append(
 			_item(
-				"D6", gstin, latest, f"No GST portal login is saved for {gstin}.", "Add it in GST Settings."
+				"D6", gstin, latest, f"No GST portal login is saved for {gstin}.",
+				"Save the GSTIN's portal username (GST Settings, Credentials, service Returns), then log in with the OTP "
+				"on Portal data."
 			)
 		)
 	elif (
@@ -362,7 +366,7 @@ def _gstin_items(out, gstin, now, today, status, credential):
 		out.append(
 			_item(
 				"D6", gstin, latest, f"The GST portal session of {gstin} has expired: pulls are stopped.",
-				"Log in again with the OTP.",
+				"Log in again with the OTP on Portal data.",
 			)
 		)  # fmt: skip
 
@@ -375,7 +379,7 @@ def _log_items(out, log, now, start, status):
 		out.append(
 			_item(
 				"D7", log.gstin, period, f"GSTR-2B {period} of {log.gstin} was queued on {log.request_time} and has not arrived.",
-				"Download it again.",
+				"Download it again: Pull now on Portal data.",
 			)
 		)  # fmt: skip
 	upload = status and status.last_ims_upload
@@ -390,6 +394,6 @@ def _log_items(out, log, now, start, status):
 			_item(
 				"D5", log.gstin, period,
 				f"GSTR-2B {period} of {log.gstin} was downloaded before the last IMS upload ({upload}).",
-				"Regenerate GSTR-2B and download it again.",
+				"Regenerate GSTR-2B on Portal data: it is downloaded when ready.",
 			)
 		)  # fmt: skip

@@ -90,8 +90,7 @@ def steps(doctype: str, bill, inward, period: str) -> list[dict]:
 			{
 				"step": 1,
 				"ok": False,
-				"why": f"{bill.name} is not matched to any supplier document. Match it in Purchase "
-				"Reconciliation or the IMS tool first.",
+				"why": f"{bill.name} is not matched to any supplier document. Match it on IMS & matching first.",
 			},
 			{"step": 2, "ok": False, "why": missing},
 			{"step": 3, "ok": False, "why": missing},

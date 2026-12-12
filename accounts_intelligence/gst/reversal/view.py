@@ -149,7 +149,7 @@ def rule42_rows(gstins, today=None) -> list[dict]:
 				if not any(v >= gst.tolerance() for v in more.values()):
 					continue
 				why = (
-					f"Exempt turnover {flt(month['exempt_turnover']):,.2f} of {flt(month['total_turnover']):,.2f} "
+					f"Exempt turnover {gst.money(flt(month['exempt_turnover']))} of {gst.money(flt(month['total_turnover']))} "
 					f"(ratio {flt(month['ratio']) * 100:.2f}%): required {rule37._heads_text(month['required'])} "
 					f"(Rule 42 {rule37._heads_text(month['required_42'])}, Rule 43 "
 					f"{rule37._heads_text(month['required_43'])}), booked {rule37._heads_text(month['booked'])}."

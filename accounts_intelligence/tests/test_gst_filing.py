@@ -46,12 +46,16 @@ class TestFilingStatus(GSTTestCase):
 		self.assertFalse(known())
 		self.assertEqual(filing.since_text(COMPANY_GSTIN, "GSTR-3B", "102026"), "never")
 		self.assertEqual(
-			filing.not_checked(COMPANY_GSTIN, "GSTR-3B", "102026"),
-			"Filing status not checked since never: fetch it on Portal data.",
+			filing.not_checked(COMPANY_GSTIN, "GSTR-3B", "102026", due),
+			"Filing status never checked: fetch it on Portal data.",
 		)
 		self.log("GSTR3B", "102026", "2026-11-05 14:02:22")  # India Compliance heard of it before the due date
 		self.assertFalse(known())
-		self.assertEqual(filing.since_text(COMPANY_GSTIN, "GSTR-3B", "102026"), "05 Nov 2026")
+		self.assertEqual(filing.since_text(COMPANY_GSTIN, "GSTR-3B", "102026"), "5 Nov 2026")
+		self.assertEqual(
+			filing.not_checked(COMPANY_GSTIN, "GSTR-3B", "102026", due),
+			"Filing status not checked since 5 Nov 2026, before its due date 20 Nov 2026: fetch it on Portal data.",
+		)
 		self.checked("2026-11-20 09:00:00")  # the returns check on the due date
 		self.assertTrue(known())
 		self.assertEqual(filing.since_text(COMPANY_GSTIN, "GSTR-3B", "102026"), "20 Nov 2026")
@@ -96,7 +100,7 @@ class TestFilingStatus(GSTTestCase):
 		steps = {s["key"]: s for s in close.steps(COMPANY_GSTIN, "102026")["steps"]}
 		for key in ("gstr1", "filed"):
 			self.assertEqual(steps[key]["state"], "missing", key)
-			self.assertEqual(steps[key]["detail"], "Filing status not checked since never: fetch it on Portal data.")
+			self.assertEqual(steps[key]["detail"], "Filing status never checked: fetch it on Portal data.")
 			self.assertEqual(steps[key]["link"]["page"], "portal")
 			self.assertNotIn("late", steps[key]["detail"])
 		self.checked("2026-12-01 02:00:00")
@@ -111,7 +115,7 @@ class TestFilingStatus(GSTTestCase):
 			i for i in missing.items(COMPANY_GSTIN)
 			if i["code"] == "D2" and i["period"] == "102026" and i["return_type"] == "GSTR-3B"
 		)  # fmt: skip
-		self.assertIn("not checked since 05 Nov 2026", d2["message"])
+		self.assertIn("filing status not checked since 5 Nov 2026, before its due date 20 Nov 2026", d2["message"])
 		self.assertNotIn("India Compliance", d2["action"])
 		self.assertIn("Portal data", d2["action"])
 
@@ -146,3 +150,35 @@ class TestFilingStatus(GSTTestCase):
 
 
 PERIOD_DEC = "122026"
+
+
+class TestTexts(GSTTestCase):
+	"""Round 3, B10: an action points to the app's own page (Portal data, IMS & matching, Settings), never to India
+	Compliance's tools as the place to act; amounts in messages are in the Indian format."""
+
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+
+	def test_missing_data_actions_name_the_apps_pages(self):
+		found = missing.items(COMPANY_GSTIN)
+		self.assertTrue(found)
+		for item in found:
+			for banned in ("returns check", "Purchase Reconciliation", "IMS tool", "India Compliance's GSTR-1"):
+				self.assertNotIn(banned, item["action"], item)
+		actions = {i["code"]: i["action"] for i in found}
+		self.assertIn("Portal data", actions["D1"])
+		self.assertIn("IMS & matching", actions["D4"])
+
+	def test_unmatched_bill_is_matched_on_ims_and_matching(self):
+		from accounts_intelligence.gst import chain
+
+		bill = frappe._dict(name="PINV-T")
+		self.assertIn("IMS & matching", chain.steps("Purchase Invoice", bill, None, "102026")[0]["why"])
+
+	def test_amounts_in_messages_are_in_the_indian_format(self):
+		from accounts_intelligence.gst.liability import rcm
+
+		self.assertEqual(
+			rcm._text({"igst": 123456.5, "cgst": 0, "sgst": 0, "cess": 0}),
+			"IGST ₹1,23,456.50, CGST ₹0.00, SGST ₹0.00, Cess ₹0.00",
+		)

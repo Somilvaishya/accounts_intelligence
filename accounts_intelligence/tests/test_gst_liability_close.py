@@ -104,7 +104,7 @@ class TestCloseSteps(LiabilityCase):
 		self.sale(posting_date=frappe.utils.getdate())
 		step = self.step(this_period(), "filed")
 		self.assertEqual((step["title"], step["state"], step["link"]["page"]), ("GSTR-3B: filed", "todo", "gstr3b"))
-		self.assertIn("tax payable 18.00", step["detail"])
+		self.assertIn("tax payable ₹18.00", step["detail"])
 		with patch.object(gstr3b, "prepare", side_effect=AssertionError("next actions work no figures out")):
 			close.next_actions(COMPANY_GSTIN)
 

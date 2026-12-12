@@ -380,7 +380,7 @@ class TestRed(GSTTestCase):
 			is_downloaded_from_2b=1, is_downloaded_from_ims=1, ims_action="Accepted", previous_ims_action="Accepted",
 			itc_reduction_required=0,
 		)  # fmt: skip
-		self.assertIn("should be 9.00", self.one("R11", cn.name)["message"])
+		self.assertIn("should be ₹9.00", self.one("R11", cn.name)["message"])
 
 	def test_r5_awaiting_portal_is_no_reason(self):
 		bill, _ = self.ready()

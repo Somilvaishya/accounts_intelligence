@@ -335,13 +335,13 @@ def sync(gstins=None, today=None) -> int:
 
 
 def _money(value) -> str:
-	return f"{flt(value):,.2f}"
+	return f"{gst.money(flt(value))}"
 
 
 def _heads_text(values) -> str:
 	from accounts_intelligence.gst.red import HEAD_LABEL
 
-	return ", ".join(f"{HEAD_LABEL[h]} {flt(values.get(h)):.2f}" for h in bills.HEADS if flt(values.get(h))) or "nil"
+	return ", ".join(f"{HEAD_LABEL[h]} {gst.money(flt(values.get(h)))}" for h in bills.HEADS if flt(values.get(h))) or "nil"
 
 
 def why(bill) -> str:

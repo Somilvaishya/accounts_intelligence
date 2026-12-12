@@ -71,12 +71,27 @@ def is_known(gstin: str, return_type: str, period: str, due, filed: bool, day) -
 	return bool(filed) or getdate(day) <= getdate(due) or checked_since(gstin, return_type, period, due)
 
 
+def _day(value) -> str:
+	"""5 Nov 2026."""
+	value = getdate(value)
+	return f"{value.day} {value.strftime('%b %Y')}"
+
+
 def since_text(gstin: str, return_type: str, period: str) -> str:
-	"""The date the return's status was last checked (05 Nov 2026), or "never"."""
+	"""The date the return's status was last checked (5 Nov 2026), or "never"."""
 	when = last_check(gstin, return_type, period)
-	return getdate(when).strftime("%d %b %Y") if when else "never"
+	return _day(when) if when else "never"
 
 
-def not_checked(gstin: str, return_type: str, period: str) -> str:
-	"""What a close step says of a return whose status is not known."""
-	return f"Filing status not checked since {since_text(gstin, return_type, period)}: fetch it on Portal data."
+def status_text(gstin: str, return_type: str, period: str, due) -> str:
+	"""Why a return's status is not known: "Filing status never checked", or "Filing status not checked since 5 Nov
+	2026, before its due date 20 Nov 2026"."""
+	when = last_check(gstin, return_type, period)
+	if not when:
+		return "Filing status never checked"
+	return f"Filing status not checked since {_day(when)}, before its due date {_day(due)}"
+
+
+def not_checked(gstin: str, return_type: str, period: str, due) -> str:
+	"""What a close step (and its next action) says of a return whose status is not known."""
+	return f"{status_text(gstin, return_type, period, due)}: fetch it on Portal data."

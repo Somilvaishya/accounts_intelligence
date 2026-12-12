@@ -10,6 +10,8 @@ late enough to tell, never 0 and never "fine".
 
 from frappe.utils import flt
 
+from accounts_intelligence import gst
+
 HEADS = ("igst", "cgst", "sgst", "cess")
 JOBWORK, ISD, TDSTCS, SUPPLIERS = "jobwork", "isd", "tdstcs", "suppliers"
 
@@ -36,7 +38,7 @@ def differs(values, tolerance: float) -> bool:
 def heads_text(values) -> str:
 	from accounts_intelligence.gst.red import HEAD_LABEL
 
-	return ", ".join(f"{HEAD_LABEL[h]} {flt(values.get(h)):.2f}" for h in HEADS if flt(values.get(h))) or "nil"
+	return ", ".join(f"{HEAD_LABEL[h]} {gst.money(flt(values.get(h)))}" for h in HEADS if flt(values.get(h))) or "nil"
 
 
 def issue(code, gstin, period, message, action, area, **kwargs) -> dict:
