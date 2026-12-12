@@ -6,11 +6,11 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import { date } from "../../format";
 import { Message } from "../../Layout";
-import { getRedList, getSuppliers, type RedItem, type SupplierRow } from "../../gst/api";
+import { getSuppliers, type SupplierRow } from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
 import { count, deskUrl, humanize, type Tone } from "../../gst/format";
-import { useGst, type GstShell } from "../../gst/GstLayout";
+import { useGst } from "../../gst/GstLayout";
 import { Badge, GstinPicker, PageHead, PeriodChip, usePeriodFilter } from "../../gst/ui";
 
 /** A problem: a bill on a cancelled GSTIN (or one that cannot be told), or a count GSTR-2A found. "Not known" is not
@@ -18,8 +18,6 @@ import { Badge, GstinPicker, PageHead, PeriodChip, usePeriodFilter } from "../..
 const troubled = (r: SupplierRow) => r.state === "cancelled" || r.state === "amber" || r.a1 > 0 || !!r.a1_unknown;
 const STATE_TONE: Record<string, Tone> = { ok: "good", cancelled: "bad", amber: "warn", unknown: "muted" };
 const STATE_LABEL: Record<string, string> = { ok: "fine", cancelled: "GSTIN cancelled", amber: "check", unknown: "not known" };
-const GSTIN = /\b\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b/g;
-const BILLS_SHOWN = 8;
 
 export default function Suppliers() {
   const shell = useGst();
@@ -27,21 +25,10 @@ export default function Suppliers() {
   const boot = readyBoot(shell);
   const [params, setParams] = useSearchParams();
   const problems = params.get("show") === "problems";
-  // Opened from a month close step: the suppliers of that GSTR-3B period's bills from a cancelled GSTIN. A supplier
-  // row has no period, so the period's bills come from the issues (unexplained A1, as the step counts them).
+  // Opened from a month close step: the suppliers with a bill from a cancelled GSTIN in that GSTR-3B period.
   const only = usePeriodFilter();
   const loaded = useLoad(() => whenBoot(shell, () => getSuppliers(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
-  const issues = useLoad(() => (only.period ? whenBoot(shell, () => getRedList(gstin)) : Promise.resolve(null)),
-    `${gstin}|${only.label}|${shell.version}|${!!boot}`);
-  const bills = useMemo(() => (issues.data?.items ?? []).filter((i) => i.code === "A1" && !i.explained && only.has(i.period)), [issues.data, only.has]);
-  const every = useMemo(() => loaded.data?.rows ?? [], [loaded.data]);
-  const all = useMemo(() => {
-    if (!only.period) return every;
-    // The issue's message names the supplier's GSTIN: kept only when it is a supplier listed here.
-    const known = new Set(every.map((r) => r.supplier_gstin));
-    const named = new Set(bills.flatMap((i) => i.message.match(GSTIN) ?? []).filter((g) => known.has(g)));
-    return every.filter((r) => named.has(r.supplier_gstin));
-  }, [every, bills, only.period]);
+  const all = useMemo(() => (loaded.data?.rows ?? []).filter((r) => !only.period || (r.periods ?? []).some(only.has)), [loaded.data, only.period, only.has]);
   const rows = useMemo(() => (problems ? all.filter(troubled) : all), [all, problems]);
   const columns = useMemo(() => supplierColumns(), []);
   const search = useCallback((r: SupplierRow) => `${r.supplier_gstin} ${r.supplier ?? ""} ${r.state}`, []);
@@ -68,7 +55,7 @@ export default function Suppliers() {
         </section>
       )}
       {loaded.data?.source && <p className="text-xs text-ink-3">From: {humanize(loaded.data.source)}.</p>}
-      {only.period && issues.data && <PeriodBills bills={bills} label={only.label} shell={shell} />}
+      {only.period && <p className="-mt-3 text-xs text-ink-3">Only suppliers with a bill of {only.label} from a cancelled GSTIN; the counts in the table are of every period.</p>}
 
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Show">
         <button aria-pressed={!problems} className={chip(!problems)} onClick={() => setParams((p) => { const n = new URLSearchParams(p); n.delete("show"); return n; }, { replace: true })}>
@@ -80,13 +67,13 @@ export default function Suppliers() {
         <Link className="ml-auto text-xs text-ink-3 hover:text-accent" to={shell.link("/gst/issues", { area: "suppliers" })}>Supplier issues →</Link>
       </div>
 
-      {(loaded.error || issues.error) && <Message tone="error">{humanize(loaded.error || issues.error)}</Message>}
-      {!loaded.error && !issues.error && (!loaded.data || (only.period && !issues.data)) && <Message>Loading…</Message>}
-      {loaded.data && (!only.period || issues.data) && (
+      {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
+      {!loaded.error && !loaded.data && <Message>Loading…</Message>}
+      {loaded.data && (
         <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
           <DataTable rows={rows} columns={columns} rowKey={(r) => r.supplier_gstin} search={search} searchPlaceholder="GSTIN or supplier"
             csvName={`gst-suppliers${gstin ? `-${gstin}` : ""}${only.period ? `-${only.period}` : ""}.csv`} resetKey={`${problems ? "p" : "a"}|${only.label}`}
-            empty={only.period ? `No bill of ${only.label} is from a cancelled supplier GSTIN.` : problems ? "No supplier with a problem." : "No supplier yet."}
+            empty={only.period ? `No supplier has a bill of ${only.label} from a cancelled GSTIN.` : problems ? "No supplier with a problem." : "No supplier yet."}
             minWidth="900px" />
         </section>
       )}
@@ -94,32 +81,10 @@ export default function Suppliers() {
   );
 }
 
-/** The period's bills from a cancelled supplier GSTIN (what the month close step counts), each opening the bill. */
-function PeriodBills({ bills, label, shell }: { bills: RedItem[]; label: string; shell: GstShell }) {
-  if (!bills.length) return null;
-  const name = (i: RedItem) => i.bill ?? i.reference_name ?? "";
-  return (
-    <section className="rounded-xl border border-rose-200 bg-rose-50/60 px-4 py-3 text-sm dark:border-rose-500/30 dark:bg-rose-500/10">
-      <p className="font-semibold text-rose-800 dark:text-rose-300">
-        {count(bills.length)} {bills.length === 1 ? "bill" : "bills"} of {label} from a cancelled supplier GSTIN
-      </p>
-      <p className="mt-0.5 text-xs text-ink-2">The table lists their suppliers; its counts are of every period.</p>
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        {bills.slice(0, BILLS_SHOWN).map((i) => (
-          <button key={`${name(i)}|${i.period}`} type="button" className="rounded bg-surface px-1.5 py-0.5 text-xs text-accent ring-1 ring-inset ring-line hover:underline"
-            onClick={() => shell.openBill({ doctype: i.bill_doctype ?? i.reference_doctype ?? "Purchase Invoice", name: name(i) })}>
-            {name(i)}
-          </button>
-        ))}
-        {bills.length > BILLS_SHOWN && (
-          <Link className="text-xs text-ink-3 hover:text-accent" to={shell.link("/gst/issues", { area: "suppliers", rule: "A1" })}>
-            and {count(bills.length - BILLS_SHOWN)} more in Issues →
-          </Link>
-        )}
-      </div>
-    </section>
-  );
-}
+const sum = (rows: SupplierRow[], of: (r: SupplierRow) => number | null | undefined) => rows.reduce((t, r) => t + (of(r) ?? 0), 0);
+/** A count's total over the rows that know it; "not known" when none does. */
+const knownTotal = (rows: SupplierRow[], of: (r: SupplierRow) => number | null) =>
+  (rows.some((r) => of(r) != null) ? count(sum(rows, of)) : <span className="text-xs font-normal text-amber-700 dark:text-amber-400">not known</span>);
 
 const known = (n: number | null) => (n == null ? <span className="text-xs text-amber-700 dark:text-amber-400">not known</span>
   : <span className={n ? "font-semibold text-rose-700 dark:text-rose-400" : "text-ink-3"}>{count(n)}</span>);
@@ -138,7 +103,7 @@ function supplierColumns(): Column<SupplierRow>[] {
       ),
     },
     { key: "supplier_gstin", label: "Supplier GSTIN", value: (r) => r.supplier_gstin, hidden: true },
-    { key: "bills", label: "Bills", amount: true, value: (r) => r.bills, render: (r) => <span className="tabular-nums">{count(r.bills)}</span> },
+    { key: "bills", label: "Bills", amount: true, value: (r) => r.bills, render: (r) => <span className="tabular-nums">{count(r.bills)}</span>, total: (rows) => count(sum(rows, (r) => r.bills)) },
     { key: "claimed_tax", label: "Claimed tax", amount: true, value: (r) => r.claimed_tax, render: (r) => <Amount value={r.claimed_tax} /> },
     {
       key: "cancelled_on", label: "GSTIN cancelled on", value: (r) => r.cancelled_on ?? "",
@@ -153,9 +118,10 @@ function supplierColumns(): Column<SupplierRow>[] {
       ) : <span className="text-ink-3">—</span>),
     },
     { key: "a1", label: "Bills after cancellation", amount: true, value: (r) => r.a1, hidden: true },
-    { key: "not_in_gstr1", label: "Not in its GSTR-1", amount: true, value: (r) => r.not_in_gstr1 ?? -1, csv: (r) => r.not_in_gstr1 ?? "not known", render: (r) => known(r.not_in_gstr1) },
-    { key: "gstr3b_not_filed", label: "GSTR-3B not filed", amount: true, value: (r) => r.gstr3b_not_filed ?? -1, csv: (r) => r.gstr3b_not_filed ?? "not known", render: (r) => known(r.gstr3b_not_filed) },
-    { key: "not_known", label: "Not settled yet", amount: true, value: (r) => r.not_known ?? -1, csv: (r) => r.not_known ?? "not known", render: (r) => (r.not_known == null ? known(null) : <span className={r.not_known ? "text-amber-700 dark:text-amber-400" : "text-ink-3"}>{count(r.not_known)}</span>) },
+    // "Not known" sorts as -1, below 0; the total counts only what is known.
+    { key: "not_in_gstr1", label: "Not in its GSTR-1", amount: true, value: (r) => r.not_in_gstr1 ?? -1, csv: (r) => r.not_in_gstr1 ?? "not known", render: (r) => known(r.not_in_gstr1), total: (rows) => knownTotal(rows, (r) => r.not_in_gstr1) },
+    { key: "gstr3b_not_filed", label: "GSTR-3B not filed", amount: true, value: (r) => r.gstr3b_not_filed ?? -1, csv: (r) => r.gstr3b_not_filed ?? "not known", render: (r) => known(r.gstr3b_not_filed), total: (rows) => knownTotal(rows, (r) => r.gstr3b_not_filed) },
+    { key: "not_known", label: "Not settled yet", amount: true, value: (r) => r.not_known ?? -1, csv: (r) => r.not_known ?? "not known", render: (r) => (r.not_known == null ? known(null) : <span className={r.not_known ? "text-amber-700 dark:text-amber-400" : "text-ink-3"}>{count(r.not_known)}</span>), total: (rows) => knownTotal(rows, (r) => r.not_known) },
     { key: "state", label: "State", value: (r) => STATE_LABEL[r.state] ?? r.state, render: (r) => <Badge tone={STATE_TONE[r.state] ?? "muted"}>{STATE_LABEL[r.state] ?? r.state}</Badge> },
   ];
 }

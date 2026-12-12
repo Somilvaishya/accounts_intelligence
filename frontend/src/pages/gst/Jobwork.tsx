@@ -114,9 +114,9 @@ function challanColumns(): Column<Challan>[] {
     { key: "gstin", label: "Our GSTIN", value: (c) => c.gstin, hidden: true },
     { key: "sent_on", label: "Sent on", value: (c) => c.sent_on ?? "", render: (c) => <span className="whitespace-nowrap">{date(c.sent_on)}</span> },
     { key: "item", label: "Item", value: (c) => c.item_code ?? "", render: (c) => <div className="max-w-[12rem] truncate" title={c.item_code ?? ""}>{c.item_code ?? "—"}</div> },
-    { key: "qty_sent", label: "Sent", amount: true, value: (c) => c.qty_sent, render: (c) => <Qty value={c.qty_sent} /> },
-    { key: "qty_back", label: "Back", amount: true, value: (c) => c.qty_back, render: (c) => <Qty value={c.qty_back} /> },
-    { key: "qty_open", label: "Still out", amount: true, value: (c) => c.qty_open, render: (c) => <b><Qty value={c.qty_open} /></b> },
+    { key: "qty_sent", label: "Sent", amount: true, value: (c) => c.qty_sent, render: (c) => <Qty value={c.qty_sent} />, total: (rows) => qtyTotal(rows, (c) => c.qty_sent) },
+    { key: "qty_back", label: "Back", amount: true, value: (c) => c.qty_back, render: (c) => <Qty value={c.qty_back} />, total: (rows) => qtyTotal(rows, (c) => c.qty_back) },
+    { key: "qty_open", label: "Still out", amount: true, value: (c) => c.qty_open, render: (c) => <b><Qty value={c.qty_open} /></b>, total: (rows) => qtyTotal(rows, (c) => c.qty_open) },
     { key: "capital", label: "Capital goods", value: (c) => (c.capital_goods ? "Yes" : "No"), render: (c) => (c.capital_goods ? "Yes (3 years)" : <span className="text-ink-3">No (1 year)</span>) },
     { key: "limit", label: "Limit", value: (c) => c.limit_date ?? "", render: (c) => <span className="whitespace-nowrap">{date(c.limit_date)}</span> },
     { key: "state", label: "State", value: (c) => c.state, render: (c) => <Badge tone={STATE_TONE[c.state] ?? "muted"}>{c.state}</Badge> },
@@ -124,6 +124,8 @@ function challanColumns(): Column<Challan>[] {
 }
 
 const qty = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
+/** Quantities as they are counted, not as rupees. Items of different units add up only as a rough total. */
+const qtyTotal = (rows: Challan[], of: (c: Challan) => number) => qty.format(rows.reduce((t, c) => t + (of(c) ?? 0), 0));
 const Qty = ({ value }: { value: number }) => <span className={value ? "tabular-nums" : "tabular-nums text-ink-3"}>{qty.format(value ?? 0)}</span>;
 
 /** The ITC-04 returns: periods with movements, due dates and whether each is filed (marked here; filed on the portal). */

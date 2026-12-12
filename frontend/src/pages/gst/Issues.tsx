@@ -75,12 +75,14 @@ export default function Issues() {
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
   const open = (section: "current" | "earlier") => items.filter((i) => i.section === section && !i.explained && i.severity === "red").length;
+  // The chips under the areas count the chosen area's issues: the ones the list below can show.
+  const areaItems = area && area !== "data" ? items.filter((i) => areaOf(i) === area) : items;
   const tally: Record<Show, number> = {
-    "": items.length,
-    current: items.filter((i) => i.section === "current").length,
-    earlier: items.filter((i) => i.section === "earlier").length,
-    amber: items.filter((i) => i.severity === "amber" && !i.explained).length,
-    explained: items.filter((i) => i.explained).length,
+    "": areaItems.length,
+    current: areaItems.filter((i) => i.section === "current").length,
+    earlier: areaItems.filter((i) => i.section === "earlier").length,
+    amber: areaItems.filter((i) => i.severity === "amber" && !i.explained).length,
+    explained: areaItems.filter((i) => i.explained).length,
   };
   const areaCount: Record<string, number | undefined> = {
     "": loaded.data ? items.length + dataItems.length : undefined,
@@ -203,6 +205,11 @@ const OTHER_PAGE: Record<string, [string, string]> = {
   suppliers: ["/gst/suppliers", "Suppliers"], jobwork: ["/gst/jobwork", "Job work"], isd: ["/gst/isd", "ISD"], tdstcs: ["/gst/tdstcs", "TDS / TCS credits"],
   annual: ["/gst/annual", "Annual"],
 };
+
+/** Pages that narrow to the `period` of the link: an issue of these areas opens its own period there (Suppliers
+ * only for A1, the bills its periods are of). */
+const PERIOD_AREAS = new Set(["jobwork", "isd", "tdstcs"]);
+const PERIOD_CODES = new Set(["A1"]);
 
 /** The Reversals page's rule filter for a reversal issue. */
 const REVERSAL_RULE: Record<string, string> = { V1: "37", V2: "37", V3: "37A", V4: "42" };
@@ -337,13 +344,17 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
             </Link>
           )}
           {OTHER_PAGE[areaOf(item)] && (
-            <Link className="text-xs font-medium text-accent hover:underline" to={shell.link(OTHER_PAGE[areaOf(item)][0], { gstin: item.gstin })}>
+            <Link className="text-xs font-medium text-accent hover:underline"
+              to={shell.link(OTHER_PAGE[areaOf(item)][0], { gstin: item.gstin, period: PERIOD_CODES.has(item.code) || PERIOD_AREAS.has(areaOf(item)) ? item.period ?? undefined : undefined })}>
               Open in {OTHER_PAGE[areaOf(item)][1]} →
             </Link>
           )}
           {areaOf(item) === "reversal" && (
             <Link className="text-xs font-medium text-accent hover:underline"
-              to={shell.link("/gst/reversals", { gstin: item.gstin, rule: REVERSAL_RULE[item.code], tab: item.code === "V2" ? "reclaimed" : "due" })}>
+              to={shell.link("/gst/reversals", {
+                gstin: item.gstin, rule: REVERSAL_RULE[item.code], tab: item.code === "V2" ? "reclaimed" : "due",
+                period: item.code === "V2" ? undefined : item.period ?? undefined,
+              })}>
               Open in Reversals →
             </Link>
           )}

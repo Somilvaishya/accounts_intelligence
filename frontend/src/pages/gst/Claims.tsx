@@ -22,7 +22,7 @@ import {
 } from "../../gst/format";
 import { useGst, type BillRef, type GstShell } from "../../gst/GstLayout";
 import Table4Panel from "../../gst/Table4";
-import { Badge, GstinPicker, PageHead, PeriodPicker, Tabs, rangeLabel, type TabItem } from "../../gst/ui";
+import { Badge, FilterChip, GstinPicker, PageHead, PeriodPicker, Tabs, rangeLabel, type TabItem } from "../../gst/ui";
 import { unclaimedParts } from "./Overview";
 
 type ClaimTab = "ready" | "missed" | "stuck" | "claimed" | "not_claimable" | "portal_only";
@@ -103,6 +103,8 @@ export default function Claims() {
   const step = params.get("step");
   const group = tab === "stuck" ? params.get("group") ?? (step && /^\d+$/.test(step) ? `step:${step}` : "") : "";
   const period = tab === "ready" || tab === "missed" ? params.get("period") ?? "" : "";
+  // Month close's "bills with no supplier document": the bills whose chain needs one and has none linked.
+  const nodoc = params.get("nodoc") === "1";
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const loaded = useLoad(
     () => whenBoot(shell, () => getClaims(serverTab, gstin, range.from, range.to).then((data) => ({ serverTab, data }))),
@@ -132,7 +134,8 @@ export default function Claims() {
   };
 
   const all = useMemo(() => data?.rows ?? [], [data]);
-  const rows = useMemo(() => all.filter((r) => inTab(r, tab) && inPeriod(r, tab, period)), [all, tab, period]);
+  const rows = useMemo(() => all.filter((r) => inTab(r, tab) && inPeriod(r, tab, period) && (!nodoc || r.no_document === true)),
+    [all, tab, period, nodoc]);
   const shown = useMemo(() => rows.filter((r) => inGroup(r, group)), [rows, group]);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
@@ -145,21 +148,25 @@ export default function Claims() {
       <PageHead title="Claims" caption={<>{tabCaption(tab)} · {rangeLabel(boot, range)}</>}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
         <PeriodPicker boot={boot} value={range} onChange={shell.setRange} />
+        {period && (
+          <FilterChip onClear={() => set({ period: "" })} title={`Show every ${TAB_LABEL[tab].toLowerCase()} bill`}>
+            {tab === "ready" ? "Ready for" : "To claim late in"} GSTR-3B {periodLabel(period)}
+          </FilterChip>
+        )}
+        {nodoc && (
+          <FilterChip onClear={() => set({ nodoc: "" })} title="Show every bill of the tab">
+            No supplier document{data ? `: ${count(rows.length)}` : ""}
+          </FilterChip>
+        )}
       </PageHead>
 
-      <Tabs label="Bills by claim state" value={tab} onChange={(t) => set({ tab: t, group: "", step: "", period: "" })}
+      <Tabs label="Bills by claim state" value={tab} onChange={(t) => set({ tab: t, group: "", step: "", period: "", nodoc: "" })}
         tabs={tabItems(scope, serverTab === "Unclaimed" ? all : null)} />
 
       {loaded.error && <Message tone="error">{loaded.error}</Message>}
       {!loaded.error && !data && <Message>Loading…</Message>}
       {data && (
         <div className={`space-y-5 transition-opacity ${loaded.loading ? "opacity-60" : ""}`} role="tabpanel" aria-label={TAB_LABEL[tab]}>
-          {period && (
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent-soft/50 px-3 py-2 text-sm">
-              <span>Only bills {tab === "ready" ? "ready for" : "to claim late in"} GSTR-3B <b>{periodLabel(period)}</b></span>
-              <button className="text-xs text-accent hover:underline" onClick={() => set({ period: "" })}>Show every {TAB_LABEL[tab].toLowerCase()} bill</button>
-            </div>
-          )}
           {tab === "ready" && (
             <ReadyPanel boot={boot} rows={rows} canClaim={canAct} onClaim={(g, p) => setDialog({ kind: "ready", gstin: g, period: p })}
               onShow={(p) => set({ period: p })} />
@@ -185,8 +192,8 @@ export default function Claims() {
               csvName={`gst-${tab.replace(/_/g, "-")}${gstin ? `-${gstin}` : ""}.csv`}
               onRowClick={(r) => openBill({ doctype: r.doctype, name: r.name, row: r })}
               actions={(r) => <RowActions row={r} tab={tab} shell={shell} canAct={canAct} onDialog={setDialog} />}
-              resetKey={tab}
-              empty={emptyText(tab)}
+              resetKey={`${tab}|${nodoc}`}
+              empty={nodoc ? "No bill here lacks its supplier document." : emptyText(tab)}
               minWidth={tab === "portal_only" ? "1150px" : "1350px"}
             />
           </section>

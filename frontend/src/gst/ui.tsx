@@ -264,17 +264,23 @@ export function usePeriodFilter(): PeriodFilter {
   };
 }
 
-/** "Period: Nov 2026 · show all": the page shows one period's rows; the button widens it to every period. */
-export function PeriodChip({ filter }: { filter: PeriodFilter }) {
-  if (!filter.period) return null;
+/** "<what> · show all": the page shows only some rows, such as one period's (the link that opened it asked for
+ * them); the button shows every row again. */
+export function FilterChip({ children, onClear, title }: { children: ReactNode; onClear: () => void; title: string }) {
   return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
-      Period: {filter.label}
-      <button type="button" onClick={filter.clear} className="inline-flex items-center gap-1 hover:underline" title="Show every period">
+      {children}
+      <button type="button" onClick={onClear} className="inline-flex items-center gap-1 hover:underline" title={title}>
         · show all <Icon name="close" className="h-3 w-3" />
       </button>
     </span>
   );
+}
+
+/** "Period: Nov 2026 · show all". */
+export function PeriodChip({ filter }: { filter: PeriodFilter }) {
+  if (!filter.period) return null;
+  return <FilterChip onClear={filter.clear} title="Show every period">Period: {filter.label}</FilterChip>;
 }
 
 /** "Apr 2026 – Dec 2026", or the one month. */

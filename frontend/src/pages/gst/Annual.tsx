@@ -134,7 +134,7 @@ export default function Annual() {
                 </section>
               )}
               {/* Nothing to check or show until the year is built: no green "agree" on an empty year. */}
-              {d.computed_on && <Checks items={d.checks} boot={boot} onDialog={setDialog} />}
+              {d.computed_on && <Checks items={d.checks} complete={d.complete} boot={boot} onDialog={setDialog} />}
               {d.computed_on && <>
               <h2 className="pt-1 text-lg font-semibold tracking-tight">GSTR-9</h2>
               {GSTR9.map(([key, title], i) => (
@@ -167,11 +167,15 @@ export default function Annual() {
 }
 
 /** Y1 / Y2: where the year's returns disagree with each other, or the books with GSTR-9. */
-function Checks({ items, boot, onDialog }: { items: RedItem[]; boot: ReadyBoot; onDialog: (d: Dialog) => void }) {
+function Checks({ items, complete, boot, onDialog }: { items: RedItem[]; complete: boolean; boot: ReadyBoot; onDialog: (d: Dialog) => void }) {
+  // Green only for a complete year: with returns not filed or not downloaded, "no disagreement" proves little.
+  if (!items.length && !complete) {
+    return <p className="text-sm text-ink-2">No disagreement between the figures that are here; the year is not complete, so this is not final.</p>;
+  }
   if (!items.length) {
     return (
       <p className="flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-400">
-        <Icon name="check" /> The year's returns agree with each other and with the books, as far as the figures here go.
+        <Icon name="check" /> The year's returns agree with each other and with the books.
       </p>
     );
   }

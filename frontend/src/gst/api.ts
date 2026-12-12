@@ -131,6 +131,9 @@ export interface Row extends Heads {
   late_ok?: boolean;
   /** Why a late claim in late_period would be refused. */
   late_why?: string | null;
+  /** A bill whose chain needs a supplier document and has none linked (false on Portal only rows): what Month
+   * close counts as "with no supplier document" and Claims shows with nodoc=1. */
+  no_document?: boolean;
 }
 
 export interface ClaimsResult {
@@ -262,6 +265,8 @@ export interface FiledPeriod {
 
 export interface PortalMonth {
   period: string;
+  /** The GSTR-3B period the month is filed in: a quarterly filer's quarter-end month. */
+  return_period?: string;
   gstr2b: "downloaded" | "no data" | "missing" | "not due";
   gstr3b: "filed" | "not verified" | "unknown" | "not due";
   /** The filed-period record's status, if there is one. */
@@ -744,6 +749,9 @@ export interface SupplierRow {
   /** Bills GSTR-2A cannot settle yet. */
   not_known: number | null;
   state: "cancelled" | "amber" | "unknown" | "ok" | string;
+  /** The GSTR-3B periods of its bills from a cancelled GSTIN (A1, red or amber), oldest first: the periods Month
+   * close counts them in. */
+  periods?: string[];
 }
 
 export interface Suppliers {

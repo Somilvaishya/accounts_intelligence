@@ -10,9 +10,9 @@ import {
   authenticateOtp, getPortal, pullNow, regenerate2b, requestOtp, type MissingItem, type PortalMonth, type PortalStatus,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
-import { BADGE, MISSING, PERIOD_TONE, codeOrder, humanize, periodLabel, type Tone } from "../../gst/format";
+import { BADGE, MISSING, PERIOD_TONE, codeOrder, humanize, periodLabel, quarter, type Tone } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, Dialog, ErrorText, GstinPicker, PageHead } from "../../gst/ui";
+import { Badge, Dialog, ErrorText, GstinPicker, PageHead, PeriodChip, usePeriodFilter, type PeriodFilter } from "../../gst/ui";
 
 type Dialogs = { kind: "pull" | "regenerate" | "otp"; gstin: PortalStatus };
 
@@ -34,6 +34,8 @@ export default function Portal() {
   const { gstin } = shell;
   const boot = readyBoot(shell);
   const [dialog, setDialog] = useState<Dialogs | null>(null);
+  // Opened from a month close step: the missing data of that GSTR-3B period (and of the GSTIN as a whole).
+  const only = usePeriodFilter();
   const loaded = useLoad(() => whenBoot(shell, () => getPortal(gstin)), `${gstin}|${shell.version}|${!!boot}`);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
@@ -42,6 +44,7 @@ export default function Portal() {
     <div className="space-y-5">
       <PageHead title="Portal data" caption={<>What has arrived from the GST portal, month by month · scheduled pulls are {boot.pull_enabled ? "on" : "off"}</>}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <PeriodChip filter={only} />
       </PageHead>
 
       {boot.can_act && !boot.pull_enabled && (
@@ -55,7 +58,7 @@ export default function Portal() {
       {loaded.data?.length === 0 && <Message>The company has no GSTIN on its addresses.</Message>}
       {loaded.data && (
         <div className={`space-y-5 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
-          {loaded.data.map((g) => <GstinCard key={g.gstin} data={g} shell={shell} onDialog={setDialog} />)}
+          {loaded.data.map((g) => <GstinCard key={g.gstin} data={g} shell={shell} only={only} onDialog={setDialog} />)}
         </div>
       )}
 
@@ -78,7 +81,9 @@ export default function Portal() {
   );
 }
 
-function GstinCard({ data, shell, onDialog }: { data: PortalStatus; shell: GstShell; onDialog: (d: Dialogs) => void }) {
+function GstinCard({ data, shell, only, onDialog }: { data: PortalStatus; shell: GstShell; only: PeriodFilter; onDialog: (d: Dialogs) => void }) {
+  // An item of no period is of the GSTIN as a whole: it belongs to every period.
+  const items = data.items.filter((i) => !i.period || only.has(i.period));
   const canAct = !!shell.boot?.can_act;
   const pullsOn = !!shell.boot?.pull_enabled;
   const off = "Pull from GST Portal is off in Accounts Intelligence Settings.";
@@ -117,11 +122,11 @@ function GstinCard({ data, shell, onDialog }: { data: PortalStatus; shell: GstSh
         <Stamp label="Last pull" value={ago(data.last_pull)} title={data.last_pull} caption={data.last_pull_result} />
         <Stamp label="IMS received" value={ago(data.last_ims_received)} title={data.last_ims_received} />
         <Stamp label="IMS uploaded" value={ago(data.last_ims_upload)} title={data.last_ims_upload} />
-        <Stamp label="Missing" value={String(data.items.length)} tone={data.items.length ? "bad" : "good"} />
+        <Stamp label={only.period ? `Missing · ${only.label}` : "Missing"} value={String(items.length)} tone={items.length ? "bad" : "good"} />
       </dl>
 
       <Matrix months={data.months} />
-      {data.items.length > 0 && <Items items={data.items} />}
+      {items.length > 0 && <Items items={items} />}
     </section>
   );
 }
@@ -166,7 +171,9 @@ function Matrix({ months }: { months: PortalMonth[] }) {
             <td className="sticky left-0 bg-surface px-4 py-2 text-ink-2">GSTR-3B</td>
             {shown.map((m) => (
               <td key={m.period} className="px-1.5 py-1.5">
-                <Cell tone={THREE_B[m.gstr3b][0]} label={THREE_B[m.gstr3b][1]} title={m.gstr3b === "not verified" ? "Marked filed without an ARN" : undefined} />
+                <Cell tone={THREE_B[m.gstr3b][0]} label={THREE_B[m.gstr3b][1]}
+                  title={[m.return_period && m.return_period !== m.period ? `Filed in the quarter's GSTR-3B, ${quarter(m.return_period).label}` : "",
+                    m.gstr3b === "not verified" ? "Marked filed without an ARN" : ""].filter(Boolean).join(". ") || undefined} />
               </td>
             ))}
           </tr>

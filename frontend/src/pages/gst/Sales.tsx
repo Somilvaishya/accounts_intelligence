@@ -9,9 +9,9 @@ import { Message } from "../../Layout";
 import { SALES_CODES, getSalesChecks, reopenReview, type SalesCode, type SalesIssue } from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
-import { RULES, amount, deskUrl, humanize, isPeriod, periodLabel, taxOf } from "../../gst/format";
+import { RULES, amount, deskUrl, humanize, periodLabel, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, GstinPicker, PageHead, Tabs } from "../../gst/ui";
+import { Badge, GstinPicker, PageHead, PeriodChip, Tabs, usePeriodFilter } from "../../gst/ui";
 
 const TAB_LABEL: Record<SalesCode, string> = {
   E1: "E-invoice missing",
@@ -41,14 +41,21 @@ export default function Sales() {
   const boot = readyBoot(shell);
   const [params, setParams] = useSearchParams();
   const asked = (params.get("tab") ?? params.get("code") ?? params.get("rule") ?? "").toUpperCase();
-  const period = isPeriod(params.get("period")) ? params.get("period")! : "";
+  // Opened from a month close step: the documents of that GSTR-3B period only, tab counts too.
+  const only = usePeriodFilter();
   const loaded = useLoad(() => whenBoot(shell, () => getSalesChecks(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
-  const counts = loaded.data?.counts;
+  const all = useMemo(() => (loaded.data?.rows ?? []).filter((r) => only.has(r.period)), [loaded.data, only.has]);
+  const counts = useMemo(() => {
+    if (!loaded.data) return undefined;
+    if (!only.period) return loaded.data.counts;
+    const found: Partial<Record<SalesCode, number>> = {};
+    for (const r of all) found[r.code as SalesCode] = (found[r.code as SalesCode] ?? 0) + 1;
+    return found;
+  }, [loaded.data, all, only.period]);
   // The tab asked for; else the first with something in it.
   const tab: SalesCode = (SALES_CODES as readonly string[]).includes(asked) ? (asked as SalesCode)
     : SALES_CODES.find((c) => (counts?.[c] ?? 0) > 0) ?? "E1";
-  const all = useMemo(() => loaded.data?.rows ?? [], [loaded.data]);
-  const rows = useMemo(() => all.filter((r) => r.code === tab && (!period || r.period === period)), [all, tab, period]);
+  const rows = useMemo(() => all.filter((r) => r.code === tab), [all, tab]);
   const columns = useMemo(() => salesColumns(), []);
   const search = useCallback((r: SalesIssue) => [r.reference_name, r.customer_name, r.customer, humanize(r.message), r.gstin].join(" "), []);
   const [dialog, setDialog] = useState<{ kind: "explain" | "reopen"; item: SalesIssue } | null>(null);
@@ -69,26 +76,20 @@ export default function Sales() {
     <div className="space-y-5">
       <PageHead title="Invoices & HSN" caption="Sales documents that a check finds wrong: e-invoice, e-way bill and HSN, with what to do about each.">
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <PeriodChip filter={only} />
       </PageHead>
 
       <Tabs label="Checks" wrap value={tab} onChange={(t) => set({ tab: t, rule: "", code: "" })}
         tabs={SALES_CODES.map((c) => ({ key: c, label: TAB_LABEL[c], count: counts ? counts[c] ?? 0 : undefined, tone: red(c) ? "bad" : "warn", title: RULES[c] }))} />
       <p className="-mt-2 text-sm text-ink-2">{CAPTION[tab]}</p>
 
-      {period && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent-soft/50 px-3 py-2 text-sm">
-          <span>Only documents of <b>{periodLabel(period)}</b></span>
-          <button className="text-xs text-accent hover:underline" onClick={() => set({ period: "" })}>Show every period</button>
-        </div>
-      )}
-
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
       {!loaded.error && !loaded.data && <Message>Loading…</Message>}
       {loaded.data && (
         <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`} role="tabpanel" aria-label={TAB_LABEL[tab]}>
           <DataTable rows={rows} columns={columns} rowKey={(r) => `${r.code}|${r.reference_doctype}|${r.reference_name}|${r.period}`} search={search}
-            searchPlaceholder="Invoice, customer, message" csvName={`gst-sales-${tab}${gstin ? `-${gstin}` : ""}.csv`} resetKey={tab}
-            toolbar={<IssuesLink shell={shell} gstin={gstin} />} empty={`Nothing here: no ${TAB_LABEL[tab].toLowerCase()}.`} minWidth="1050px"
+            searchPlaceholder="Invoice, customer, message" csvName={`gst-sales-${tab}${gstin ? `-${gstin}` : ""}${only.period ? `-${only.period}` : ""}.csv`} resetKey={`${tab}|${only.label}`}
+            toolbar={<IssuesLink shell={shell} gstin={gstin} />} empty={`Nothing here: no ${TAB_LABEL[tab].toLowerCase()}${only.period ? ` in ${only.label}` : ""}.`} minWidth="1050px"
             actions={boot.can_explain ? (r) => (r.explained && r.review
               ? <button className="btn h-7 px-2 text-xs" onClick={() => setDialog({ kind: "reopen", item: r })}>Reopen</button>
               : !r.explained && <button className="btn h-7 px-2 text-xs" onClick={() => setDialog({ kind: "explain", item: r })}>Explain</button>) : undefined} />

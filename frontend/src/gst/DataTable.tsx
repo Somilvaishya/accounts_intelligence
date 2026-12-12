@@ -13,6 +13,9 @@ export interface Column<T> {
   render?: (row: T) => ReactNode;
   /** A number: right-aligned, an amount filter, and a total under the column. */
   amount?: boolean;
+  /** The total under an amount column, when not the rupee sum of its values: a count, a quantity, or a sum that
+   * leaves out what is not known. */
+  total?: (rows: T[]) => ReactNode;
   /** What the CSV gets, when not the value; false leaves the column out. */
   csv?: false | ((row: T) => string | number | null | undefined);
   /** Width or other classes for the cells. */
@@ -259,8 +262,11 @@ export default function DataTable<T>({
             })}
             {!shown.length && (
               <tr>
-                <td colSpan={span} className="px-4 py-10 text-center text-sm text-ink-3">
-                  {rows.length ? "Nothing matches these filters." : empty ?? "Nothing here."}
+                <td colSpan={span} className="px-4 py-10 text-sm text-ink-3">
+                  {/* On a phone the table is wider than the screen: the message stays in view at the left. */}
+                  <div className="sticky left-4 max-w-[calc(100vw-5rem)] sm:static sm:max-w-none sm:text-center">
+                    {rows.length ? "Nothing matches these filters." : empty ?? "Nothing here."}
+                  </div>
                 </td>
               </tr>
             )}
@@ -271,7 +277,7 @@ export default function DataTable<T>({
                 {selection && <td />}
                 {visible.map((c, i) => (
                   <td key={c.key} className={`px-3 py-2.5 ${c.amount ? "whitespace-nowrap text-right tabular-nums" : ""}`}>
-                    {c.amount ? amount(totals[c.key]) : i === 0 ? `Total · ${count(shown.length)}` : ""}
+                    {c.amount ? (c.total ? c.total(shown) : amount(totals[c.key])) : i === 0 ? `Total · ${count(shown.length)}` : ""}
                   </td>
                 ))}
                 {actions && <td />}
