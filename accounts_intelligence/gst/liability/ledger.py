@@ -13,7 +13,9 @@ Books, per head, of the GL entries of India Compliance's Input (credit) and Outp
 the GSTIN (GL Entry company_gstin), up to the period's end; the set-off of a period is often booked after its end,
 on the day its return is filed, so journal entries that set it off (debit an Output account and credit an Input
 account, or pay output tax) dated after the period's end and up to its filing date count as the period's:
-	books input        Input balance (debit - credit)
+	books input        Input balance (debit - credit), less the ITC of the bills posted by the period's end that no
+	                   return up to the period claims (unclaimed, or claimed in a later period): the Input account
+	                   takes a bill's ITC when it is posted, the ledger when a return claims it
 	L5                 closing ≠ books input, by the tolerance on a head: red per period when the books record the
 	                   set-off (a journal entry debiting an Output account and crediting an Input account of the
 	                   GSTIN, from the start period); else one amber per GSTIN: the ledger cannot be compared
@@ -141,6 +143,39 @@ def setoff_entries(company: str, gstin: str, inputs: dict, outputs: dict) -> dic
 	return {r.name: (getdate(r.posting_date), bool(r.credits_input)) for r in rows if r.debits_output}
 
 
+def register_bills(gstin: str) -> list[tuple]:
+	"""[(posting date, key of the GSTR-3B period it is claimed in or None, ITC per head)] of the GSTIN's bills under
+	the register (Unclaimed or Claimed) that carry ITC: the books' Input account takes a bill's ITC when it is posted,
+	the credit ledger when a return claims it (round 3, R4)."""
+	from accounts_intelligence.gst import bills
+
+	company, out = gst.site_company(), []
+	for doctype in gst.DOCTYPES:
+		names = frappe.get_all(
+			doctype,
+			filters={"company": company, "company_gstin": gstin, "docstatus": 1,
+					 "ai_itc_status": ["in", [gst.STATUS_UNCLAIMED, gst.STATUS_CLAIMED]]},
+			pluck="name",
+		)  # fmt: skip
+		for first in range(0, len(names), 500):
+			for row in bills.load(doctype, names[first : first + 500]).values():
+				if not bills.has_itc(row):
+					continue
+				claimed = row.ai_itc_claimed_in if row.ai_itc_status == gst.STATUS_CLAIMED else None
+				key = periods.key(periods.return_period(gstin, claimed)) if periods.is_valid(claimed) else None
+				out.append((getdate(row.posting_date), key, row.itc))
+	return out
+
+
+def _not_claimed(found: list[tuple], period: str, end) -> dict:
+	"""ITC per head of the bills posted by end and not claimed in a return up to period (unclaimed, or claimed later)."""
+	total, key = zero(), periods.key(period)
+	for posted, claimed, itc in found:
+		if posted <= end and (claimed is None or claimed > key):
+			add(total, itc)
+	return total
+
+
 # ── the ledger ──────────────────────────────────────────────────────────────
 
 
@@ -157,6 +192,8 @@ def _rows(gstin: str, books: bool = True):
 	closing = None if start is None else dict(start)
 	broken = None  # the first return whose 4(C) or 6.1 cannot be read
 	rows, facts = [], {}
+	bills_of = None  # read once, when a books input is first worked out
+
 	for period in gstr3b.return_periods(gstin):
 		if not periods.is_filed(gstin, period):
 			continue
@@ -169,8 +206,9 @@ def _rows(gstin: str, books: bool = True):
 		late = bool(filed_on and filed_on > next_end)  # its window would take in the next period's set-off
 		later = [n for n, day in with_credit.items() if end < day <= until]
 
-		def books_input(end=end, until=until, later=later):
-			return add(_balance(company, gstin, inputs, end, 1), _balance(company, gstin, inputs, until, 1, later, end))
+		def books_input(end=end, until=until, later=later, period=period):
+			balance = add(_balance(company, gstin, inputs, end, 1), _balance(company, gstin, inputs, until, 1, later, end))
+			return add(balance, _not_claimed(bills_of, period, end), -1)
 
 		record = data["records"].get((gstin, period))
 		filed = gstr3b.filed_tables(
@@ -188,6 +226,8 @@ def _rows(gstin: str, books: bool = True):
 			closing = None
 		difference, why = None, None
 		compared = closing is not None and not late
+		if (books or compared) and bills_of is None:
+			bills_of = register_bills(gstin)
 		book = books_input() if books or compared else None
 		if closing is None:
 			state = T_UNREADABLE

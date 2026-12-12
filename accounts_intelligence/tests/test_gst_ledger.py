@@ -103,6 +103,23 @@ class TestLedger(LiabilityCase):
 		self.assertEqual(october["state"], "ties")
 		self.assertNotIn("102026", [i["period"] for i in ledger.issues(COMPANY_GSTIN) if i["code"] == "L5"])
 
+	def test_books_input_leaves_out_bills_not_claimed_up_to_the_period(self):
+		"""Round 3, R4: the books' Input account takes a bill's ITC when it is posted, the credit ledger when a return
+		claims it: books input at a period's end leaves out the bills posted by then and not claimed up to it."""
+		self.two_periods()
+		before = ledger.credit_ledger(COMPANY_GSTIN)["rows"]
+		bill = self.make_pi(posting_date="2026-10-10", set_posting_time=1, bill_date="2026-10-10")
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", bill.name, "ai_itc_status"), "Unclaimed")
+		deferred = ledger.credit_ledger(COMPANY_GSTIN)["rows"]
+		self.assertEqual([r["books_input"] for r in deferred], [r["books_input"] for r in before])
+		frappe.db.set_value("Purchase Invoice", bill.name, {"ai_itc_status": "Claimed", "ai_itc_claimed_in": "112026"})
+		october, november = ledger.credit_ledger(COMPANY_GSTIN)["rows"]
+		self.assertEqual(october["books_input"], before[0]["books_input"])  # claimed in a later period
+		self.assertEqual(round(november["books_input"]["cgst"] - before[1]["books_input"]["cgst"], 2), 9)
+		frappe.db.set_value("Purchase Invoice", bill.name, "ai_itc_claimed_in", "102026")
+		october = ledger.credit_ledger(COMPANY_GSTIN)["rows"][0]
+		self.assertEqual(round(october["books_input"]["sgst"] - before[0]["books_input"]["sgst"], 2), 9)
+
 	def test_set_off_booked_on_the_filing_day_counts_for_the_period(self):
 		self.two_periods()
 		before = ledger.credit_ledger(COMPANY_GSTIN)["rows"][1]["books_input"]
