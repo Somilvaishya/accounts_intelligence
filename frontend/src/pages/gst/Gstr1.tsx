@@ -8,13 +8,14 @@ import Icon from "../../components/Icon";
 import { ago, date } from "../../format";
 import { Message } from "../../Layout";
 import {
-  GSTR1_STATUSES, HEADS, getGstr1Detail, getGstr1Periods, recomputeGstr1, type Gstr1Period, type Gstr1Row,
+  GSTR1_STATUSES, HEADS, STATUS_UNKNOWN, getGstr1Detail, getGstr1Periods, recomputeGstr1, type Gstr1Period, type Gstr1Row,
   type Gstr1SummaryRow, type Heads, type TaxableHeads,
 } from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
-import { GSTR1_TONE, HEAD_LABEL, amount, byPeriod, count, deskUrl, humanize, periodLabel, rupees, taxOf } from "../../gst/format";
+import { GSTR1_TONE, HEAD_LABEL, HELP, amount, byPeriod, count, deskUrl, humanize, periodLabel, rupees, settingsRoute, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
+import { StatusUnknownHint } from "../../gst/hints";
 import { Badge, GstinPicker, PageHead } from "../../gst/ui";
 
 const NO_DATA = "Filed – no data";
@@ -43,15 +44,16 @@ export default function Gstr1() {
       </PageHead>
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
-        {GSTR1_STATUSES.map((s) => <Badge key={s} tone={GSTR1_TONE[s]}>{s}</Badge>)}
+        {GSTR1_STATUSES.map((s) => <Badge key={s} tone={GSTR1_TONE[s]} title={HELP[s]}>{s}</Badge>)}
       </div>
       {noData && (
         <section className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
           <p className="font-semibold">“Filed – no data”: the GSTR-1 is filed, but what was filed is not here yet</p>
           <p className="mt-1">
-            So the books cannot be compared with it, and the period cannot show as fine. To bring the filed data in, turn
-            on India Compliance's GSTR-1 API (GST Settings) and “Download GSTR-1 filed data” in Accounts Intelligence
-            Settings; or download it in India Compliance's GSTR-1 tool. Then recompute the period.
+            So the books cannot be compared with it, and the period cannot show as fine. To bring the filed data in, a
+            System Manager turns on “Download GSTR-1 filed data” in{" "}
+            <a className="font-medium underline hover:no-underline" href={settingsRoute(boot)} target="_blank" rel="noreferrer">Accounts Intelligence Settings</a>{" "}
+            (India Compliance's GSTR-1 API must be on in its GST Settings too); then pull on Portal data and recompute the period.
           </p>
         </section>
       )}
@@ -71,6 +73,7 @@ export default function Gstr1() {
                 <span className="text-xs text-ink-3">
                   {count(periods.filter((p) => p.status === "Ties").length)} tie · {count(periods.filter((p) => p.status === "Differs").length)} differ ·{" "}
                   {count(periods.filter((p) => p.status === NO_DATA).length)} filed with no data · {count(periods.filter((p) => p.status === "Overdue").length)} overdue
+                  {periods.some((p) => p.status === STATUS_UNKNOWN) && <> · {count(periods.filter((p) => p.status === STATUS_UNKNOWN).length)} status not known</>}
                 </span>
               </div>
               <div className="overflow-x-auto">
@@ -93,7 +96,8 @@ export default function Gstr1() {
                       const isOpen = expanded === key;
                       return (
                         <Fragment key={key}>
-                          <PeriodRow period={p} open={isOpen} onToggle={() => setOpenRow(isOpen ? "" : key)} />
+                          <PeriodRow period={p} open={isOpen} onToggle={() => setOpenRow(isOpen ? "" : key)}
+                            portal={shell.to({ page: "portal", params: { gstin: p.gstin, period: p.period } })} />
                           {isOpen && (
                             <tr>
                               <td colSpan={11} className="bg-sunken/30 p-0">
@@ -115,7 +119,7 @@ export default function Gstr1() {
   );
 }
 
-function PeriodRow({ period: p, open, onToggle }: { period: Gstr1Period; open: boolean; onToggle: () => void }) {
+function PeriodRow({ period: p, open, onToggle, portal }: { period: Gstr1Period; open: boolean; onToggle: () => void; portal: string }) {
   const diff = p.difference;
   const c = { mismatch: p.counts?.mismatch ?? 0, missing_in_gstr1: p.counts?.missing_in_gstr1 ?? 0, missing_in_books: p.counts?.missing_in_books ?? 0 };
   const differing = c.mismatch + c.missing_in_gstr1 + c.missing_in_books;
@@ -129,10 +133,11 @@ function PeriodRow({ period: p, open, onToggle }: { period: Gstr1Period; open: b
         </button>
       </td>
       <td className="px-4 py-3">
-        <Badge tone={GSTR1_TONE[p.status] ?? "muted"}>{p.status}</Badge>
+        <Badge tone={GSTR1_TONE[p.status] ?? "muted"} title={HELP[p.status]}>{p.status}</Badge>
         <div className="mt-0.5 whitespace-nowrap text-[11px] text-ink-3">
           {p.filing_date ? `filed ${date(p.filing_date)}` : p.due_date ? `due ${date(p.due_date)}` : ""}
         </div>
+        {p.status === STATUS_UNKNOWN && <StatusUnknownHint to={portal} />}
       </td>
       <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums" title={p.books ? `Taxable ${rupees(p.books.taxable)}` : "Not worked out yet"}>
         {p.books ? <>{amount(taxOf(p.books))}<div className="text-[11px] text-ink-3">taxable {amount(p.books.taxable)}</div></> : <span className="text-ink-3">—</span>}
@@ -212,16 +217,18 @@ function Detail({ period: p, shell }: { period: Gstr1Period; shell: GstShell }) 
       {d && (
         <>
           <div className="grid gap-4 xl:grid-cols-2">
-            <Summary title="Books" rows={d.summary_books} />
+            <Summary title="Books" rows={d.summary_books}
+              empty={p.books ? "Nothing in this period." : "Not worked out yet: recompute the period to see the books' figures."} />
             {d.summary_filed
-              ? <Summary title="Filed GSTR-1" rows={d.summary_filed} />
+              ? <Summary title="Filed GSTR-1" rows={d.summary_filed} empty="Nothing filed in this period." />
               : (
                 <section className="card flex items-center p-4 text-sm text-ink-3">
                   {p.status === NO_DATA
                     ? "The GSTR-1 is filed, but its filed data is not here: download it, then recompute."
                     : p.filing_date
                       ? "The GSTR-1 is filed, but its filed summary is not worked out here yet: recompute the period."
-                      : "Not filed yet: only the books' figures are here."}
+                      : p.status === STATUS_UNKNOWN ? "Filing status not known: no filed figures are here, only the books'."
+                        : "Not filed yet: only the books' figures are here."}
                 </section>
               )}
           </div>
@@ -245,6 +252,7 @@ function explain(p: Gstr1Period) {
     case "Ties": return "Books and the filed GSTR-1 agree on every head.";
     case "Differs": return "Books and the filed GSTR-1 differ: the documents below are why. Correct the books, or amend in the next GSTR-1.";
     case NO_DATA: return "Filed, but the filed data is not here, so it cannot be compared yet.";
+    case STATUS_UNKNOWN: return `Not shown filed, and its filing status was not checked since its due date${p.due_date ? ` (${date(p.due_date)})` : ""}: it is not known whether it is late. Fetch the filing status on Portal data.`;
     case "Overdue": return `Not filed, and its due date${p.due_date ? ` (${date(p.due_date)})` : ""} has passed: a late fee runs until it is filed.`;
     case "Due": return `Not filed yet${p.due_date ? `: due ${date(p.due_date)}` : ""}. These are the figures to file.`;
     case "Not due": return "Not due yet. These are the books' figures so far.";
@@ -259,7 +267,7 @@ const SUMMARY_HEADS: [keyof Gstr1SummaryRow, string][] = [
 ];
 
 /** India Compliance's summary: each section, and its parts indented under it. */
-function Summary({ title, rows }: { title: string; rows: Gstr1SummaryRow[] }) {
+function Summary({ title, rows, empty }: { title: string; rows: Gstr1SummaryRow[]; empty: string }) {
   return (
     <section className="card overflow-hidden">
       <h3 className="border-b border-line px-4 py-2.5 font-semibold tracking-tight">{title}</h3>
@@ -287,7 +295,7 @@ function Summary({ title, rows }: { title: string; rows: Gstr1SummaryRow[] }) {
                 </tr>
               );
             })}
-            {!rows.length && <tr><td colSpan={6} className="px-3 py-6 text-center text-ink-3">Nothing in this period.</td></tr>}
+            {!rows.length && <tr><td colSpan={6} className="px-3 py-6 text-center text-ink-3">{empty}</td></tr>}
           </tbody>
         </table>
       </div>
@@ -324,7 +332,7 @@ function Differing({ rows, cut, total, period: p }: { rows: Gstr1Row[]; cut: boo
       <DataTable rows={keyed} columns={columns} rowKey={(r) => `${r.subcategory}|${r.key}|${r.index}`} search={search}
         searchPlaceholder="Document, customer, section" csvName={`gstr1-${p.gstin}-${p.period}.csv`} resetKey={`${p.gstin}|${p.period}`}
         empty={p.filed ? "No document differs." : p.status === "Not computed" ? "Not compared yet: recompute the period."
-          : p.filing_date ? "Nothing to compare until the filed data is here." : "Nothing to compare until the GSTR-1 is filed."} minWidth="1100px" />
+          : p.filing_date || p.status === STATUS_UNKNOWN ? "Nothing to compare until the filed data is here." : "Nothing to compare until the GSTR-1 is filed."} minWidth="1100px" />
     </section>
   );
 }

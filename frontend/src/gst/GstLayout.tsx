@@ -8,7 +8,7 @@ import Icon, { type IconName } from "../components/Icon";
 import { acronym } from "../format";
 import { getBoot, type Boot, type PageLink, type Row } from "./api";
 import BillDrawer from "./BillDrawer";
-import { humanize, isPeriod, pagePath } from "./format";
+import { humanize, isPeriod, knowCodes, pagePath, pullsOn, settingsRoute } from "./format";
 import SectionSwitch, { BOTH_SECTIONS, IS_SERVER } from "./SectionSwitch";
 import type { Range } from "./ui";
 
@@ -57,6 +57,8 @@ const KEPT = ["gstin", "from", "to"] as const;
 
 export default function GstLayout() {
   const boot = useLoad(getBoot, "boot");
+  // Every page reads issue codes' titles from here: set before the pages render with the boot data.
+  if (boot.data) knowCodes(boot.data.codes);
   const [params, setParams] = useSearchParams();
   const [menu, setMenu] = useState(false);
   const [version, setVersion] = useState(0);
@@ -289,7 +291,7 @@ function Sidebar({ boot, query, home, open, onClose }: { boot?: Boot; query: str
           )}
           <div className="mt-3" />
           {boot?.server_url && external(boot.server_url, "pair", "Group dashboard", true)}
-          {external("/app/accounts-intelligence-settings", "settings", "Settings")}
+          {external(settingsRoute(boot), "settings", "Settings")}
         </nav>
 
         {boot && !IS_SERVER && (
@@ -298,7 +300,7 @@ function Sidebar({ boot, query, home, open, onClose }: { boot?: Boot; query: str
               <div className="caps">Company</div>
               <p className="mt-1 text-xs text-ink-2">{boot.company ?? "Not set"}</p>
               <p className="mt-1 text-xs text-ink-3">
-                {boot.gstins.length} {boot.gstins.length === 1 ? "GSTIN" : "GSTINs"} · scheduled pulls {boot.pull_enabled ? "on" : "off"}
+                {boot.gstins.length} {boot.gstins.length === 1 ? "GSTIN" : "GSTINs"} · pulls from the portal {pullsOn(boot) ? "on" : "off"}
               </p>
             </div>
           </div>

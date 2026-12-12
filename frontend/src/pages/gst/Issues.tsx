@@ -12,10 +12,11 @@ import {
 } from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  AREAS, AREA_LABEL, HEAD_LABEL, MISSING, RULES, addHeads, amount, byPeriod, codeOrder, count, deskUrl, humanize, isBill, periodLabel,
+  AREAS, AREA_LABEL, HEAD_LABEL, HELP, addHeads, amount, byPeriod, codeOrder, codeTitle, count, deskUrl, humanize, isBill, periodLabel,
   rupees, taxOf, zeroHeads,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
+import { CodeTag, CodedText, PullsOff } from "../../gst/hints";
 import { Badge, GstinPicker, PageHead } from "../../gst/ui";
 
 type Show = "" | "current" | "earlier" | "amber" | "explained";
@@ -38,7 +39,8 @@ export default function Issues() {
   const [params, setParams] = useSearchParams();
   const show = (SHOWS.map((s) => s[0]) as string[]).includes(params.get("show") ?? "") ? (params.get("show") as Show) : "";
   const area = AREAS.some(([a]) => a === params.get("area")) ? params.get("area")! : "";
-  const rule = params.get("rule") ?? "";
+  // The server's links (such as the verdict's) name the rule `code`.
+  const rule = params.get("rule") ?? params.get("code") ?? "";
   const [search, setSearch] = useState("");
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const loaded = useLoad(() => whenBoot(shell, () => getRedList(gstin)), `${gstin}|${shell.version}|${!!boot}`);
@@ -62,13 +64,13 @@ export default function Issues() {
     if (show === "amber" && (i.severity !== "amber" || i.explained)) return false;
     if (show === "explained" && !i.explained) return false;
     if (!text) return true;
-    return [i.code, RULES[i.code], i.reference_name, i.bill, i.document, i.gstin, humanize(i.message), periodLabel(i.period)]
+    return [i.code, codeTitle(i.code), i.reference_name, i.bill, i.document, i.gstin, humanize(i.message), periodLabel(i.period)]
       .some((v) => v?.toLowerCase().includes(text));
   }), [items, show, rule, text]);
   const shownData = useMemo(() => dataItems.filter((i) => {
     if (rule && i.code !== rule) return false;
     if (!text) return true;
-    return [i.code, MISSING[i.code], i.gstin, humanize(i.message), periodLabel(i.period)].some((v) => v?.toLowerCase().includes(text));
+    return [i.code, codeTitle(i.code), i.gstin, humanize(i.message), periodLabel(i.period)].some((v) => v?.toLowerCase().includes(text));
   }), [dataItems, rule, text]);
 
   const inArea = area && area !== "data" ? shown.filter((i) => areaOf(i) === area) : shown;
@@ -125,8 +127,12 @@ export default function Issues() {
           )}
           {rule && (
             <span className="inline-flex items-center gap-1.5 rounded-md bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
-              {rule} · {RULES[rule] ?? MISSING[rule] ?? "rule"}
-              <button onClick={() => set("rule", "")} aria-label="Show every rule" className="hover:opacity-70"><Icon name="close" className="h-3 w-3" /></button>
+              {rule} · {codeTitle(rule) || "rule"}
+              <button onClick={() => setParams((p) => {
+                const n = new URLSearchParams(p);
+                for (const key of ["rule", "code"]) n.delete(key);
+                return n;
+              }, { replace: true })} aria-label="Show every rule" className="hover:opacity-70"><Icon name="close" className="h-3 w-3" /></button>
             </span>
           )}
           <div className="relative min-w-0 flex-1 basis-full sm:max-w-xs sm:basis-auto">
@@ -255,8 +261,8 @@ function Group({ code, items, gross, shell, onDialog }: { code: string; items: R
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3">
         <div className="min-w-0">
           <h3 className="flex flex-wrap items-center gap-2 font-semibold tracking-tight">
-            <span className="rounded bg-rose-600 px-1.5 py-0.5 text-xs font-bold text-white">{code}</span>
-            {RULES[code] ?? code}
+            <CodeTag code={code} />
+            {codeTitle(code) || code}
           </h3>
           <div className="mt-1 flex flex-wrap gap-1.5 text-xs">
             {red > 0 && <Badge tone="bad">{count(red)} red</Badge>}
@@ -334,8 +340,8 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
           <span className="text-xs text-ink-3">{state}</span>
         </div>
         <SalesFacts item={item} />
-        <p className="mt-1 break-words">{humanize(item.message)}</p>
-        <p className="mt-0.5 text-xs text-ink-2"><span className="font-medium">Do:</span> {humanize(item.action)}</p>
+        <p className="mt-1 break-words"><CodedText text={item.message} /></p>
+        <p className="mt-0.5 text-xs text-ink-2"><span className="font-medium">Do:</span> <CodedText text={item.action} /></p>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
           {imsView && (
             <Link className="text-xs font-medium text-accent hover:underline"
@@ -388,7 +394,7 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
               <button className="text-xs font-medium text-accent hover:underline" onClick={() => shell.openBill({ doctype: billDoctype, name: bill })}>
                 {bill}
               </button>
-              <a className={linkClass} href={deskUrl(billDoctype, bill)} target="_blank" rel="noreferrer">Desk<Icon name="external" className="h-3 w-3" /></a>
+              <a className={linkClass} href={deskUrl(billDoctype, bill)} target="_blank" rel="noreferrer" title={HELP.Desk}>Desk<Icon name="external" className="h-3 w-3" /></a>
             </>
           )}
           {bill && !billDoctype && <span className="text-xs text-ink-2">{bill}</span>}
@@ -454,6 +460,7 @@ function MissingBlock({ items, shell }: { items: MissingItem[]; shell: GstShell 
         </div>
         <Link to={shell.link("/gst/portal")} className="btn">Portal data <Icon name="arrowRight" className="h-3.5 w-3.5" /></Link>
       </div>
+      <div className="mt-3"><PullsOff boot={shell.boot} /></div>
       <div className="mt-3 grid gap-3 md:grid-cols-2">
         {codes.slice(0, all ? codes.length : SHOWN_CODES).map((code) => {
           const list = groups.get(code)!;
@@ -462,15 +469,15 @@ function MissingBlock({ items, shell }: { items: MissingItem[]; shell: GstShell 
           return (
             <div key={code} className="rounded-lg border border-rose-200 bg-surface p-3 text-sm dark:border-rose-500/30">
               <div className="flex items-baseline justify-between gap-2">
-                <span className="font-medium"><span className="text-rose-700 dark:text-rose-400">{code}</span> {MISSING[code] ?? ""}</span>
+                <span className="font-medium"><span className="text-rose-700 dark:text-rose-400">{code}</span> {codeTitle(code)}</span>
                 <span className="shrink-0 text-xs tabular-nums text-ink-3">{list.length}</span>
               </div>
               <p className="mt-1 text-xs text-ink-2">
                 {[...new Set(list.map((i) => state(i.gstin)))].join(", ")}
                 {periods.length > 0 && ` · ${periods.slice(0, 6).map(periodLabel).join(", ")}${periods.length > 6 ? ` and ${periods.length - 6} more` : ""}`}
               </p>
-              {list.length === 1 && <p className="mt-1 text-xs text-ink-2">{humanize(first.message)}</p>}
-              <p className="mt-1 text-xs text-ink-3"><span className="font-medium">Do:</span> {humanize(first.action)}</p>
+              {list.length === 1 && <p className="mt-1 text-xs text-ink-2"><CodedText text={first.message} /></p>}
+              <p className="mt-1 text-xs text-ink-3"><span className="font-medium">Do:</span> <CodedText text={first.action} /></p>
             </div>
           );
         })}

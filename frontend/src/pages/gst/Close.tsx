@@ -1,18 +1,28 @@
 // Month close: for one GSTIN and one GSTR-3B period, every step of closing it, in order, each with its state, how
 // many things are left, what they are, and the button to the screen that does it. A quarterly filer's periods are
-// quarter-end months only: the server says which period the steps are for.
+// quarter-end months only: the server says which period the steps are for. Without a period in the address it
+// opens on the oldest period with a step left (from the next actions), else the open one.
 import { useEffect } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { Message } from "../../Layout";
-import { getCloseSteps, getNextActions, type CloseStep, type CloseSteps, type PageLink, type ReadyBoot } from "../../gst/api";
+import {
+  STATUS_UNKNOWN, getCloseSteps, getNextActions, type CloseStep, type CloseSteps, type NextAction, type PageLink, type ReadyBoot,
+} from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  PAGE_LABEL, STATE_LABEL, STATE_TONE, count, humanize, isPeriod, periodKey, periodLabel, quarter,
+  HELP, PAGE_LABEL, count, humanize, isPeriod, periodKey, periodLabel, quarter, statusUnknownStep, stepBadge,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
+import { CodedText, PullsOff } from "../../gst/hints";
 import { Badge, GstinChooser, OneGstinPicker, PageHead, oneGstin } from "../../gst/ui";
+
+/** The oldest period any of the GSTIN's open steps is in, or null when none is left. */
+function oldestOpen(actions: NextAction[], gstin: string) {
+  const periods = actions.filter((a) => a.gstin === gstin).flatMap((a) => a.periods?.length ? a.periods : [a.period]).filter(isPeriod);
+  return periods.sort((a, b) => periodKey(a).localeCompare(periodKey(b)))[0] ?? null;
+}
 
 export default function Close() {
   const shell = useGst();
@@ -20,24 +30,37 @@ export default function Close() {
   const [params, setParams] = useSearchParams();
   const gstin = boot ? oneGstin(boot, shell.gstin) : "";
   const wanted = params.get("period");
-  // The open month by default; the server answers a mid-quarter month for its quarter.
-  const asked = isPeriod(wanted) ? wanted : boot?.latest_period ?? "";
+  const chosen = isPeriod(wanted) ? wanted : null;
+  // No period asked: the oldest one with a step left. Only loaded when needed.
+  const actions = useLoad(
+    () => (gstin && !chosen ? whenBoot(shell, () => getNextActions(gstin)) : new Promise<NextAction[]>(() => {})),
+    `${gstin}|${!chosen}|${!!boot}`,
+  );
+  const fallback = !gstin || chosen ? null
+    : actions.error ? boot?.latest_period ?? null
+      : actions.data && actions.key === `${gstin}|true|${!!boot}` ? oldestOpen(actions.data, gstin) ?? boot?.latest_period ?? null : null;
+  // The server answers a mid-quarter month for its quarter.
+  const asked = chosen ?? fallback ?? "";
+  const key = `${gstin}|${asked}|${shell.version}|${!!boot}`;
   const loaded = useLoad(
     () => (gstin && asked ? whenBoot(shell, () => getCloseSteps(gstin, asked)) : new Promise<CloseSteps>(() => {})),
-    `${gstin}|${asked}|${shell.version}|${!!boot}`,
+    key,
   );
   const data = loaded.data?.gstin === gstin ? loaded.data : undefined;
+  // Loaded for what is asked now: until then `data` is the previous period's.
+  const fresh = loaded.key === key && !loaded.loading;
 
-  // The server answered for the quarter of a mid-quarter month: the address shows that period too, so the picker
-  // and the steps agree.
+  // The server answered for the quarter of a mid-quarter month (or the period was chosen here by default): the
+  // address shows that period too, so the picker and the steps agree. Only on an answer to what is asked now, never
+  // on the previous period's, which would send the picker back.
   useEffect(() => {
-    if (loaded.loading || !data || data.period === asked) return;
+    if (!fresh || !data || (data.period === asked && chosen)) return;
     setParams((p) => {
       const n = new URLSearchParams(p);
       n.set("period", data.period);
       return n;
     }, { replace: true });
-  }, [loaded.loading, data, asked, setParams]);
+  }, [fresh, data, asked, chosen, setParams]);
 
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
@@ -51,16 +74,19 @@ export default function Close() {
     <div className="space-y-5">
       <PageHead title="Month close" caption="Every step of closing a GSTR-3B period, in order. Work from the top: a step's button opens the screen that does it.">
         <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
-        {gstin && <PeriodSelect value={data?.period ?? asked} periods={data?.periods ?? []} quarterly={!!data?.quarterly} onChange={setPeriod} />}
+        {gstin && asked && (
+          <PeriodSelect value={fresh && data ? data.period : asked} periods={data?.periods ?? []} quarterly={!!data?.quarterly} onChange={setPeriod} />
+        )}
       </PageHead>
 
       {!gstin && <Chooser shell={shell} boot={boot} />}
       {gstin && (
         <>
+          {!asked && !actions.error && <Message>Finding the oldest period with a step left…</Message>}
           {loaded.error && <Message tone="error">{loaded.error}</Message>}
-          {!loaded.error && !data && <Message>Loading…</Message>}
+          {asked && !loaded.error && !data && <Message>Loading…</Message>}
           {data && !loaded.error && (
-            <div className={`space-y-4 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
+            <div className={`space-y-4 transition-opacity ${fresh ? "" : "opacity-60"}`} aria-busy={!fresh}>
               <Summary boot={boot} data={data} quarterly={!!data.quarterly} />
               <Stepper steps={data.steps} shell={shell} quarterly={!!data.quarterly} />
             </div>
@@ -113,9 +139,12 @@ function PeriodSelect({ value, periods, quarterly, onChange }: { value: string; 
 function Summary({ boot, data, quarterly }: { boot: ReadyBoot; data: CloseSteps; quarterly: boolean }) {
   const state = boot.gstins.find((g) => g.gstin === data.gstin)?.state ?? data.gstin;
   const counted = data.steps.filter((s) => s.state !== "na");
+  const na = data.steps.length - counted.length;
   const done = counted.filter((s) => s.state === "done").length;
   const share = counted.length ? Math.round((done / counted.length) * 100) : 100;
   const allDone = counted.length > 0 && done === counted.length;
+  // Not shown filed, and its filing status not checked since the due date: not known to be open.
+  const unknown = !data.filed && data.steps.some((s) => s.key === "filed" && statusUnknownStep(s));
   return (
     <section className="card p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -126,13 +155,18 @@ function Summary({ boot, data, quarterly }: { boot: ReadyBoot; data: CloseSteps;
           <p className="text-sm text-ink-2">{state} · <span className="tabular-nums">{data.gstin}</span>{quarterly ? " · files quarterly" : ""}</p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <Badge tone={data.filed ? "good" : "warn"}>{data.filed ? "Filed" : "Open: not filed yet"}</Badge>
+          <Badge tone={data.filed ? "good" : "warn"} title={unknown ? HELP[STATUS_UNKNOWN] : undefined}>
+            {data.filed ? "Filed" : unknown ? "Filing status not known" : "Open: not filed yet"}
+          </Badge>
           {data.locked && <Badge tone="muted"><Icon name="lock" className="h-3 w-3" /> Locked</Badge>}
         </div>
       </div>
       <div className="mt-3">
         <div className="flex items-baseline justify-between text-xs text-ink-3">
-          <span>{count(done)} of {count(counted.length)} steps done</span>
+          <span>
+            {count(done)} of {count(counted.length)} steps done
+            {na > 0 && <> · {count(na)} not applicable</>}
+          </span>
           <span className="tabular-nums">{share}%</span>
         </div>
         <div className="mt-1 h-2 overflow-hidden rounded-full bg-sunken" role="progressbar" aria-valuenow={share} aria-valuemin={0} aria-valuemax={100}
@@ -184,6 +218,9 @@ function Pill({ value, light = false }: { value: number; light?: boolean }) {
  * filer's period is the whole quarter. */
 const PERIOD_PAGES = new Set<string>(["reversals", "jobwork", "isd", "tdstcs", "suppliers"]);
 
+/** Steps whose title is a word of the section's own, with a line of help. */
+const STEP_HELP: Record<string, string> = { tieout: HELP["Tie-out"] };
+
 function Stepper({ steps, shell, quarterly }: { steps: CloseStep[]; shell: GstShell; quarterly: boolean }) {
   const next = steps.find((s) => s.state !== "done" && s.state !== "na");
   const to = (l: PageLink) => shell.to(quarterly && l.params.period && PERIOD_PAGES.has(l.page) ? { ...l, params: { ...l.params, quarter: "1" } } : l);
@@ -197,21 +234,25 @@ function Stepper({ steps, shell, quarterly }: { steps: CloseStep[]; shell: GstSh
           <li key={s.key} className={`relative flex gap-3 sm:gap-4 ${last ? "" : "pb-4"}`} aria-current={isNext ? "step" : undefined}>
             {!last && <span className="absolute bottom-0 left-4 top-9 w-px bg-line" aria-hidden="true" />}
             <span className={`relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold tabular-nums ${
-              isNext ? "bg-accent text-white ring-4 ring-accent/20" : CIRCLE[s.state] ?? CIRCLE.na}`}>
-              {s.state === "done" ? <Icon name="check" className="h-4 w-4" /> : i + 1}
+              isNext ? "bg-accent text-white ring-4 ring-accent/20" : statusUnknownStep(s) ? CIRCLE.todo : CIRCLE[s.state] ?? CIRCLE.na}`}>
+              {s.state === "done" ? <Icon name="check" className="h-4 w-4" /> : s.number ?? i + 1}
             </span>
             <div className={`min-w-0 flex-1 rounded-xl border p-3 sm:p-4 ${
               isNext ? "border-accent/40 bg-accent-soft/30" : s.state === "na" ? "border-line bg-surface/60" : "border-line bg-surface"}`}>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1 basis-56">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className={`font-semibold tracking-tight ${s.state === "na" ? "text-ink-3" : ""}`}>{humanize(s.title)}</h3>
-                    <Badge tone={STATE_TONE[s.state] ?? "muted"}>
-                      {STATE_LABEL[s.state] ?? s.state}{s.count > 0 && s.state !== "done" && s.state !== "na" ? ` · ${count(s.count)}` : ""}
+                    <h3 className={`font-semibold tracking-tight ${s.state === "na" ? "text-ink-3" : ""} ${STEP_HELP[s.key] ? "cursor-help" : ""}`}
+                      title={STEP_HELP[s.key]}>
+                      {humanize(s.title)}
+                    </h3>
+                    <Badge tone={stepBadge(s)[1]} title={statusUnknownStep(s) ? HELP[STATUS_UNKNOWN] : undefined}>
+                      {stepBadge(s)[0]}{s.count > 0 && s.state !== "done" && s.state !== "na" && !statusUnknownStep(s) ? ` · ${count(s.count)}` : ""}
                     </Badge>
                     {isNext && <span className="text-xs font-semibold uppercase tracking-wide text-accent">Next</span>}
                   </div>
-                  {s.detail && <p className="mt-1 text-sm text-ink-2">{humanize(s.detail)}</p>}
+                  {s.detail && <p className="mt-1 text-sm text-ink-2"><CodedText text={s.detail} /></p>}
+                  {s.key === "portal" && s.state === "missing" && <div className="mt-2"><PullsOff boot={shell.boot} /></div>}
                 </div>
                 {s.state !== "na" && (s.link || !!s.links?.length) && (
                   <div className="flex flex-wrap items-center gap-2">

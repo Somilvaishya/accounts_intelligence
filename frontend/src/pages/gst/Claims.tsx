@@ -21,6 +21,7 @@ import {
   rupees, taxOf, zeroHeads,
 } from "../../gst/format";
 import { useGst, type BillRef, type GstShell } from "../../gst/GstLayout";
+import { Help } from "../../gst/hints";
 import Table4Panel from "../../gst/Table4";
 import { Badge, FilterChip, GstinPicker, PageHead, PeriodPicker, Tabs, rangeLabel, type TabItem } from "../../gst/ui";
 import { unclaimedParts } from "./Overview";
@@ -602,7 +603,7 @@ function columnsFor(tab: ClaimTab, boot: Boot, open: (bill: BillRef) => void): C
       },
       { key: "supplier_gstin", label: "Supplier GSTIN", value: (r) => r.supplier_gstin, hidden: true },
       ours,
-      { key: "cls", label: "Type", value: (r) => r.cls },
+      { key: "cls", label: "Type", value: (r) => r.cls, render: (r) => (r.cls ? <Help term={r.cls} /> : <span className="text-ink-3">—</span>) },
       {
         key: "ims", label: "IMS here / portal", value: (r) => `${r.ims_action ?? ""} ${r.portal_action ?? ""}`,
         render: (r) => (
@@ -639,7 +640,12 @@ function columnsFor(tab: ClaimTab, boot: Boot, open: (bill: BillRef) => void): C
     ours,
     {
       key: "cls", label: "Class", value: (r) => `${r.cls ?? ""} ${r.row_3b ?? ""}`, csv: (r) => r.cls,
-      render: (r) => <><div className="whitespace-nowrap">{r.cls}</div>{r.row_3b && <div className="text-xs text-ink-3">4A {r.row_3b}</div>}</>,
+      render: (r) => (
+        <>
+          <div className="whitespace-nowrap">{r.cls ? <Help term={r.cls} /> : "—"}</div>
+          {r.row_3b && <div className="text-xs text-ink-3"><Help term={`4A ${r.row_3b}`} /></div>}
+        </>
+      ),
     },
     { key: "row_3b", label: "Table 4 row", value: (r) => r.row_3b, hidden: true },
   ];
@@ -696,8 +702,12 @@ function columnsFor(tab: ClaimTab, boot: Boot, open: (bill: BillRef) => void): C
     columns.push({ key: "status", label: "Register", value: (r) => r.status });
   }
   columns.push({
-    key: "ic_period", label: "IC claim period", value: (r) => periodValue(r.ic_period), csv: (r) => csvPeriod(r.ic_period),
-    render: (r) => <span className="whitespace-nowrap text-ink-2" title="India Compliance's ITC claim period, for information">{periodLabel(r.ic_period)}</span>,
+    key: "ic_period", label: "ITC Claim Period", value: (r) => periodValue(r.ic_period), csv: (r) => csvPeriod(r.ic_period),
+    render: (r) => (
+      <span className="whitespace-nowrap text-ink-2" title="The ITC Claim Period field on the bill (India Compliance's), kept the same as the register">
+        {periodLabel(r.ic_period)}
+      </span>
+    ),
   });
   columns.push(documentCol);
   return [...columns, ...amounts];

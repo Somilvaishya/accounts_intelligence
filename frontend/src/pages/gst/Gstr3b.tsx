@@ -3,22 +3,23 @@
 // Fix register), outward and reverse-charge supplies, exempt supplies, interest and late fee, and payment. An open
 // period opens into the figures to file.
 import { Fragment, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { ago, date } from "../../format";
 import { Message } from "../../Layout";
 import {
-  GSTR3B_STATUSES, GSTR3B_TABLES, HEADS, ROWS_4A, ROWS_4B, getFiledPeriods, getGstr3bPeriods, getGstr3bPrepare, setDueDate,
+  GSTR3B_STATUSES, GSTR3B_TABLES, HEADS, ROWS_4A, STATUS_UNKNOWN, ROWS_4B, getFiledPeriods, getGstr3bPeriods, getGstr3bPrepare, setDueDate,
   setFiledTables, type DueVsPaid, type FiledPeriod, type Gstr3bPeriod, type Gstr3bPrepare, type Gstr3bTable, type HandTables,
-  type Heads, type PosRow, type TaxableHeads,
+  type Heads, type PosRow, type TaxableHeads, type Warning,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  BADGE, DUE_LABEL, DUE_TONE, GSTR3B_TONE, HEAD_LABEL, TABLE_LABEL, TABLE_STATE_LABEL, TABLE_TONE, amount, byPeriod, count,
+  BADGE, DUE_LABEL, DUE_TONE, GSTR3B_TONE, HEAD_LABEL, HELP, PAGE_LABEL, TABLE_LABEL, TABLE_STATE_LABEL, TABLE_TONE, amount, byPeriod, count,
   humanize, periodLabel, placeOfSupply, rupees, taxOf, zeroHeads,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
+import { CodedText, StatusUnknownHint } from "../../gst/hints";
 import { LABEL_4A, LABEL_4B } from "../../gst/Table4";
 import TieOut from "../../gst/TieOut";
 import { Badge, Dialog, ErrorText, GstinPicker, PageHead, Tabs } from "../../gst/ui";
@@ -61,7 +62,7 @@ export default function Gstr3b() {
       </PageHead>
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
-        {GSTR3B_STATUSES.map((s) => <Badge key={s} tone={GSTR3B_TONE[s]}>{s}</Badge>)}
+        {GSTR3B_STATUSES.map((s) => <Badge key={s} tone={GSTR3B_TONE[s]} title={HELP[s]}>{s}</Badge>)}
         <span className="ml-1">Tables:</span>
         {Object.entries(TABLE_STATE_LABEL).map(([state, label]) => <TableChip key={state} label={label} state={state} />)}
       </div>
@@ -92,7 +93,8 @@ export default function Gstr3b() {
                       const isOpen = expanded === key;
                       return (
                         <Fragment key={key}>
-                          <PeriodRow period={p} open={isOpen} onToggle={() => setOpenRow(isOpen ? "" : key)} />
+                          <PeriodRow period={p} open={isOpen} onToggle={() => setOpenRow(isOpen ? "" : key)}
+                            portal={shell.to({ page: "portal", params: { gstin: p.gstin, period: p.period } })} />
                           {isOpen && (
                             <tr>
                               <td colSpan={6} className="bg-sunken/30 p-0">
@@ -135,7 +137,7 @@ function GstinHead({ gstin, periods, state }: { gstin: string; periods: Gstr3bPe
       <h2 className="font-semibold tracking-tight">{state} <span className="text-sm font-normal tabular-nums text-ink-3">{gstin}</span></h2>
       <span className="text-xs text-ink-3">
         {count(n("Ties"))} tie · {count(n("Differs"))} differ · {count(n("Awaiting filed data") + n("Partly unreadable"))} need filed data ·{" "}
-        {count(n("Not filed"))} not filed
+        {count(n("Not filed"))} not filed{n(STATUS_UNKNOWN) > 0 && <> · {count(n(STATUS_UNKNOWN))} status not known</>}
         {gross >= 1 && <span className="font-medium text-rose-700 dark:text-rose-400" title="Every differing table and head counted, plus and minus alike"> · gross difference {rupees(gross)}</span>}
       </span>
     </div>
@@ -168,13 +170,15 @@ function DueCell({ value, filed }: { value: DueVsPaid | null; filed: boolean }) 
   const text = { good: "", warn: "text-amber-700 dark:text-amber-400", bad: "font-semibold text-rose-700 dark:text-rose-400", explained: "", muted: "text-ink-3" }[tone];
   return (
     <div className={`whitespace-nowrap tabular-nums ${text}`} title={humanize(value.why) || DUE_LABEL[value.state]}>
-      {due == null ? "—" : amount(due)} · {paid == null ? "—" : amount(paid)}
+      {due == null ? "—" : rupees(due)} · {paid == null ? "—" : rupees(paid)}
       <div className="text-[11px] font-normal text-ink-3">{DUE_LABEL[value.state] ?? value.state}{value.gstr1 ? " · GSTR-1 late" : ""}</div>
     </div>
   );
 }
 
-function PeriodRow({ period: p, open, onToggle }: { period: Gstr3bPeriod; open: boolean; onToggle: () => void }) {
+function PeriodRow({ period: p, open, onToggle, portal }: { period: Gstr3bPeriod; open: boolean; onToggle: () => void; portal: string }) {
+  // Not known to be filed or late: never "days late".
+  const unknown = p.status === STATUS_UNKNOWN;
   return (
     <tr className="cursor-pointer align-top hover:bg-sunken/40" onClick={onToggle}>
       <td className="whitespace-nowrap px-4 py-3 font-medium">
@@ -185,12 +189,13 @@ function PeriodRow({ period: p, open, onToggle }: { period: Gstr3bPeriod; open: 
         </button>
       </td>
       <td className="px-4 py-3">
-        <Badge tone={GSTR3B_TONE[p.status] ?? "muted"}>{p.status}</Badge>
+        <Badge tone={GSTR3B_TONE[p.status] ?? "muted"} title={HELP[p.status]}>{p.status}</Badge>
         <div className="mt-0.5 whitespace-nowrap text-[11px] text-ink-3">
           {p.filed && p.filing_date ? `filed ${date(p.filing_date)}` : p.due_date ? `due ${date(p.due_date)}` : ""}
-          {(p.days_late ?? 0) > 0 && <span className="font-medium text-rose-700 dark:text-rose-400"> · {count(p.days_late!)} {p.days_late === 1 ? "day" : "days"} late</span>}
+          {!unknown && (p.days_late ?? 0) > 0 && <span className="font-medium text-rose-700 dark:text-rose-400"> · {count(p.days_late!)} {p.days_late === 1 ? "day" : "days"} late</span>}
         </div>
         {p.checked_on && <div className="whitespace-nowrap text-[11px] text-ink-3">checked {ago(p.checked_on)}</div>}
+        {unknown && <StatusUnknownHint to={portal} />}
       </td>
       <td className="px-3 py-3">
         <div className="flex flex-wrap gap-1">
@@ -199,7 +204,11 @@ function PeriodRow({ period: p, open, onToggle }: { period: Gstr3bPeriod; open: 
             if (!t) return null;
             return <TableChip key={k} label={k} state={t.state} title={`${TABLE_LABEL[k] ?? k}: ${TABLE_STATE_LABEL[t.state] ?? t.state}`} />;
           })}
-          {!Object.keys(p.tables).length && <span className="text-xs text-ink-3">{p.filed ? "not worked out yet" : "not filed: open it for the figures to file"}</span>}
+          {!Object.keys(p.tables).length && (
+            <span className="text-xs text-ink-3">
+              {p.filed ? "not worked out yet" : unknown ? "filing status not known: open it for the figures to file" : "not filed: open it for the figures to file"}
+            </span>
+          )}
         </div>
       </td>
       <td className="px-3 py-3 text-right text-xs"><DueCell value={p.interest} filed={p.filed} /></td>
@@ -412,6 +421,7 @@ function OpenPeriod({ period: p, shell, onDialog }: { period: Gstr3bPeriod; shel
   };
   return (
     <div className="space-y-3 p-4" onClick={(e) => e.stopPropagation()}>
+      <Warnings list={loaded.data?.warnings ?? p.warnings ?? []} shell={shell} />
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="font-semibold tracking-tight">Figures to file · GSTR-3B {periodLabel(p.period)}</h3>
@@ -427,6 +437,12 @@ function OpenPeriod({ period: p, shell, onDialog }: { period: Gstr3bPeriod; shel
       </div>
       {loaded.error && <p className="text-sm text-rose-700 dark:text-rose-400">{humanize(loaded.error)}</p>}
       {!loaded.data && !loaded.error && <p className="text-sm text-ink-3">Working out the figures…</p>}
+      {loaded.data && isEmpty(loaded.data) && (
+        <p className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink-2">
+          Every figure for {periodLabel(p.period)} is zero so far: no sale is posted in the period and no bill is claimed in it
+          yet. They fill in as sales are posted and bills claimed.
+        </p>
+      )}
       {loaded.data && (
         <div className="grid gap-3 xl:grid-cols-2">
           {sections.map((s) => (
@@ -443,6 +459,37 @@ function OpenPeriod({ period: p, shell, onDialog }: { period: Gstr3bPeriod; shel
         </ul>
       )}
     </div>
+  );
+}
+
+/** Every figure of the prepared return is zero: nothing posted for the period yet. */
+function isEmpty(d: Gstr3bPrepare) {
+  const figures = (value: unknown): boolean =>
+    typeof value === "number" ? value !== 0 : Array.isArray(value) ? value.some(figures)
+      : value != null && typeof value === "object" ? Object.values(value).some(figures) : false;
+  return !figures([d["3.1"], d["3.1.1"], d["3.2"], d["4"], d["5"], d["6.1"]]);
+}
+
+/** What to do before filing the period: reversals to book, bills to claim, missed bills to claim late in it. */
+function Warnings({ list, shell }: { list: Warning[]; shell: GstShell }) {
+  if (!list.length) return null;
+  return (
+    <section className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100"
+      aria-label="Before filing">
+      <h4 className="flex items-center gap-1.5 font-semibold"><Icon name="alert" className="h-4 w-4" /> Before filing</h4>
+      <ul className="mt-1 space-y-1">
+        {list.map((w, i) => (
+          <li key={`${w.text}|${i}`} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <span className="min-w-0 flex-1 basis-56"><CodedText text={w.text} /></span>
+            {w.link && (
+              <Link className="btn h-7 shrink-0 px-2 text-xs" to={shell.to(w.link)}>
+                Open {PAGE_LABEL[w.link.page] ?? w.link.page} <Icon name="arrowRight" className="h-3 w-3" />
+              </Link>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

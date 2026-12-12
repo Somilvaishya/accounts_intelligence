@@ -1,5 +1,6 @@
-// GST overview: what to do next, first and in order; then where the bills stand (ready, missed in a filed return,
-// stuck: together the unclaimed bills), the issue counts, and the same per GSTIN. Every number links to its rows.
+// GST overview: whether GST is in order and why not; what to do next, by period, overdue first; then where the bills
+// stand (ready, missed in a filed return, stuck: together the unclaimed bills), the issue counts, and the same per
+// GSTIN. Every number links to its rows.
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useLoad } from "../../api";
@@ -7,15 +8,15 @@ import Icon from "../../components/Icon";
 import { ago } from "../../format";
 import { Message } from "../../Layout";
 import {
-  getNextActions, getOverview, type GstinOverview, type NextAction, type ReadyBoot, type RedCounts, type SetupWarning,
-  type Tile, type Tiles,
+  getOverview, type GstinOverview, type ReadyBoot, type RedCounts, type SetupWarning, type Tile, type Tiles,
 } from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
-import {
-  PAGE_LABEL, STATE_LABEL, STATE_TONE, count, deskUrl, humanize, periodLabel, rupees, taxOf,
-} from "../../gst/format";
+import { count, deskUrl, periodLabel, rupees, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, CountCard, GstinPicker, PageHead, PeriodPicker, TileCard, rangeLabel } from "../../gst/ui";
+import { PullsOff } from "../../gst/hints";
+import NextActions from "../../gst/NextActions";
+import { CountCard, GstinPicker, PageHead, PeriodPicker, TileCard, rangeLabel } from "../../gst/ui";
+import Verdict from "../../gst/Verdict";
 
 const NONE: Tile = { count: 0, igst: 0, cgst: 0, sgst: 0, cess: 0 };
 
@@ -50,11 +51,13 @@ export default function Overview() {
 
   return (
     <div className="space-y-6">
-      <PageHead title="GST overview" caption={<>{boot.company} · what to do next, then where the bills stand</>}>
+      <PageHead title="GST overview" caption={<>{boot.company} · whether GST is in order, what to do next, then where the bills stand</>}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
 
       {!!data?.setup?.length && <Setup items={data.setup} boot={boot} />}
+      <Verdict shell={shell} gstin={gstin} />
+      {!!scope?.missing && <PullsOff boot={boot} what={`Missing portal data (${count(scope.missing)} items)`} />}
       <NextActions shell={shell} boot={boot} gstin={gstin} />
 
       <section className="space-y-3">
@@ -127,101 +130,6 @@ function Setup({ items, boot }: { items: SetupWarning[]; boot: ReadyBoot }) {
         this company's, the company's PAN is wrong: correct it on the Company.
       </p>
     </section>
-  );
-}
-
-const SHOWN_ACTIONS = 6;
-
-/** The server's list of next steps, most urgent first, each with the button to the screen that does it. */
-function NextActions({ shell, boot, gstin }: { shell: GstShell; boot: ReadyBoot; gstin: string }) {
-  const loaded = useLoad(() => whenBoot(shell, () => getNextActions(gstin || undefined)), `${gstin}|${shell.version}`);
-  const [all, setAll] = useState(false);
-  const list = loaded.data ?? [];
-  const shown = all ? list : list.slice(0, SHOWN_ACTIONS);
-  const state = (g: string) => boot.gstins.find((x) => x.gstin === g)?.state ?? g;
-  return (
-    <section className="card overflow-hidden" aria-labelledby="next-title">
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-line px-4 py-3">
-        <div className="min-w-0">
-          <h2 id="next-title" className="text-lg font-semibold tracking-tight">What to do next</h2>
-          <p className="text-xs text-ink-3">
-            In this order: missing portal data first, then what blocks a filed period, then this month's work. Each
-            button opens the screen that does it.
-          </p>
-        </div>
-        {loaded.data && list.length > 0 && <span className="text-sm tabular-nums text-ink-3">{count(list.length)} to do</span>}
-      </div>
-      {loaded.error && <p className="px-4 py-4 text-sm text-rose-700 dark:text-rose-400">The next steps could not be loaded: {loaded.error}</p>}
-      {!loaded.error && !loaded.data && <p className="px-4 py-4 text-sm text-ink-3">Working out what is next…</p>}
-      {loaded.data && list.length === 0 && (
-        <p className="flex items-center gap-2 px-4 py-4 text-sm text-emerald-700 dark:text-emerald-400">
-          <Icon name="check" /> Nothing to do: every step of every period is done.
-        </p>
-      )}
-      {list.length > 0 && (
-        <ol className={`divide-y divide-line transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
-          {shown.map((a, i) => <ActionItem key={`${a.gstin}|${a.period}|${a.key}`} action={a} index={i} shell={shell} state={state(a.gstin)} />)}
-        </ol>
-      )}
-      {list.length > SHOWN_ACTIONS && (
-        <button className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken" onClick={() => setAll(!all)}>
-          {all ? "Show the first few" : `Show all ${count(list.length)}`}
-        </button>
-      )}
-    </section>
-  );
-}
-
-function ActionItem({ action: a, index, shell, state }: { action: NextAction; index: number; shell: GstShell; state: string }) {
-  const first = index === 0;
-  // One step left in several periods: the periods it covers, oldest first.
-  const many = a.periods && a.periods.length > 1 ? a.periods : null;
-  return (
-    <li className={`flex flex-wrap items-start gap-3 px-4 py-3 ${first ? "bg-accent-soft/40" : ""}`}>
-      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-semibold tabular-nums ${
-        first ? "bg-accent text-white" : "bg-sunken text-ink-2"}`}>
-        {index + 1}
-      </span>
-      <div className="min-w-0 flex-1 basis-56">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge tone={STATE_TONE[a.state] ?? "muted"}>{STATE_LABEL[a.state] ?? a.state}</Badge>
-          <span className="text-xs text-ink-3">
-            {state} · <span className="tabular-nums">{a.gstin}</span>
-            {many ? ` · GSTR-3B ${periodLabel(many[0])} – ${periodLabel(many[many.length - 1])} (${count(many.length)} periods)`
-              : a.period ? ` · GSTR-3B ${periodLabel(a.period)}` : ""}
-          </span>
-        </div>
-        <p className="mt-1 font-medium">
-          {humanize(a.title)}
-          {a.count > 0 && <span className="ml-1.5 font-normal tabular-nums text-ink-3">· {count(a.count)}</span>}
-        </p>
-        {a.detail && <p className="mt-0.5 text-sm text-ink-2">{humanize(a.detail)}</p>}
-        {many && (
-          <div className="mt-1.5 flex flex-wrap gap-1" aria-label="Periods">
-            {many.slice(0, 12).map((p) => (
-              <Link key={p} to={shell.to({ page: "close", params: { gstin: a.gstin, period: p } })}
-                className="rounded bg-sunken px-1.5 py-0.5 text-[11px] tabular-nums text-ink-2 hover:bg-accent-soft hover:text-accent"
-                title={`Every step of ${periodLabel(p)}`}>
-                {periodLabel(p)}
-              </Link>
-            ))}
-            {many.length > 12 && <span className="px-1 text-[11px] text-ink-3">and {count(many.length - 12)} more</span>}
-          </div>
-        )}
-      </div>
-      <div className="flex w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1 pl-10 sm:w-auto sm:pl-0">
-        {a.link && (
-          <Link className={first ? "btn-primary" : "btn"} to={shell.to(a.link)}>
-            Open {PAGE_LABEL[a.link.page] ?? a.link.page} <Icon name="arrowRight" className="h-3.5 w-3.5" />
-          </Link>
-        )}
-        {a.period && a.link?.page !== "close" && (
-          <Link className="text-xs text-ink-3 hover:text-accent" to={shell.to({ page: "close", params: { gstin: a.gstin, period: a.period } })}>
-            Every step of {periodLabel(a.period)}
-          </Link>
-        )}
-      </div>
-    </li>
   );
 }
 

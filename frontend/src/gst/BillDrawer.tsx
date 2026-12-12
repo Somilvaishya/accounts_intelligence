@@ -11,6 +11,7 @@ import {
   HEAD_LABEL, STEP_LABEL, amount, deskUrl, humanize, imsTone, isBill, periodLabel, rupees, taxOf,
 } from "./format";
 import type { BillRef, GstShell } from "./GstLayout";
+import { Help } from "./hints";
 import { Badge, useFocusTrap } from "./ui";
 
 type Open = "claim" | "unclaim" | "defer" | null;
@@ -190,7 +191,7 @@ function Detail({ data, row, ims, onLeave }: { data: BillDetail; row?: Row; ims:
           ["Bill no / date", <>{data.bill_no ?? "—"} · {date(data.bill_date)}</>],
           ["Posting date", date(data.posting_date)],
           ["Our GSTIN", <span className="tabular-nums">{data.gstin}</span>],
-          ["Class", <>{data.cls ?? "—"}{data.row_3b && <span className="text-ink-3"> · Table 4 row {data.row_3b}</span>}</>],
+          ["Class", <>{data.cls ? <Help term={data.cls} /> : "—"}{data.row_3b && <span className="text-ink-3"> · <Help term={`4A ${data.row_3b}`}>Table 4 row {data.row_3b}</Help></span>}</>],
         ]} />
       </Section>
 
@@ -213,7 +214,7 @@ function Detail({ data, row, ims, onLeave }: { data: BillDetail; row?: Row; ims:
           ["Status", data.status || "—"],
           ["Claimed in", data.claimed_in ? <>{periodLabel(data.claimed_in)}{data.source && <span className="text-ink-3"> · {data.source}</span>}</> : "—"],
           ["Defer reason", data.defer_reason ? <>{data.defer_reason}{data.defer_note && <span className="block text-xs text-ink-3">{data.defer_note}</span>}</> : "—"],
-          ["IC claim period", <span title="India Compliance's ITC claim period on the bill, for information">{periodLabel(data.ic_period)}</span>],
+          ["ITC Claim Period", <span title="The ITC Claim Period field on the bill (India Compliance's), kept the same as the register">{periodLabel(data.ic_period)}</span>],
           ["Target period", periodLabel(data.target_period)],
         ]} />
       </Section>

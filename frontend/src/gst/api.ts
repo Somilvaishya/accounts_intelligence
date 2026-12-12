@@ -29,7 +29,14 @@ export interface Boot {
   can_act: boolean;
   /** The group server's dashboard, on a connected company site. */
   server_url: string | null;
-  pull_enabled: boolean;
+  /** Older servers: whether scheduled pulls from the GST portal are on. */
+  pull_enabled?: boolean;
+  /** Whether pulls from the GST portal are on (Accounts Intelligence Settings); read it through pullsOn(). */
+  pulls_enabled?: boolean;
+  /** Where Accounts Intelligence Settings are, in Desk. */
+  settings_route?: string;
+  /** Every issue code with its one-line title: R1, D2, V1… */
+  codes?: Record<string, string>;
 }
 
 /** The boot data of a site with GST control on: what every company page works with. */
@@ -338,6 +345,33 @@ export interface NextAction {
   link: PageLink | null;
   /** Every period the action covers, oldest first, when one step is left in several. */
   periods?: string[];
+  /** The due date of the return the action is about ("YYYY-MM-DD"), if it has one. */
+  due_date?: string | null;
+  /** Its due date has passed. */
+  overdue?: boolean;
+}
+
+/** One reason GST is not in order, with the screen that deals with it. */
+export interface VerdictLine {
+  tone: "red" | "amber";
+  text: string;
+  count: number | null;
+  amount: number | null;
+  link: PageLink | null;
+}
+
+/** Whether GST is in order: in order only with no red line and no return whose status is not known. */
+export interface Verdict {
+  in_order: boolean;
+  /** Such as "Not in order: 2 returns overdue, 3 statuses not known, 325 red issues". */
+  summary: string;
+  lines: VerdictLine[];
+}
+
+/** Something to do before filing a GSTR-3B, with the screen that does it. */
+export interface Warning {
+  text: string;
+  link: PageLink | null;
 }
 
 // IMS and matching -------------------------------------------------------------------------------------------
@@ -393,7 +427,10 @@ export interface MatchCandidate extends Heads {
 }
 
 // Sales: GSTR-1, e-invoice, e-way bill, HSN --------------------------------------------------------------------
-export const GSTR1_STATUSES = ["Not due", "Due", "Overdue", "Filed – no data", "Ties", "Differs", "Not computed"] as const;
+/** A return not shown filed whose filing status was not checked since its due date: not known to be late. */
+export const STATUS_UNKNOWN = "Status not known";
+
+export const GSTR1_STATUSES = ["Not due", "Due", "Overdue", STATUS_UNKNOWN, "Filed – no data", "Ties", "Differs", "Not computed"] as const;
 export type Gstr1Status = (typeof GSTR1_STATUSES)[number];
 
 /** Tax per head and the taxable value. */
@@ -502,7 +539,7 @@ export interface DueVsPaid {
   gstr1?: { source: string; period: string; filing_date: string; due_date: string; days_late: number; due: Heads | null; why: string | null; note: string } | null;
 }
 
-export const GSTR3B_STATUSES = ["Ties", "Differs", "Awaiting filed data", "Partly unreadable", "Not filed"] as const;
+export const GSTR3B_STATUSES = ["Ties", "Differs", "Awaiting filed data", "Partly unreadable", "Not filed", STATUS_UNKNOWN] as const;
 
 export interface Gstr3bPeriod {
   gstin: string;
@@ -517,6 +554,8 @@ export interface Gstr3bPeriod {
   interest: DueVsPaid | null;
   late_fee: DueVsPaid | null;
   checked_on?: string | null;
+  /** An open period: what to do before filing it (reversals to book, bills to claim). */
+  warnings?: Warning[];
 }
 
 /** A 3.2 line: supplies to one place of supply. */
@@ -549,6 +588,8 @@ export interface Gstr3bPrepare {
     cash: { other: Heads; rcm: Heads };
   };
   notes: string[];
+  /** What to do before filing: reversals to book, bills ready and not claimed, missed bills to claim late in it. */
+  warnings?: Warning[];
 }
 
 /** A period of the credit ledger. A figure that cannot be read from the filed return is null, never zero. */
@@ -740,6 +781,7 @@ export interface TdsTcsRow {
 export interface SupplierRow {
   supplier_gstin: string;
   supplier: string | null;
+  supplier_name?: string | null;
   bills: number;
   claimed_tax: number;
   cancelled_on: string | null;
@@ -933,6 +975,7 @@ export const annualCsvUrl = (gstin: string, fy: string) =>
 
 export const getCloseSteps = (gstin: string, period: string) => call<CloseSteps>(m("close_steps"), { gstin, period });
 export const getNextActions = (gstin?: string) => call<NextAction[]>(m("next_actions"), { gstin });
+export const getVerdict = (gstin?: string) => call<Verdict>(m("verdict"), { gstin });
 
 export const getImsRows = (gstin: string, view: ImsView, period?: string) => call<ImsRows>(m("ims_rows"), { gstin, view, period });
 /** Saved here; the portal gets it on the next upload. */

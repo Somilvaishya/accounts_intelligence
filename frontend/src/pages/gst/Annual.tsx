@@ -1,5 +1,5 @@
 // Annual: GSTR-9 and GSTR-9C for one GSTIN and financial year. Every line says what it was built from (the filed
-// returns, the claim register, GSTR-2B, the books, or typed by hand); a line that cannot be built shows "—", never
+// returns, the claim register, GSTR-2B, the books, or typed by hand); a figure that cannot be built reads "not known", never
 // zero. Above, whether the year is complete and the checks that compare its returns with each other and the books.
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -13,9 +13,10 @@ import {
 } from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  HEAD_LABEL, RULES, amount, financialYear, humanize, periodsBetween, rupees, taxOf, type Tone,
+  HEAD_LABEL, amount, codeTitle, financialYear, humanize, periodsBetween, rupees, taxOf, type Tone,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
+import { CodeTag, CodedText } from "../../gst/hints";
 import { Badge, ErrorText, GstinChooser, OneGstinPicker, PageHead, oneGstin } from "../../gst/ui";
 
 const GSTR9: [string, string][] = [
@@ -48,6 +49,8 @@ const SOURCE_TONE: Record<string, Tone> = { Manual: "explained", Books: "muted",
 const COLS = ["taxable", ...HEADS] as const;
 type Col = (typeof COLS)[number];
 const COL_LABEL: Record<Col, string> = { taxable: "Taxable", ...HEAD_LABEL };
+
+const NOT_KNOWN = "Not known: what this figure is built from (a return or its downloaded figures) is not here yet. Never zero.";
 
 /** "2026-2027" for the financial year a period falls in. */
 const fyOf = (period: string) => {
@@ -170,7 +173,12 @@ export default function Annual() {
 function Checks({ items, complete, boot, onDialog }: { items: RedItem[]; complete: boolean; boot: ReadyBoot; onDialog: (d: Dialog) => void }) {
   // Green only for a complete year: with returns not filed or not downloaded, "no disagreement" proves little.
   if (!items.length && !complete) {
-    return <p className="text-sm text-ink-2">No disagreement between the figures that are here; the year is not complete, so this is not final.</p>;
+    return (
+      <p className="flex items-start gap-2 text-sm text-amber-800 dark:text-amber-300">
+        <Icon name="alert" className="mt-0.5 h-4 w-4 shrink-0" />
+        <span>Checks not known yet: the figures that are here do not disagree, but the year is not complete (see above), so this does not show the year is in order.</span>
+      </p>
+    );
   }
   if (!items.length) {
     return (
@@ -187,12 +195,12 @@ function Checks({ items, complete, boot, onDialog }: { items: RedItem[]; complet
           <li key={`${item.code}|${i}`} className={`flex flex-wrap items-start gap-3 px-4 py-3 text-sm ${item.explained ? "border-l-4 border-accent/60 bg-accent-soft/30" : ""}`}>
             <div className="min-w-0 flex-1 basis-72">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="rounded bg-rose-600 px-1.5 py-0.5 text-xs font-bold text-white">{item.code}</span>
+                <CodeTag code={item.code} />
                 {item.explained ? <Badge tone="explained">Explained</Badge> : <Badge tone={item.severity === "red" ? "bad" : "warn"}>{item.severity === "red" ? "Red" : "Amber"}</Badge>}
-                <span className="text-xs text-ink-3">{RULES[item.code] ?? ""}</span>
+                <span className="text-xs text-ink-3">{codeTitle(item.code)}</span>
               </div>
-              <p className="mt-1 break-words">{humanize(item.message)}</p>
-              <p className="mt-0.5 text-xs text-ink-2"><span className="font-medium">Do:</span> {humanize(item.action)}</p>
+              <p className="mt-1 break-words"><CodedText text={item.message} /></p>
+              <p className="mt-0.5 text-xs text-ink-2"><span className="font-medium">Do:</span> <CodedText text={item.action} /></p>
             </div>
             <div className="flex shrink-0 flex-col items-end gap-1.5">
               <span className="font-semibold tabular-nums">{rupees(taxOf(item.amounts))}</span>
@@ -219,12 +227,15 @@ function Table({ title, lines, openFirst, canEdit, onEdit, tolerance }: {
   const cols = COLS.filter((c) => list.some((l) => l[c] != null));
   const shown = cols.length ? cols : COLS;
   const manual = list.filter((l) => l.source === "Manual").length;
+  // Lines with no figure at all: what they are built from is not here.
+  const unknown = list.filter((l) => COLS.every((c) => l[c] == null)).length;
   return (
     <section className="card overflow-hidden">
       <button type="button" className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-3 text-left hover:bg-sunken/40" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="min-w-0">
           <span className="font-semibold tracking-tight">{title}</span>
           <span className="ml-2 text-xs text-ink-3">{list.length} {list.length === 1 ? "line" : "lines"}{manual ? ` · ${manual} by hand` : ""}</span>
+          {unknown > 0 && <span className="ml-1 text-xs text-amber-700 dark:text-amber-400">· {unknown} not known</span>}
           {flagged && <span className="ml-2"><Badge tone="bad">unreconciled</Badge></span>}
         </span>
         <span className="flex items-center gap-2 text-xs tabular-nums text-ink-3">
@@ -254,7 +265,7 @@ function Table({ title, lines, openFirst, canEdit, onEdit, tolerance }: {
                     </td>
                     {shown.map((c) => (
                       <td key={c} className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${l[c] == null ? "text-ink-3" : off && Math.abs(l[c] ?? 0) > tolerance ? "font-semibold text-rose-700 dark:text-rose-400" : l[c] ? "" : "text-ink-3"}`}>
-                        {amount(l[c])}
+                        {l[c] == null ? <span className="text-[11px] text-amber-700 dark:text-amber-400" title={NOT_KNOWN}>not known</span> : amount(l[c])}
                       </td>
                     ))}
                     <td className="px-3 py-2">{l.source ? <Badge tone={SOURCE_TONE[l.source] ?? "muted"}>{l.source}</Badge> : <span className="text-ink-3">—</span>}</td>

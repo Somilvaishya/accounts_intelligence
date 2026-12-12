@@ -382,13 +382,15 @@ export const ask = (question: string, history: { question: string; answer: strin
 
 /** Load data whenever `key` changes, dropping the answer to a request that has been superseded. */
 export function useLoad<T>(load: () => Promise<T>, key: string) {
-  const [state, setState] = useState<{ data?: T; error?: string; loading: boolean }>({ loading: true });
+  // `key`: what the data (or error) was loaded for. Until the effect below runs, a render after `key` changed still
+  // has the old answer with `loading` false: compare `key` to tell the two apart.
+  const [state, setState] = useState<{ data?: T; error?: string; loading: boolean; key?: string }>({ loading: true });
   useEffect(() => {
     let current = true;
-    setState((s) => ({ data: s.data, loading: true }));
+    setState((s) => ({ data: s.data, loading: true, key: s.key }));
     load().then(
-      (data) => current && setState({ data, loading: false }),
-      (e: Error) => current && setState({ error: e.message, loading: false }),
+      (data) => current && setState({ data, loading: false, key }),
+      (e: Error) => current && setState({ error: e.message, loading: false, key }),
     );
     return () => {
       current = false;

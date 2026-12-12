@@ -1,5 +1,5 @@
 // Periods, amounts, links and labels for the GST pages.
-import { HEADS, type Head, type Heads, type PageName, type StepState } from "./api";
+import { HEADS, STATUS_UNKNOWN, type Boot, type Head, type Heads, type PageName, type StepState } from "./api";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const PERIOD = /^(0[1-9]|1[0-2])\d{4}$/;
@@ -72,6 +72,14 @@ export function rupees(value: number | null | undefined) {
 
 export const count = (value: number | null | undefined) => (value == null ? "—" : whole.format(value));
 
+// An amount standing alone in a server message: digits with exactly two decimals, not already grouped or after ₹,
+// not part of a word, a document number ("INV-2026.01") or a rate ("18.00%"). Older servers write them bare.
+const BARE_AMOUNT = /(?<![\w₹,./-])(-?\d+)\.(\d{2})(?![\w%]|\.\d)/g;
+
+/** "tax payable 70241.63" → "tax payable ₹70,241.63": amounts inside a server message, in Indian format. */
+export const moneyText = (text: string | null | undefined) =>
+  (text ?? "").replace(BARE_AMOUNT, (_, units: string, paise: string) => rupees(Number(`${units}.${paise}`)));
+
 /** "1 bill", "12 bills". */
 export const bills = (n: number) => `${whole.format(n)} ${n === 1 ? "bill" : "bills"}`;
 
@@ -137,6 +145,17 @@ export const STATE_LABEL: Record<StepState, string> = {
   na: "Not applicable",
 };
 
+/** A return step (GSTR-1, GSTR-3B) whose filing status was not checked since its due date: the server marks it
+ * "missing" with the detail "Filing status not checked since …". Shown amber as "Status not known", never late. */
+export const statusUnknownStep = (s: { key: string; state: StepState; detail: string | null }) =>
+  s.state === "missing" && (s.key === "gstr1" || s.key === "filed") && /^Filing status not checked/.test(s.detail ?? "");
+
+/** A step's state badge: its label and tone. */
+export function stepBadge(s: { key: string; state: StepState; detail: string | null }): [string, Tone] {
+  if (statusUnknownStep(s)) return [STATUS_UNKNOWN, "warn"];
+  return [STATE_LABEL[s.state] ?? s.state, STATE_TONE[s.state] ?? "muted"];
+}
+
 export const STATE_TONE: Record<StepState, Tone> = {
   done: "good",
   todo: "warn",
@@ -146,6 +165,12 @@ export const STATE_TONE: Record<StepState, Tone> = {
 };
 
 export const isBill = (doctype: string | null | undefined) => !!doctype && ["Purchase Invoice", "Bill of Entry", "ISD Recipient Invoice"].includes(doctype);
+
+/** Whether pulls from the GST portal are on; an older server calls it pull_enabled. */
+export const pullsOn = (boot: Boot | undefined) => !!(boot?.pulls_enabled ?? boot?.pull_enabled);
+
+/** Accounts Intelligence Settings in Desk. */
+export const settingsRoute = (boot: Boot | undefined) => boot?.settings_route || "/app/accounts-intelligence-settings";
 
 export const STEP_LABEL: Record<number, string> = {
   1: "Matched",
@@ -221,6 +246,38 @@ export const MISSING: Record<string, string> = {
   D11: "Turnover band not set",
 };
 
+// The server's titles of every issue code (boot.codes), known once the boot data is in.
+let serverCodes: Record<string, string> = {};
+
+export function knowCodes(codes: Record<string, string> | undefined) {
+  if (codes) serverCodes = codes;
+}
+
+/** "V1" → "Rule 37: unpaid after 180 days, credit not reversed": the server's title, else the one kept here. */
+export const codeTitle = (code: string) => serverCodes[code] ?? RULES[code] ?? MISSING[code] ?? "";
+
+/** Words the pages use that need a line of help, shown as a tooltip. */
+export const HELP: Record<string, string> = {
+  "RD - B2B": "Registered supplier, business to business: the bill goes through IMS and GSTR-2B before it can be claimed",
+  "RD - SEZ / UIN / Overseas goods": "From an SEZ unit, a UIN holder or overseas: claimed once it is in GSTR-2B, with no IMS step",
+  "RD - Imports": "Import of goods (Bill of Entry): claimed once it is in GSTR-2B",
+  "RD - ISD": "Credit distributed by an Input Service Distributor: claimed once it is in GSTR-2B",
+  "RD - PoS-restricted": "Place-of-supply rules block the credit: it goes to 4(D)(2), not claimed",
+  "RCM - import of services": "Reverse charge on imported services: credit once the tax is paid in GSTR-3B",
+  "RCM - registered": "Reverse charge from a registered supplier: credit once the tax is paid in GSTR-3B",
+  "RCM - unregistered": "Reverse charge from an unregistered supplier: credit once the tax is paid in GSTR-3B",
+  "URD / Composition / no ITC": "Unregistered or composition supplier, or no ITC on the bill: nothing to claim",
+  "4A IMPG": "GSTR-3B Table 4A(1): import of goods",
+  "4A IMPS": "GSTR-3B Table 4A(2): import of services",
+  "4A ISRC": "GSTR-3B Table 4A(3): inward supplies liable to reverse charge",
+  "4A ISD": "GSTR-3B Table 4A(4): inward supplies from an ISD",
+  "4A OTH": "GSTR-3B Table 4A(5): all other ITC (ordinary bills from registered suppliers)",
+  "Tie-out": "After filing: the filed GSTR-3B (Table 4 and the other tables) checked against the books and the claim register",
+  "Filed – no data": "The GSTR-1 is filed, but what was filed is not downloaded yet: the books cannot be compared with it",
+  [STATUS_UNKNOWN]: "Not shown filed, and its filing status was not checked since the due date: fetch it on Portal data",
+  Desk: "Open the document in ERPNext (Desk), in a new tab",
+};
+
 /** Issue areas: what the Issues page filters on. More come with later milestones. */
 export const AREAS: [string, string][] = [
   ["itc", "ITC claims"], ["reversal", "Reversals"], ["suppliers", "Suppliers"], ["sales", "Sales"], ["liability", "Liability"],
@@ -258,6 +315,7 @@ export const GSTR1_TONE: Record<string, Tone> = {
   Ties: "good",
   Differs: "bad",
   "Not computed": "warn",
+  [STATUS_UNKNOWN]: "warn",
 };
 
 export const GSTR3B_TONE: Record<string, Tone> = {
@@ -266,6 +324,7 @@ export const GSTR3B_TONE: Record<string, Tone> = {
   "Awaiting filed data": "warn",
   "Partly unreadable": "bad",
   "Not filed": "warn",
+  [STATUS_UNKNOWN]: "warn",
 };
 
 export const TABLE_TONE: Record<string, Tone> = { ties: "good", differs: "bad", unreadable: "warn", na: "muted" };
