@@ -185,3 +185,12 @@ Decisions taken during the build of round 2 (M6–M12) where the plan was silent
 
 ## round2-final
 
+
+## round 3 (2026-12-12, deferred minors)
+
+- Late claim (flow-ims-m6 minor 9): Ruling: a late claim whose late_period is filed or locked (no open return up to the open one) is refused "No open GSTR-3B return to claim … late in" (chain.late_refusal, also the Claims row's late_ok / late_why); before, it was claimed into a filed return that did not include it. The locked refusal now says why a period is locked: before the start period, or filed and tied out / gap explained (reopen on the GSTR-3B page).
+- Late claim (minor 8): Ruling: a refused late claim restores the bill's old reason only while the reason is still the one the call wrote ("Missed in an earlier return" with the late note); a reason set meanwhile stays.
+- Sales / GSTR-3B (sales-m7 minor 5): Ruling: on update after submit, a changed posting date or Company GSTIN (gst.moved_from) marks the period the document left stale as well as its new one, for GSTR-1 and GSTR-3B.
+- Ledger (liability-m8 minor 8): Ruling: no change. India Compliance's GL Entry validate refuses any GL entry on a GST account without Company GSTIN ("Company GSTIN is a mandatory field for accounting of GST Accounts"), and its Journal Entry validate fills it for a single-GSTIN company; 0 such GL entries since April 2026 on GGIL and on the test site — cost if wrong: entries imported around India Compliance's validation are left out of the books side.
+- Rules 42/43 (reversals-m9 minor): Ruling: Common credit changed on a submitted Purchase Invoice writes a GST Log row (action Reversal, "Common credit (Rules 42/43) marked / cleared on the form", period = claimed in); not blocked: the changed reversal shows as V4 against what was booked.
+- Group (GGIL 09AANCR5086K1ZL Jun 2026): Ruling: gstr1.stored_statuses (group sync) uses has_filed_data as the page does: the filed link counts only when its file is on disk (a stat, no file read); the M12 test now forbids reading the filed JSON (attached_json) instead of any file check — cost: one stat per filed GSTR-1 log in the sync's twelve months.
