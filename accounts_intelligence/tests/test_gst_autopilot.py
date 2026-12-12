@@ -476,7 +476,7 @@ class TestStatusAndIdempotence(AutopilotCase):
 			second = self.run_it(commit=True)
 		self.assertEqual(
 			{k: first[k] for k in autopilot.DID.values()},
-			{"linked": 1, "accepted": 1, "uploaded": 1, "claimed": 2, "drafts": 0},
+			{"linked": 1, "accepted": 1, "uploaded": 1, "claimed": 2, "drafts": 0, "regenerated": 0},
 		)
 		self.assertEqual({k: second[k] for k in autopilot.DID.values()}, dict.fromkeys(autopilot.DID.values(), 0))
 		self.assertEqual(frappe.db.count(LOG), count)

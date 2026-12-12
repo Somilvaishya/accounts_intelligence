@@ -6,7 +6,7 @@ import Icon from "../../components/Icon";
 import { ago } from "../../format";
 import { Message } from "../../Layout";
 import {
-  getPortal, pullNow, regenerate2b, type MissingItem, type PortalMonth, type PortalStatus,
+  getPortal, pullNow, regenerate2b, regenerate2bCheck, type MissingItem, type PortalMonth, type PortalStatus, type Regenerate2bCheck,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { useGstLoad } from "../../gst/fresh";
@@ -16,7 +16,7 @@ import { CodeTag, CodedText, PullsOff } from "../../gst/hints";
 import OtpDialog from "../../gst/OtpDialog";
 import { Badge, GstinPicker, PageHead, usePeriodFilter, type PeriodFilter, periodChip } from "../../gst/ui";
 
-type Dialogs = { kind: "pull" | "regenerate" | "otp"; gstin: PortalStatus };
+type Dialogs = { kind: "pull" | "regenerate" | "otp"; gstin: PortalStatus; check?: Regenerate2bCheck };
 
 // Keyed by the server's value; read through lookup(), so a value a newer server adds shows as itself.
 const TWO_B: Record<string, [Tone | "none", string]> = {
@@ -74,7 +74,9 @@ export default function Portal() {
           </p>
         </ConfirmDialog>
       )}
-      {dialog?.kind === "regenerate" && <RegenerateDialog shell={shell} data={dialog.gstin} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "regenerate" && dialog.check && (
+        <RegenerateDialog shell={shell} data={dialog.gstin} check={dialog.check} onClose={() => setDialog(null)} />
+      )}
       {dialog?.kind === "otp" && <OtpDialog shell={shell} data={dialog.gstin} onClose={() => setDialog(null)} />}
     </div>
   );
@@ -88,6 +90,15 @@ function GstinCard({ data, shell, only, onDialog }: { data: PortalStatus; shell:
   const off = "Pulls from the GST portal are off: a System Manager turns them on in Accounts Intelligence Settings.";
   const noSession = "Log in with an OTP first: the portal session has expired.";
   const live = pulls && data.session_valid;
+  // Asked of the server (no portal call): whether any month's GSTR-2B can be regenerated now, and why not.
+  const checked = useGstLoad(
+    () => (canAct && live ? regenerate2bCheck(data.gstin) : Promise.resolve(null)),
+    `${data.gstin}|${shell.version}|${canAct && live}`, { track: false },
+  );
+  const regen = checked.data ?? null;
+  const regenWhy = !pulls ? off : !data.session_valid ? noSession
+    : regen ? (regen.ok ? null : regen.why ?? "No GSTR-2B can be regenerated now.")
+    : checked.error ? `Could not check whether GSTR-2B can be regenerated: ${checked.error}` : "Checking whether GSTR-2B can be regenerated…";
   return (
     <section className="card overflow-hidden">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3">
@@ -105,8 +116,8 @@ function GstinCard({ data, shell, only, onDialog }: { data: PortalStatus; shell:
               onClick={() => onDialog({ kind: "pull", gstin: data })}>
               <Icon name="refresh" /> Pull now
             </button>
-            <button className="btn" disabled={!live} title={!pulls ? off : data.session_valid ? "Regenerate a month's GSTR-2B" : noSession}
-              onClick={() => onDialog({ kind: "regenerate", gstin: data })}>
+            <button className="btn" disabled={!live || !regen?.ok} title={regenWhy ?? "Regenerate a month's GSTR-2B"}
+              onClick={() => regen && onDialog({ kind: "regenerate", gstin: data, check: regen })}>
               Regenerate 2B
             </button>
             <button className={data.session_valid || !pulls ? "btn" : "btn-primary disabled:opacity-50"} disabled={!pulls}
@@ -115,6 +126,8 @@ function GstinCard({ data, shell, only, onDialog }: { data: PortalStatus; shell:
             </button>
             {/* Why the buttons are off, in words: never only greyed out. */}
             {!live && <p className="basis-full text-right text-[11px] text-ink-3">{!pulls ? "Off: pulls from the portal are off (see above)." : `Pull now and Regenerate 2B are off: ${noSession}`}</p>}
+            {live && regen && !regen.ok && regenWhy && <p className="basis-full text-right text-[11px] text-ink-3">Regenerate 2B is off: {regenWhy}</p>}
+            {live && checked.error && <p className="basis-full text-right text-[11px] text-rose-700 dark:text-rose-400">{regenWhy}</p>}
           </div>
         )}
       </div>
@@ -235,11 +248,14 @@ function Items({ items }: { items: MissingItem[] }) {
   );
 }
 
-function RegenerateDialog({ shell, data, onClose }: { shell: GstShell; data: PortalStatus; onClose: () => void }) {
-  const choices = [...data.months].reverse().filter((m) => m.gstr2b !== "not due");
-  const [period, setPeriod] = useState(choices[0]?.period ?? "");
+function RegenerateDialog({ shell, data, check, onClose }: { shell: GstShell; data: PortalStatus; check: Regenerate2bCheck; onClose: () => void }) {
+  // Every month the server listed; one it says cannot be regenerated now shows why, and Regenerate stays off.
+  const months = check.months ?? [];
+  const [period, setPeriod] = useState(check.period ?? months[0]?.period ?? "");
+  const chosen = months.find((m) => m.period === period);
+  const why = chosen && !chosen.ok ? chosen.why ?? "GSTR-2B of this month cannot be regenerated now." : null;
   return (
-    <ConfirmDialog title={`Regenerate GSTR-2B · ${data.gstin}`} confirm="Regenerate" onClose={onClose}
+    <ConfirmDialog title={`Regenerate GSTR-2B · ${data.gstin}`} confirm="Regenerate" onClose={onClose} disabled={!period || !!why}
       run={async () => {
         if (!period) throw new Error("Choose a month.");
         await regenerate2b(data.gstin, period);
@@ -247,15 +263,17 @@ function RegenerateDialog({ shell, data, onClose }: { shell: GstShell; data: Por
         shell.refresh();
       }}>
       <p className="text-ink-2">
-        Ask the portal to generate GSTR-2B again, then download it. Do this after IMS actions were uploaded later than the
-        GSTR-2B was generated.
+        Ask the portal to generate GSTR-2B again, then download it. The portal does this for a month from the 14th of the next month (a
+        quarterly filer: for the quarter) until its GSTR-3B is filed, and only when IMS actions were saved on the portal after the GSTR-2B
+        was generated.
       </p>
       <label className="mt-3 block space-y-1">
         <span className="caps">Month</span>
         <select className="field w-full" value={period} onChange={(e) => setPeriod(e.target.value)}>
-          {choices.map((m) => <option key={m.period} value={m.period}>{periodLabel(m.period)}</option>)}
+          {months.map((m) => <option key={m.period} value={m.period}>{periodLabel(m.period)}{m.ok ? "" : " · not now"}</option>)}
         </select>
       </label>
+      {why && <p className="mt-2 text-sm text-amber-700 dark:text-amber-400">{why}</p>}
     </ConfirmDialog>
   );
 }

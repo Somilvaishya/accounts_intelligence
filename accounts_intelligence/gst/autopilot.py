@@ -29,6 +29,10 @@ fails takes back its own writes only and is recorded; the next step runs):
 	upload   last, by a run that commits only: the autopilot's own acceptances not sent yet are sent (ims.upload), once,
 	         only with "Pull from GST Portal" on and a valid session, and only when nothing else waits to be uploaded
 	         (a person's decision waiting is theirs to send); committed the moment the portal takes it
+	regenerate  after that, by a run that commits only: once the portal has processed an upload of the autopilot (its
+	         answer read by check) after the upload's GSTR-2B was generated, that period's GSTR-2B is regenerated
+	         (pull.regenerate_2b, the checks of a person's click) and the two-minute poll downloads it; one period a
+	         run, never one period twice a day; committed at once
 
 Each GSTIN is its own transaction, under a named lock: its local work is committed (or, on a failure, rolled back) inside
 the lock, then the upload, then a commit at once — local state never rolls back behind the portal, and the next run
@@ -49,7 +53,7 @@ from collections import Counter
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, get_datetime, getdate, now_datetime, strip_html
+from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetime, strip_html
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import bills, chain, ims, periods, pull, red, register
@@ -69,7 +73,12 @@ QUEUED_RUN = "accounts_intelligence.gst.autopilot.queued_run"
 AUTOPILOT_LIMIT = 1.0
 STILL_NO_ACTION = {"ims_action": "No Action", "previous_ims_action": "No Action"}
 # what each kind of row counts as in status()["did"]
-DID = {"link": "linked", "accept": "accepted", "upload": "uploaded", "claim": "claimed", "draft": "drafts"}
+DID = {
+	"link": "linked", "accept": "accepted", "upload": "uploaded", "claim": "claimed", "draft": "drafts",
+	"regenerate": "regenerated",
+}  # fmt: skip
+# how far back an upload of the autopilot is followed by a GSTR-2B regeneration (days)
+REGENERATE_LOOKBACK_DAYS = 7
 LINK_CLASSES = frozenset({"B2B", "CDNR", "IMPG", "IMPGSEZ"})
 ACCEPT_CLASSES = frozenset({"B2B", "CDNR"})
 ACCEPT_TYPES = frozenset({"Invoice", "Debit Note"})
@@ -175,6 +184,7 @@ def _run_one(gstin: str, dry_run: bool, commit: bool) -> dict:
 		**dict.fromkeys(DID.values(), 0),
 		"session": bool(pull.session_valid(gstin)),
 		"upload": None,
+		"regenerate": None,
 		"errors": {},
 	}
 	lock = _lock_name(gstin)
@@ -196,8 +206,8 @@ def _run_one(gstin: str, dry_run: bool, commit: bool) -> dict:
 
 def _steps(gstin: str, result: dict, dry_run: bool, commit: bool):
 	"""The portal's answer to the last uploads first, the local steps, then — a run that commits, or a dry run — the
-	upload, last: the local work is committed before anything reaches the portal, and the upload the moment the portal
-	takes it."""
+	upload and the GSTR-2B regeneration its processed uploads call for, last: the local work is committed before anything
+	reaches the portal, and each portal call the moment the portal takes it."""
 	result["accepted_names"] = []
 	for name, fn in (("check", _check), ("link", _link), ("accept", _accept), ("claim", _claim), ("draft", _draft)):
 		_step(gstin, name, fn, result, dry_run)
@@ -209,6 +219,9 @@ def _steps(gstin: str, result: dict, dry_run: bool, commit: bool):
 		_step(gstin, "upload", _upload, result, dry_run)
 		if commit:
 			frappe.db.commit()  # at once: local state never rolls back behind the portal
+		_step(gstin, "regenerate", _regenerate, result, dry_run)
+		if commit and (result["regenerate"] or result["regenerated"] or _regenerate_failed(result)):
+			frappe.db.commit()  # the portal's reference (or its refusal) kept at once
 	elif _to_upload(gstin, result["accepted_names"])[0]:
 		result["upload"] = "next run"
 
@@ -298,8 +311,9 @@ def _record(
 	).insert(ignore_permissions=True)
 
 
-def _error(gstin: str, step: str, why: str):
-	"""A failing step or item, logged once a day (the same failure an hour later writes nothing)."""
+def _error(gstin: str, step: str, why: str, period: str | None = None):
+	"""A failing step or item, logged once a day (the same failure an hour later writes nothing). period: the return
+	period it is about, when it is about one (a GSTR-2B regeneration)."""
 	if not _logged():
 		return
 	message = f"{gstin}: {step} failed: {why}"[:1000]
@@ -310,7 +324,7 @@ def _error(gstin: str, step: str, why: str):
 		return
 	frappe.get_doc(
 		{
-			"doctype": LOG, "action": AUTOPILOT, "result": "Failed", "user": frappe.session.user,
+			"doctype": LOG, "action": AUTOPILOT, "result": "Failed", "user": frappe.session.user, "period": period,
 			"documents": "[]", "document_count": 0, "message": message, "source": AUTOPILOT,
 			"details": json.dumps({"kind": "error", "gstin": gstin, "step": step}),
 		}
@@ -810,6 +824,149 @@ def _upload(gstin, result, dry_run):
 	result["uploaded"] = len(names)
 
 
+# ── 6. GSTR-2B regeneration ─────────────────────────────────────────────────
+
+
+def _regenerate_failed(result) -> bool:
+	return any(step.startswith("regenerate") for step in result["errors"])
+
+
+def _regenerate(gstin, result, dry_run):
+	"""Once the portal has processed an IMS upload of the autopilot, its GSTR-2B is regenerated (pull.regenerate_2b:
+	the same checks as by hand) and the two-minute poll downloads it when ready: the acceptances reach GSTR-2B without
+	a person. One period a run (the portal follows one regeneration of a GSTIN at a time), never one period twice a day;
+	a period whose GSTR-2B is not generated yet (it will carry them), whose GSTR-3B is filed, or a quarter's month needs
+	none. Pulls off, no session or one still pending: the next run asks."""
+	due = [p for p in _to_regenerate(gstin) if not _asked_today(gstin, p) and not pull.period_refusal(gstin, p)]
+	if not due:
+		return
+	block = portal_block(gstin)
+	if block:
+		result["regenerate"] = block
+		return
+	period = due[0]
+	refusal = pull.regenerate_refusal(gstin, period)
+	if refusal:
+		result["regenerate"] = refusal[1]
+		return
+	if dry_run:
+		result["regenerate"] = f"would regenerate {period}"
+		result["regenerated"] += 1
+		return
+	requests = _due_requests(gstin, period)
+	reference, error = _attempt(lambda: pull.regenerate_2b(gstin, period))
+	label = periods.month_label(period)
+	if error is not None and getattr(error, "code", None) == "IMS2005":
+		_record(
+			"regenerate", gstin, "Pull", None, [],
+			f"GSTR-2B {label}: the portal has nothing to regenerate after the processed IMS upload ({_text(error)})",
+			period=period, reference_id=None, requests=requests, code="IMS2005",
+		)  # fmt: skip
+		result["regenerate"] = "nothing to regenerate"
+		return
+	if error is not None:
+		why = _text(error)
+		result["errors"][f"regenerate {period}"] = why
+		_error(gstin, f"regenerate GSTR-2B {label}", why, period=period)
+		return
+	_record(
+		"regenerate", gstin, "Pull", None, [],
+		f"GSTR-2B {label} regeneration asked for after the portal processed the IMS upload; it is downloaded when ready.",
+		period=period, reference_id=reference, requests=requests,
+	)  # fmt: skip
+	result["regenerate"] = "done"
+	result["regenerated"] += 1
+
+
+def _uploads_processed(gstin) -> dict[str, list]:
+	"""{period: [(when the portal's answer was read, the upload's request ids)]} of the autopilot's IMS uploads of the
+	last REGENERATE_LOOKBACK_DAYS days whose every request has a final answer read (processed, with errors or error) and
+	at least one was processed; the period: each document's IMS period (ims.ims_period). Bounded reads: the uploads, the
+	answers since the oldest, their documents."""
+	if not _logged():
+		return {}
+	since = add_days(_day_start(), -REGENERATE_LOOKBACK_DAYS)
+	uploads = [
+		u for u in _rows(gstin, {"creation": [">=", since], **IMS_ROWS}, fields=["documents", "details", "creation"],
+						 order_by="creation asc")
+		if u.details.get("kind") == "upload" and u.details.get("requests")
+	]  # fmt: skip
+	if not uploads:
+		return {}
+	answers = {}  # request id: (status, when read), the latest answer
+	for row in frappe.get_all(
+		LOG,
+		filters={"action": "IMS", "reference_doctype": INWARD, "creation": [">=", uploads[0].creation],
+				 "message": ["like", f"{gstin}: IMS upload %"]},
+		fields=["details", "creation"], order_by="creation asc",
+	):  # fmt: skip
+		details = json.loads(row.details or "{}")
+		if details.get("kind") == ims.CHECK and details.get("status") in ("P", "PE", "ER"):
+			answers[details.get("request_id")] = (details["status"], row.creation)
+	names = {n for u in uploads for n in json.loads(u.documents or "[]")}
+	docs = {
+		d.name: d
+		for d in frappe.get_all(INWARD, filters={"name": ["in", list(names)]}, fields=["name", "return_period_2b"])
+	} if names else {}  # fmt: skip
+	found = {}
+	for u in uploads:
+		requests = u.details["requests"]
+		read = [answers.get(r) for r in requests]
+		if not all(read) or not any(status in ("P", "PE") for status, _at in read):
+			continue
+		at = max(get_datetime(when) for _status, when in read)
+		for period in {ims.ims_period(gstin, docs[n]) for n in json.loads(u.documents or "[]") if n in docs}:
+			found.setdefault(period, []).append((at, requests))
+	return found
+
+
+def _regenerations(gstin) -> dict[str, object]:
+	"""{period: when the autopilot last had the portal's answer to a regeneration (asked for, or nothing to regenerate)}
+	over the lookback. A failure is not one: it is tried again the next day (_asked_today), within the lookback."""
+	if not _logged():
+		return {}
+	since = add_days(_day_start(), -REGENERATE_LOOKBACK_DAYS)
+	last = {}
+	for row in _rows(gstin, {"creation": [">=", since], "action": "Pull", "period": ["is", "set"]},
+					 fields=["period", "details", "creation"], order_by="creation asc"):  # fmt: skip
+		if row.details.get("kind") == "regenerate":
+			last[row.period] = row.creation
+	return last
+
+
+def _to_regenerate(gstin) -> list[str]:
+	"""The periods whose GSTR-2B a processed upload of the autopilot calls for, oldest first: the answer was read on or
+	after the day the portal generated that GSTR-2B (one generated later carries the actions), and no regeneration of
+	the period was asked for since."""
+	asked = _regenerations(gstin)
+	due = []
+	for period, processed in _uploads_processed(gstin).items():
+		if not periods.is_valid(period):
+			continue
+		generated = get_datetime(pull.generated_on(period))
+		latest = max(at for at, _requests in processed)
+		if latest < generated:
+			continue
+		if asked.get(period) and get_datetime(asked[period]) >= latest:
+			continue
+		due.append(period)
+	return sorted(due, key=periods.key)
+
+
+def _due_requests(gstin, period) -> list[str]:
+	return sorted({r for _at, requests in _uploads_processed(gstin).get(period, []) for r in requests})
+
+
+def _asked_today(gstin, period) -> bool:
+	"""A regeneration of the period asked for (or refused by the portal) today: never twice a day."""
+	if not _logged():
+		return False
+	return bool(frappe.db.exists(
+		LOG, {"source": AUTOPILOT, "period": period, "action": ["in", ["Pull", AUTOPILOT]],
+			  "message": ["like", f"{gstin}:%"], "creation": [">=", _day_start()]},
+	))  # fmt: skip
+
+
 # ── status, activity, undo ──────────────────────────────────────────────────
 
 
@@ -836,6 +993,8 @@ def status(gstin: str | None = None) -> dict:
 			kind = row.details.get("kind")
 			if kind == "error" and row.message not in errors:
 				errors.append(row.message)
+			elif kind == "regenerate" and not row.details.get("reference_id"):
+				continue  # the portal had nothing to regenerate
 			elif kind in DID and not row.undone:
 				did[DID[kind]] += cint(row.document_count) if kind == "upload" else 1
 	last = None
@@ -927,6 +1086,8 @@ def _undo_refusal(row, details, context=None) -> str | None:
 		return _("An upload cannot be taken back: it is {0}.").format(ON_PORTAL)
 	if kind == "error":
 		return _("A failure: nothing to undo.")
+	if kind == "regenerate":
+		return _("A GSTR-2B regeneration cannot be taken back: the portal makes it.")
 	if kind == "claim":
 		bill = frappe.db.get_value(
 			details["doctype"], details["bill"], ["name", "ai_itc_status", "ai_itc_claimed_in", "company_gstin"],

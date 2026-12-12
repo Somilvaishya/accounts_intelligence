@@ -32,7 +32,7 @@ HEADS = red.HEADS
 COVERED = frozenset({"R6", "R7", "R8", "V1", "V3", "V4"})  # issues another needs-you item lists
 DUE_SOON = 5  # days
 NOTE_MAX = 80
-DID = ("linked", "accepted", "uploaded", "claimed", "drafts")
+DID = ("linked", "accepted", "uploaded", "claimed", "drafts", "regenerated")
 API = "accounts_intelligence.gst.api."
 
 

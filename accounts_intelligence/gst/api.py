@@ -7,7 +7,8 @@ register correction          both of the above (apply_fix)
 
 Every GET a GST page loads is served cache-first (gst/fresh.py, @fresh.cached: its check runs before the cache is
 read; refresh=1 works it out now), but bill_detail, match_candidates and fix_suggestion (one record or period, read
-just before a write), dashboard_boot (the user's own rights) and the CSV downloads, which are worked out live. A cached
+just before a write), dashboard_boot (the user's own rights), regenerate_2b_check (the portal session runs out by the
+minute) and the CSV downloads, which are worked out live. A cached
 answer whose figures a confirmation shows right before a write takes live=1 (@fresh.cached(live=True): worked out in
 the request, never stored): table4 (Claim all ready), ims_rows (the IMS upload's waiting count), reversals and rule42
 (a reversal's or a reclaim's amount), gstr3b_periods (the open periods a reversal may be posted in) and credit_ledger
@@ -236,15 +237,26 @@ def pull_now(gstin: str):
 
 @frappe.whitelist(methods=["POST"])
 def regenerate_2b(gstin: str, period: str):
-	"""Ask the portal to regenerate the GSTIN's GSTR-2B; a scheduled job downloads it when it is ready."""
+	"""Ask the portal to regenerate the GSTIN's GSTR-2B; a scheduled job downloads it when it is ready. Refused with a
+	plain reason before any portal call (pull.regenerate_refusal: pulls off, no session, GSTN's rule for the month, one
+	still pending); the portal's refusal comes back as "The GST portal refused: <code> <message>"."""
 	require(ACT_ROLES)
-	_pulls_on()
 	_own_gstin(gstin)
-	from accounts_intelligence.gst import periods, pull
+	from accounts_intelligence.gst import pull
 
-	if not periods.is_valid(period):
-		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
 	pull.regenerate_2b(gstin, period)
+
+
+@frappe.whitelist(methods=["GET"])
+def regenerate_2b_check(gstin: str, period: str | None = None) -> dict:
+	"""Whether Regenerate 2B may go now, and why not: {"ok", "why", "period"}; without a period also "months" (each
+	{"period", "ok", "why"}, newest first) and "period" the newest that can. Read live (a session runs out by the
+	minute); nothing reaches the portal."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import pull
+
+	return pull.regenerate_check(gstin, period or None)
 
 
 @frappe.whitelist(methods=["POST"])

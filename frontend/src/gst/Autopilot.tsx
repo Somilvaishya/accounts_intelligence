@@ -21,6 +21,7 @@ const DID_LABEL: [keyof AutopilotDid, string, string][] = [
   ["uploaded", "uploaded", "IMS uploads to the portal"],
   ["claimed", "claimed", "Bills ready for the open return, claimed"],
   ["drafts", "reversal drafts", "Rule 37 / 42 / 43 reversals booked as draft journal entries"],
+  ["regenerated", "GSTR-2B regenerated", "GSTR-2B regenerated after the portal processed its IMS upload (downloaded when ready)"],
 ];
 
 export const didTotal = (did: Partial<AutopilotDid> | null | undefined) =>
@@ -35,6 +36,15 @@ function uploadWords(upload: string) {
   if (upload === "would upload") return "Trial run: the acceptances would be uploaded; nothing was sent.";
   if (upload === "next run") return "Nothing uploaded now: the next autopilot run uploads the acceptances.";
   return humanize(upload.replace(/^\w/, (c) => c.toUpperCase()));
+}
+
+/** Why a run did not regenerate GSTR-2B after a processed upload, in words ("done" is a success, not a note). */
+function regenerateWords(state: string) {
+  if (state === "no session") return "GSTR-2B not regenerated: no valid portal session. Enter an OTP for this GSTIN.";
+  if (state === "pulls off") return "GSTR-2B not regenerated: Pull from GST Portal is off in Settings.";
+  if (state === "nothing to regenerate") return "GSTR-2B: the portal had nothing to regenerate after the upload.";
+  if (state.startsWith("would regenerate ")) return `Trial run: GSTR-2B ${periodLabel(state.slice(17))} would be regenerated; nothing was sent.`;
+  return humanize(state.replace(/^\w/, (c) => c.toUpperCase()));
 }
 
 /** What a run of the autopilot did, from its answer: a GSTIN held by another run and a step that failed are said
@@ -52,6 +62,7 @@ export function runOutcome(result: unknown): Notice {
     if (x.busy) failed.push([g, typeof x.busy === "string" ? x.busy : "Another autopilot run holds this GSTIN: nothing was done for it now. Try again in a minute."]);
     for (const [step, why] of Object.entries(x.errors ?? {})) failed.push([`${g} · ${step}`, why]);
     if (x.upload && x.upload !== "done") notes.push([`${g} · upload`, uploadWords(x.upload)]);
+    if (x.regenerate && x.regenerate !== "done") notes.push([`${g} · GSTR-2B`, regenerateWords(x.regenerate)]);
   }
   const did = `Autopilot did ${things(done)}${uploaded ? `, ${count(uploaded)} of them uploaded to the GST portal` : ""}`;
   if (failed.length) {
@@ -181,6 +192,7 @@ function undoText(a: AutopilotAction) {
     case "accept": return "The document's IMS action goes back to what it was before. Once the acceptance is on the portal it cannot be undone here: change it in Compare.";
     case "link": return "The supplier document is unlinked from the bill, and its acceptance by autopilot with it (before upload).";
     case "draft": return "The draft journal entry is deleted; not once someone has submitted it.";
+    case "regenerate": return "A GSTR-2B regeneration cannot be taken back: the portal makes it.";
     default: return "The action is taken back where it still can be.";
   }
 }
