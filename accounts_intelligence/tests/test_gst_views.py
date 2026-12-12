@@ -126,7 +126,7 @@ class TestViews(GSTTestCase):
 		try:
 			self.assertEqual(
 				views.overview()["setup"],
-				[{"gstin": SUPPLIER_GSTIN, "pan": SUPPLIER_GSTIN[2:12], "addresses": [address]}],
+				[{"addresses": [address]}],  # owner 2026-12-12: the other PAN's GSTIN is never shown
 			)
 			# a GSTIN of another PAN is not the company's: endpoints taking a GSTIN refuse it
 			for call in (

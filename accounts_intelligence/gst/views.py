@@ -78,6 +78,8 @@ def boot() -> dict:
 		# round 3: the same flag under the contract's name, every issue code's title, and where pulls are turned on
 		"pulls_enabled": bool(cint(settings.gst_pull_enabled)),
 		"codes": dict(codes.TITLES),
+		# no PAN on the Company record: no GSTIN is the company's until it is set (company_gstins)
+		"pan_missing": bool(enabled and not gst.company_pan(company)),
 		"settings_route": SETTINGS_ROUTE,
 	}
 
@@ -324,8 +326,11 @@ def overview(gstin=None, from_period=None, to_period=None) -> dict:
 			"missing": len(every(gaps)),
 		},
 		"missing": every(gaps),
-		# GSTINs of another PAN on the company's addresses (setup warning D8): not counted anywhere else.
-		"setup": gst.foreign_gstins(gst.site_company()) if gst.enabled() else [],
+		# Addresses carrying a GSTIN of another PAN (setup warning D8): the addresses to fix, never that GSTIN (owner,
+		# 2026-12-12: only GSTINs of the company's PAN are shown).
+		"setup": [{"addresses": row["addresses"]} for row in gst.foreign_gstins(gst.site_company())]
+		if gst.enabled()
+		else [],
 	}
 
 
