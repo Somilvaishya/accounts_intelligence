@@ -10,7 +10,9 @@ from its invoice date, Tm = Tc ÷ 60 a month, and Te = (E ÷ F) × Tm is reverse
 
 As worked out here, per GSTIN and GSTR-3B period (a quarterly filer's quarter):
 	E, F        from the books' GSTR-3B (India Compliance's report by posting date; the stored GSTR-3B record when fresh):
-	            E = 3.1(c) + 3.1(e) taxable value, F = 3.1(a) + (b) + (c) + (e) taxable value
+	            E = 3.1(c) + 3.1(e) taxable value + the period's reverse-charge sales (s.17(3): supplies on which the
+	            recipient pays the tax are exempt supplies here; India Compliance reports them in 3.1(a)),
+	            F = 3.1(a) + (b) + (c) + (e) taxable value
 	C2 (42)     eligible ITC of the items that are not fixed assets, of the Purchase Invoices claimed in the period that
 	            the accountant marked "Common credit (Rules 42/43)" (ai_itc_common)
 	Tm (43)     eligible ITC of the fixed-asset items of those bills ÷ 60, for each month of the 60 from the invoice month;
@@ -104,8 +106,8 @@ def months_of(gstin: str, period: str) -> list[str]:
 
 def exempt_months(gstin: str) -> set[str]:
 	"""Months (MMYYYY) in which the GSTIN has submitted sales with nil-rated, exempt or non-GST items (India Compliance
-	builds 3.1(c) and (e) from these alone). Inside periods.cached(), read once for every GSTIN of the company in one
-	query."""
+	builds 3.1(c) and (e) from these alone) or under reverse charge (exempt supplies by s.17(3), R12). Inside
+	periods.cached(), read once for every GSTIN of the company in one query."""
 	cache = periods._cache()
 	key = ("exempt_months", gstin)
 	if cache is not None and key in cache:
@@ -118,10 +120,10 @@ def exempt_months(gstin: str) -> set[str]:
 		"""
 		select distinct si.company_gstin as gstin, date_format(si.posting_date, '%%m%%Y') as month
 		from `tabSales Invoice` si
-		where si.company_gstin in %(gstins)s and si.docstatus = 1 and si.name in (
+		where si.company_gstin in %(gstins)s and si.docstatus = 1 and (ifnull(si.is_reverse_charge, 0) = 1 or si.name in (
 			select item.parent from `tabSales Invoice Item` item
 			where item.parenttype = 'Sales Invoice' and item.gst_treatment in %(treatments)s
-		)
+		))
 		""",  # the items first (a semi-join): a join from every sales invoice took ten times as long on GGIL
 		{"gstins": gstins, "treatments": EXEMPT_TREATMENTS},
 		as_dict=True,
@@ -157,10 +159,33 @@ def turnover(gstin: str, period: str, cache: dict) -> dict:
 	if any(v is None for v in values.values()):
 		result = {"exempt": None, "total": None, "source": source}
 	else:
-		exempt = flt(flt(values["3.1c"]) + flt(values["3.1e"]), 2)
+		# s.17(3): exempt supply includes supplies on which the recipient pays the tax under reverse charge; India
+		# Compliance reports them in 3.1(a) (in F already) with no tax
+		rcm = reverse_charge_sales(gstin, period)
+		exempt = flt(flt(values["3.1c"]) + flt(values["3.1e"]) + rcm, 2)
+		if rcm:
+			source += "; reverse charge sales from the books"
 		result = {"exempt": exempt, "total": flt(sum(flt(v) for v in values.values()), 2), "source": source}
 	cache[key] = result
 	return result
+
+
+def reverse_charge_sales(gstin: str, period: str) -> float:
+	"""Taxable value of the GSTIN's submitted sales of the period on which the recipient pays the tax under reverse charge
+	(India Compliance's Sales Invoice is_reverse_charge; credit notes net)."""
+	months = months_of(gstin, period)
+	start, end = periods.to_date(months[0]), get_last_day(periods.to_date(months[-1]))
+	value = frappe.db.sql(
+		"""
+		select sum(item.taxable_value)
+		from `tabSales Invoice` si
+		join `tabSales Invoice Item` item on item.parent = si.name and item.parenttype = 'Sales Invoice'
+		where si.company_gstin = %(gstin)s and si.docstatus = 1 and ifnull(si.is_reverse_charge, 0) = 1
+			and ifnull(si.is_opening, 'No') = 'No' and si.posting_date between %(start)s and %(end)s
+		""",
+		{"gstin": gstin, "start": start, "end": end},
+	)[0][0]
+	return flt(value, 2)
 
 
 def ratio(gstin: str, period: str, cache: dict) -> tuple[float | None, str | None]:

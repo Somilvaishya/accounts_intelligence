@@ -88,6 +88,18 @@ class TestRule42(Rule42Case):
 		self.assertEqual((item["area"], item["severity"], item["amounts"]["cgst"]), ("reversal", "amber", 4.5))
 		self.assertIn("V4", [i["code"] for i in issues.items(COMPANY_GSTIN)])
 
+	def test_reverse_charge_sales_count_as_exempt_supplies(self):
+		"""Round 3, R12: s.17(3) — the value of exempt supply includes supplies on which the recipient pays the tax under
+		reverse charge. India Compliance marks them is_reverse_charge on the Sales Invoice and reports them in 3.1(a)
+		(taxable value, no tax): E takes them from the books; F has them already."""
+		self.sales(exempt=0)  # taxable 100
+		self.sale(posting_date=NOV, rate=100, is_in_state=0, is_in_state_rcm=1, is_reverse_charge=1)
+		self.common()
+		row = self.month()
+		self.assertEqual((row["exempt_turnover"], row["total_turnover"], row["ratio"]), (100, 200, 0.5))
+		self.assertEqual(row["required"], {"igst": 0, "cgst": 4.5, "sgst": 4.5, "cess": 0})
+		self.assertIn("reverse charge", row["turnover_source"])
+
 	def test_booked_by_hand_in_the_period_clears_v4(self):
 		self.sales()
 		self.common()
