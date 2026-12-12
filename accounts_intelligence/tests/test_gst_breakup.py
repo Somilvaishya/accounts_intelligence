@@ -980,3 +980,19 @@ class TestAnnualTablesBreakup(Checks, SalesCreditCase):
 		moved = open_drill(self.line_of(result, "5", "5A", "gstr9c")["drill"]["amounts"])
 		self.assertTrue(moved["reconcile"][-1]["label"].startswith("The year as worked out on"), moved["reconcile"])
 		self.assertFalse(moved["adds_up"])
+
+
+class TestIndiaComplianceVersions(GSTR1TestCase):
+	def test_gstr1_subcategory_found_on_either_india_compliance_layout(self):
+		"""Owner 2026-12-13 ("cannot import name 'GSTR1_SubCategory'"): later version-16 releases of India Compliance
+		dropped the gst_india.utils.gstr_1 alias; the enum is found where each version keeps it."""
+		import sys
+		from unittest.mock import patch
+
+		from accounts_intelligence.gst import breakup
+
+		values = [s.value for s in breakup.gstr1_subcategory()]
+		self.assertIn("B2B Regular", values)
+		with patch.dict(sys.modules, {"india_compliance.gst_returns.fields.gstr1": None}):
+			self.assertIn("B2B Regular", [s.value for s in breakup.gstr1_subcategory()])
+
