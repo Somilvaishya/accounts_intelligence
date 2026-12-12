@@ -39,6 +39,19 @@ from accounts_intelligence import gst
 from accounts_intelligence.gst import bills, chain, filing, ims, missing, periods, red, tieout, views
 
 DONE, TODO, BLOCKED, MISSING, NA = "done", "todo", "blocked", "missing", "na"
+# Each title names the return its step is about (round 3): a next action is headed by its own step's title.
+TITLES = {
+	"portal": "Portal data: GSTR-2B, IMS and filing status",
+	"sales": "GSTR-1: sales documents ready",
+	"gstr1": "GSTR-1: filed and compared with the books",
+	"matched": "GSTR-3B: purchases matched",
+	"ims": "GSTR-3B: IMS decided and uploaded",
+	"claims": "GSTR-3B: ITC claimed, reversals booked",
+	"others": "Other returns: job work, ISD, TDS / TCS",
+	"filed": "GSTR-3B: filed",
+	"tieout": "GSTR-3B: tie-out",
+	"annual": "Annual return: GSTR-9 / 9C",
+}
 URGENCY = {MISSING: 0, BLOCKED: 1, TODO: 2}
 NEEDS_DOCUMENT = views.NEEDS_DOCUMENT
 
@@ -81,21 +94,22 @@ def portal_step(ctx):
 		names = lambda found: ", ".join(month_label(m) for m in found)  # noqa: E731
 		if waiting:
 			comes = missing._following(waiting[-1], 14).strftime("%d %b %Y")
-			return _step(ctx, "portal", 1, _("Portal session and downloads"), NA, 0,
+			return _step(ctx, "portal", 1, TITLES["portal"], NA, 0,
 						 f"GSTR-2B {names(waiting)} is not out yet: it comes on {comes}.", "portal")  # fmt: skip
-		return _step(ctx, "portal", 1, _("Portal session and downloads"), DONE, 0,
+		return _step(ctx, "portal", 1, TITLES["portal"], DONE, 0,
 					 f"GSTR-2B {names(ctx.months)} is downloaded; nothing is missing.", "portal")  # fmt: skip
 	detail = " ".join(i["message"] for i in items[:3])
 	if len(items) > 3:
 		detail += f" And {len(items) - 3} more."
-	return _step(ctx, "portal", 1, _("Portal session and downloads"), MISSING, len(items), detail, "portal")
+	return _step(ctx, "portal", 1, TITLES["portal"], MISSING, len(items), detail, "portal")
 
 
 def matched_step(ctx):
 	"""Each kind counted as the page it is worked on counts it: IMS documents with no bill (IMS view unmatched),
 	bills with no supplier document (Claims, Stuck at step 1), documents only in GSTR-2B with no bill, such as
 	imports and ISD (Claims, Portal only). Bills with no supplier document are views.no_document's, linked with nodoc=1
-	(Claims filters its rows by their no_document). The main link is the largest count's; the others are in links."""
+	(Claims filters its rows by their no_document). The main link is IMS & matching (unmatched); the other kinds that
+	have any are in links."""
 	in_ims = [
 		r
 		for r in ctx.ims
@@ -133,8 +147,8 @@ def matched_step(ctx):
 		if count
 		else "Every bill and supplier document of the period is matched."
 	)
-	main = max(kinds, key=lambda k: k[0])  # the first of equal counts: IMS when nothing is left
-	step = _step(ctx, "matched", 4, _("Purchases matched"), TODO if count else DONE, count, detail, main[2],
+	main = kinds[0]  # matching is worked on in IMS & matching (unmatched view); the other kinds are in links
+	step = _step(ctx, "matched", 4, TITLES["matched"], TODO if count else DONE, count, detail, main[2],
 				 **main[3])  # fmt: skip
 	own = {"gstin": ctx.gstin, "period": ctx.period}
 	step["links"] = [
@@ -156,7 +170,7 @@ def ims_step(ctx):
 		else "Every IMS document on a bill is decided and uploaded."
 	)
 	# the main link is the larger part (decide on a tie); links has both parts that have any, each with its count
-	step = _step(ctx, "ims", 5, _("IMS decided and uploaded"), TODO if count else DONE, count, detail, "ims",
+	step = _step(ctx, "ims", 5, TITLES["ims"], TODO if count else DONE, count, detail, "ims",
 				 view="decide" if len(decide) >= len(upload) else "upload")  # fmt: skip
 	own = {"gstin": ctx.gstin, "period": ctx.period}
 	step["links"] = [
@@ -214,10 +228,10 @@ def claims_step(ctx):
 	]  # fmt: skip
 	links = [{**link, "count": len(rows)} for rows, link in parts if rows]
 	if reversals and not claims:
-		step = _step(ctx, "claims", 6, _("Claims"), TODO, count, detail, "reversals")
+		step = _step(ctx, "claims", 6, TITLES["claims"], TODO, count, detail, "reversals")
 		step["link"]["params"]["state"] = "due"
 	else:
-		step = _step(ctx, "claims", 6, _("Claims"), TODO if count else DONE, count, detail, "claims",
+		step = _step(ctx, "claims", 6, TITLES["claims"], TODO if count else DONE, count, detail, "claims",
 					 tab="ready" if ready or not missed else "missed", to=ctx.period)  # fmt: skip
 	step["links"] = links
 	return step
@@ -246,7 +260,7 @@ def others_step(ctx):
 	else:
 		detail = f"Nothing due for {', '.join(OTHER_PAGES[a] for a in areas)} in the period."
 	main = max(areas, key=lambda area: len(by_area[area]))  # the first of equal counts
-	step = _step(ctx, "others", 6, _("Other returns"), TODO if found else DONE, len(found), detail, main)
+	step = _step(ctx, "others", 6, TITLES["others"], TODO if found else DONE, len(found), detail, main)
 	own = {"gstin": ctx.gstin, "period": ctx.period}
 	step["links"] = [
 		{"label": f"{OTHER_PAGES[area]}: {len(by_area[area])}", "page": area, "params": own}
@@ -268,7 +282,7 @@ def filed_step(ctx):
 	(worked out only for one period's steps, not for next actions)."""
 	from accounts_intelligence.gst.liability import gstr3b
 
-	title = _("GSTR-3B")
+	title = TITLES["filed"]
 	due = due_date(ctx.gstin, ctx.period)
 	if ctx.filed:
 		when = periods.filing_date(ctx.gstin, ctx.period)
@@ -330,7 +344,7 @@ def tieout_step(ctx):
 	period), 3.1 to 6.1 (gstr3b.py), and interest and late fee paid against due."""
 	from accounts_intelligence.gst.liability import gstr3b
 
-	title = _("Tie-out")
+	title = TITLES["tieout"]
 	if not ctx.filed:
 		return _step(ctx, "tieout", 8, title, NA, 0, "Ties out once GSTR-3B is filed.", "gstr3b")
 	state, detail = _table4_state(ctx)
@@ -386,7 +400,7 @@ def sales_step(ctx):
 		else "Every sales document of the period has its IRN, e-way bill and HSN."
 	)
 	params = {"code": found[0]["code"]} if count and len({i["code"] for i in found}) == 1 else {}
-	return _step(ctx, "sales", 2, _("Sales documents ready"), TODO if count else DONE, count, detail, "sales",
+	return _step(ctx, "sales", 2, TITLES["sales"], TODO if count else DONE, count, detail, "sales",
 				 **params)  # fmt: skip
 
 
@@ -396,7 +410,7 @@ def gstr1_step(ctx):
 	row = ctx.gstr1.get(ctx.period) or gstr1.row_of(ctx.gstin, ctx.period)
 	status, counts = row["status"], row["counts"] or {}
 	due = getdate(row["due_date"]).strftime("%d %b %Y") if row["due_date"] else None
-	title = _("GSTR-1")
+	title = TITLES["gstr1"]
 	if status == gstr1.TIES:
 		return _step(ctx, "gstr1", 3, title, DONE, 0, "Filed GSTR-1 ties with the books.", "gstr1")
 	if status == gstr1.DIFFERS:
@@ -432,7 +446,7 @@ def annual_step(ctx):
 	from accounts_intelligence.gst.annual import year as annual
 
 	state = annual.state(ctx.gstin, int(ctx.period[2:]) - 1)
-	title = _("Annual return (GSTR-9 / 9C)")
+	title = TITLES["annual"]
 	fy = state["fy"]
 	head = f"GSTR-9 / 9C for FY {fy} due {state['due'].strftime('%d %b %Y')}."
 	if state["open"]:
@@ -689,7 +703,8 @@ def _collapsed(gstin, key, group, overdue) -> dict:
 			for code, on in codes.items()
 		)
 	else:
-		detail = f"{first['title']}: {_plural(len(found), 'period')} to do, {_span(found)}. {month_label(found[0])}: "
+		# the action is headed by the step's title: the detail says which periods, then the earliest's detail
+		detail = f"{_plural(len(found), 'period')} to do, {_span(found)}. {month_label(found[0])}: "
 		detail += first["detail"] or ""
 	detail = detail.rstrip(" :")
 	return _action(gstin, found, first, detail if detail.endswith(".") else detail + ".", len(found), due_on, overdue)

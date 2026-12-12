@@ -89,6 +89,23 @@ class TestClose(GSTTestCase):
 		self.assertEqual(self.step(result, "tieout")["state"], "na")  # not filed yet
 		self.assertEqual(self.step(result, "gstr1")["state"], "na")  # this month's GSTR-1: not due yet
 
+	def test_step_titles_name_the_return_they_are_about(self):
+		"""Round 3, B8: a GSTR-1 step is not headed as a GSTR-3B one: every title names its return."""
+		titles = {s["key"]: s["title"] for s in close.steps(COMPANY_GSTIN, this_period())["steps"]}
+		self.assertEqual(
+			titles,
+			{
+				"portal": "Portal data: GSTR-2B, IMS and filing status",
+				"sales": "GSTR-1: sales documents ready",
+				"gstr1": "GSTR-1: filed and compared with the books",
+				"matched": "GSTR-3B: purchases matched",
+				"ims": "GSTR-3B: IMS decided and uploaded",
+				"claims": "GSTR-3B: ITC claimed, reversals booked",
+				"filed": "GSTR-3B: filed",
+				"tieout": "GSTR-3B: tie-out",
+			},
+		)
+
 	def test_missing_2b_makes_step_1_missing(self):
 		result = close.steps(COMPANY_GSTIN, "042026")
 		portal = self.step(result, "portal")
@@ -160,11 +177,13 @@ class TestClose(GSTTestCase):
 		params = {"gstin": COMPANY_GSTIN, "period": "102026"}
 		# Claims tabs narrowed to the period by its range; no step filter (imports stuck at step 4 would hide)
 		only = {"from": "102026", "to": "102026"}
-		self.assertEqual(step["link"], {"page": "claims", "params": {**params, "tab": "stuck", **only, "nodoc": 1}})
+		# round 3, B8: matching is worked on in IMS & matching: the main link, whatever the counts; the rest in links
+		self.assertEqual(step["link"], {"page": "ims", "params": {**params, "view": "unmatched"}})
 		self.assertEqual(
 			step["links"],
 			[
-				{"label": "1 IMS document with no bill", "page": "ims", "params": {**params, "view": "unmatched"}},
+				{"label": "2 bills with no supplier document", "page": "claims",
+				 "params": {**params, "tab": "stuck", **only, "nodoc": 1}},
 				{"label": "1 GSTR-2B document not in IMS with no bill", "page": "claims",
 				 "params": {**params, "tab": "portal", **only, "notims": 1}},
 			],

@@ -39,7 +39,7 @@ class TestCloseOtherReturns(JobworkCase):
 		challan = self.challan("2025-11-01")
 		result = close.steps(COMPANY_GSTIN, "112026")
 		others = step(result, "others")
-		self.assertEqual((others["number"], others["title"], others["state"], others["count"]), (7, "Other returns", "todo", 1))
+		self.assertEqual((others["number"], others["title"], others["state"], others["count"]), (7, "Other returns: job work, ISD, TDS / TCS", "todo", 1))
 		self.assertEqual([s["key"] for s in result["steps"]][5:], ["claims", "others", "filed", "tieout"])
 		self.assertEqual([s["number"] for s in result["steps"]], list(range(1, 10)))
 		self.assertEqual((others["link"]["page"], others["link"]["params"]["gstin"]), ("jobwork", COMPANY_GSTIN))
