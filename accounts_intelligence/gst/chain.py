@@ -167,7 +167,12 @@ def claim_refusal(doctype: str, bill, inward, period: str) -> str | None:
 		return f"{period or 'An empty value'} is not a valid GSTR-3B period (MMYYYY)."
 	gstin = bill.get("company_gstin")
 	if is_locked(gstin, period):
-		return f"GSTR-3B {period} is locked (before the GST start period {gst.start_period()}). Claim {name} in an open period."
+		if periods.key(period) < periods.key(gst.start_period()):
+			return f"GSTR-3B {period} is locked (before the GST start period {gst.start_period()}). Claim {name} in an open period."
+		return (
+			f"GSTR-3B {period} is locked: it is filed and tied out with the register (or its gap explained). "
+			f"Claim {name} in an open period, or reopen {period} on the GSTR-3B page first."
+		)
 	# A quarterly filer's open return is the current quarter's period (its last month), even mid-quarter.
 	latest = periods.return_period(gstin, periods.latest_open_period())
 	if periods.key(period) > periods.key(latest):
@@ -247,6 +252,22 @@ def late_period(bill, inward) -> str:
 			return period
 		period = periods.return_period(gstin, periods.shift(period, 1))
 	return latest
+
+
+def late_closed(gstin: str, period: str) -> bool:
+	"""late_period found no open return: the one it gives (the open return) is filed or locked."""
+	return periods.is_filed(gstin, period) or is_locked(gstin, period)
+
+
+def late_refusal(doctype: str, bill, inward, period: str) -> str | None:
+	"""Why the bill cannot be claimed late in period (late_period's answer), or None when it can. A return that
+	is filed or locked was filed without the bill: claiming into it would put the bill in a return it is not in."""
+	if late_closed(bill.get("company_gstin"), period):
+		return (
+			f"No open GSTR-3B return to claim {bill.name} late in: every return up to {period} is filed. "
+			"Claim it in the next return once that period opens."
+		)
+	return claim_refusal(doctype, late_row(bill), inward, period)
 
 
 def late_row(bill):

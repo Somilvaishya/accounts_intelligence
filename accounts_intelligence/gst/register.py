@@ -76,7 +76,15 @@ def claim_late(doctype: str, names) -> dict:
 				result["refused"][name] = reason
 			else:
 				groups.setdefault(chain.late_period(row, inward.get(name)), []).append(name)
-	for period, group in groups.items():
+	for period in list(groups):
+		with periods.cached():
+			closed = [n for n in groups[period] if chain.late_closed(rows[n].get("company_gstin"), period)]
+			for name in closed:
+				result["refused"][name] = chain.late_refusal(doctype, rows[name], inward.get(name), period)
+		group = groups[period] = [n for n in groups[period] if n not in closed]
+		if not group:
+			del groups[period]
+			continue
 		with periods.cached():
 			needs = [
 				name
@@ -95,12 +103,14 @@ def claim_late(doctype: str, names) -> dict:
 		done = claim(doctype, group, period)
 		result["claimed"] += done["claimed"]
 		result["refused"].update(done["refused"])
-		for name in needs:
-			if name in done["refused"]:
-				frappe.db.set_value(
-					doctype, name,
-					{"ai_itc_defer_reason": rows[name].ai_itc_defer_reason, "ai_itc_defer_note": rows[name].ai_itc_defer_note},
-				)  # fmt: skip
+		back = [name for name in needs if name in done["refused"]]
+		for name in back:
+			# Only while the reason is still the one written above: a reason someone set meanwhile stays.
+			frappe.db.sql(
+				f"""update `tab{doctype}` set ai_itc_defer_reason = %s, ai_itc_defer_note = %s
+				where name = %s and ai_itc_defer_reason = %s and ifnull(ai_itc_defer_note, '') = %s""",
+				(rows[name].ai_itc_defer_reason, rows[name].ai_itc_defer_note, name, gst.MISSED_EARLIER, LATE_NOTE),
+			)
 	result["period"] = ", ".join(groups) or periods.latest_open_period()
 	return result
 

@@ -382,6 +382,53 @@ class TestLateClaims(GSTTestCase):
 			result = api.claim_late("Purchase Invoice", [bill.name])
 		self.assertEqual((result["claimed"], result["period"]), ([bill.name], "122026"))
 
+	def test_locked_refusal_says_why_it_is_locked(self):
+		"""Round 3 (deferred minor 9): a period locked by its tie-out is not 'before the GST start period'."""
+		from accounts_intelligence.gst import bills, chain
+
+		bill = self.bill("2026-10-15", "102026")
+		self.lock("102026")
+		row = bills.load("Purchase Invoice", [bill.name])[bill.name]
+		why = chain.claim_refusal("Purchase Invoice", row, None, "102026")
+		self.assertIn("tied out", why)
+		self.assertNotIn("before the GST start period", why)
+		self.assertIn("before the GST start period", chain.claim_refusal("Purchase Invoice", row, None, "032026"))
+
+	def test_late_claim_refused_when_no_return_is_open(self):
+		"""Round 3 (deferred minor 9): with every return up to the open one filed, a late claim must not go into a
+		filed return that was filed without the bill; it is refused with that reason and the bill keeps its own."""
+		bill = self.bill("2026-10-15", "102026")
+		for period in ("102026", "112026", this_period()):
+			self.file(period)
+		result = api.claim_late("Purchase Invoice", [bill.name])
+		self.assertEqual(result["claimed"], [])
+		self.assertIn("No open GSTR-3B", result["refused"][bill.name])
+		status, reason = frappe.db.get_value("Purchase Invoice", bill.name, ["ai_itc_status", "ai_itc_defer_reason"])
+		self.assertEqual(status, gst.STATUS_UNCLAIMED)
+		self.assertNotEqual(reason, gst.MISSED_EARLIER)
+		self.assertFalse(self.row(bill.name)["late_ok"])
+
+	def test_refused_late_claim_keeps_a_reason_set_meanwhile(self):
+		"""Round 3 (deferred minor 8): the reason set for the late claim is taken back only while it is still the
+		one this call wrote; a reason someone set in between stays."""
+		from unittest.mock import patch
+
+		bill = self.bill("2026-10-15", "102026")
+		self.file("102026")
+		other = "Goods/services not received - Sec 16(2)(b)"
+
+		def concurrent_edit_then_refuse(doctype, names, period):
+			frappe.db.set_value(doctype, bill.name, {"ai_itc_defer_reason": other, "ai_itc_defer_note": "set by a colleague"})
+			return {"claimed": [], "refused": {bill.name: "refused (test)"}}
+
+		with patch.object(register, "claim", side_effect=concurrent_edit_then_refuse):
+			result = register.claim_late("Purchase Invoice", [bill.name])
+		self.assertEqual(result["refused"], {bill.name: "refused (test)"})
+		self.assertEqual(
+			frappe.db.get_value("Purchase Invoice", bill.name, ["ai_itc_defer_reason", "ai_itc_defer_note"]),
+			(other, "set by a colleague"),
+		)
+
 
 class TestPortalMatrix(GSTTestCase):
 	"""Round 2 review, minors: a quarterly filer's month shows its quarter's GSTR-3B (the month is filed with it)."""

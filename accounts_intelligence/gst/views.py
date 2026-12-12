@@ -147,7 +147,7 @@ def _late(doctype, row, doc, result):
 	"""Whether the bill can be claimed late, as a bill missed in an earlier return, in the first open return
 	after the filed ones (chain.late_period), and why not. Runs before _readiness, which reads it."""
 	period = chain.late_period(row, doc)
-	reason = chain.claim_refusal(doctype, chain.late_row(row), doc, period)
+	reason = chain.late_refusal(doctype, row, doc, period)
 	result.update({"late_period": period, "late_ok": reason is None, "late_why": reason})
 
 
