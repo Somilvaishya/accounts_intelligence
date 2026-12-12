@@ -22,6 +22,7 @@ from accounts_intelligence import gst
 from accounts_intelligence.gst import bills, ims_guard, periods, pull, red, register, tieout
 
 INWARD = "GST Inward Supply"
+LOG = register.LOG
 HEADS = bills.HEADS
 ACTIONS = ("Accepted", "Rejected", "Pending", "No Action")
 VIEWS = ("all", "decide", "upload", "unmatched")
@@ -238,15 +239,99 @@ def _portal_error(gstin, response):
 		)
 
 
+UPLOAD_PROCESSING = "waiting for the portal to process the last upload"
+CHECK = "upload check"  # the kind of the GST Log row of a portal answer read (details)
+
+
+def upload_processing(gstin: str) -> bool:
+	"""An IMS upload of the GSTIN whose answer from the portal is not read yet, or was "still processing": India
+	Compliance refuses the next upload until it is processed (and so does the autopilot)."""
+	return any(not r.status for r in ims_guard.ic_requests(gstin).values())
+
+
+def check_uploads(gstin: str) -> dict:
+	"""Read the portal's answer to every IMS upload of the GSTIN not processed yet — India Compliance's own check, which
+	only its IMS page runs and our pages replace — and apply it as India Compliance does: processed ("P"; "PE": with
+	errors, the documents in error left waiting) → its update_previous_ims_action brings what the portal took here
+	(previous_ims_action); error ("ER") → the request is closed, nothing changed; still processing ("IP") → left as it is.
+	A status read on the portal (needs a session, like a pull); done inline, not queued, so the run that reads it sees
+	it. Each answer is a GST Log row ("still processing" once a request). Returns {"processing": bool, "checked":
+	[{"request_id", "request_type", "status", "error_report"}]}."""
+	pending = [r for r in ims_guard.ic_requests(gstin).values() if not r.status]
+	if not pending:
+		return {"processing": False, "checked": []}
+	_session(gstin)
+	from india_compliance.gst_india.api_classes.taxpayer_returns import IMSAPI
+	from india_compliance.gst_india.constants import STATUS_CODE_MAP
+	from india_compliance.gst_india.doctype.gst_invoice_management_system import (
+		gst_invoice_management_system as ic_ims,
+	)
+
+	api, checked = IMSAPI(gstin), []
+	for request in pending:
+		response = api.get_request_status(request.token) or frappe._dict()
+		_portal_error(gstin, response)
+		code = response.get("status_cd")
+		report = response.get("error_report") or None
+		if code in ("P", "PE"):
+			ic_ims.update_previous_ims_action(request.request_id, report or {})
+		if code in STATUS_CODE_MAP and code != "IP":
+			frappe.db.set_value("GSTR Action", request.name, "status", STATUS_CODE_MAP[code])
+		_log_check(gstin, request, code, report, STATUS_CODE_MAP)
+		checked.append({"request_id": request.request_id, "request_type": request.request_type, "status": code,
+						"error_report": report})  # fmt: skip
+	return {"processing": upload_processing(gstin), "checked": checked}
+
+
+def _log_check(gstin, request, code, report, names):
+	"""One GST Log row of a portal answer (the autopilot's when it reads it, a person's on the IMS page): processed,
+	error with its report, or still processing (once a request)."""
+	what = f"IMS upload {request.request_id} ({request.request_type}, sent {request.creation_time})"
+	if code in ("P", "PE", "ER"):
+		text = f"{what} {names[code].lower()} by the portal"
+		if report:
+			text += f": {frappe.as_json(report, indent=None)}"
+	else:
+		text = f"the portal is still processing {what}"
+	message = f"{gstin}: {text}"[:5000]
+	if code not in ("P", "PE", "ER") and frappe.db.exists(LOG, {"action": "IMS", "message": message}):
+		return
+	from accounts_intelligence.gst import cache
+
+	cache.bump([gstin])
+	frappe.get_doc(
+		{
+			"doctype": LOG, "action": "IMS", "result": "Failed" if code in ("PE", "ER") else "Done",
+			"reference_doctype": INWARD, "user": frappe.session.user, "documents": "[]", "document_count": 0,
+			"message": message, "source": "Autopilot" if register.by_autopilot() else None,
+			"details": frappe.as_json({"kind": CHECK, "gstin": gstin, "request_id": request.request_id,
+									   "request_type": request.request_type, "status": code, "error_report": report},
+									  indent=None),
+		}
+	).insert(ignore_permissions=True)  # fmt: skip
+
+
 def upload(gstin: str) -> dict:
 	"""Send the GSTIN's waiting IMS actions to the portal (India Compliance's save, then reset for No Action),
-	through the guards. Nothing is sent without a session."""
+	through the guards — after reading the portal's answer to the last upload (check_uploads): nothing is sent while it
+	is still being processed. Nothing is sent without a session. Returns {"message", "requests": India Compliance's
+	request ids of what was sent, "processing": bool}."""
 	_session(gstin)
+	if check_uploads(gstin)["processing"]:
+		return {
+			"message": _(
+				"The portal is still processing the last upload of {0}: nothing is sent until it has. Try again in a "
+				"few minutes."
+			).format(gstin),
+			"requests": [], "processing": True,
+		}  # fmt: skip
 	from india_compliance.gst_india.doctype.gst_invoice_management_system import InwardSupply
 
 	saves, resets = InwardSupply().get_for_save(gstin), InwardSupply().get_for_reset(gstin)
 	if not saves and not resets:
-		return {"message": _("Nothing to upload: no IMS action of {0} is waiting.").format(gstin)}
+		return {"message": _("Nothing to upload: no IMS action of {0} is waiting.").format(gstin), "requests": [],
+				"processing": False}  # fmt: skip
+	before = ims_guard.ic_requests(gstin)
 	if saves:
 		_portal_error(gstin, ims_guard.save_invoices(gstin))
 	if resets:
@@ -256,13 +341,17 @@ def upload(gstin: str) -> dict:
 		"message": _(
 			"{0} IMS action(s) of {1} sent to the portal. Download IMS in a few minutes to confirm, then "
 			"regenerate GSTR-2B."
-		).format(count, gstin)
+		).format(count, gstin),
+		"requests": [r.request_id for key, r in ims_guard.ic_requests(gstin).items() if key not in before],
+		"processing": False,
 	}
 
 
 def download(gstin: str) -> dict:
-	"""Download the GSTIN's IMS documents now and match them to bills (India Compliance's reconciler)."""
+	"""Download the GSTIN's IMS documents now and match them to bills (India Compliance's reconciler), after reading
+	the portal's answer to the last upload (check_uploads)."""
 	_session(gstin)
+	check_uploads(gstin)
 	pull._download_ims(gstin)
 	pull._reconcile_ims(gst.site_company(), gstin)
 	register.log("Pull", None, [], message=f"{gstin}: IMS downloaded and matched")

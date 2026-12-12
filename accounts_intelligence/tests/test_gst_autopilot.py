@@ -38,6 +38,7 @@ def reset():
 	frappe.db.delete(INWARD, {"company_gstin": COMPANY_GSTIN})
 	frappe.db.delete("GST Credential", {"gstin": COMPANY_GSTIN})
 	frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})
+	frappe.db.delete("GSTR Action", {"parenttype": "GST Return Log", "parent": f"IMS-ALL-{COMPANY_GSTIN}"})
 	frappe.db.delete(REVERSAL)
 	frappe.db.delete(LOG, {"source": autopilot.AUTOPILOT})
 	frappe.db.delete(STATUS)

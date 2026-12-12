@@ -462,3 +462,185 @@ class TestBoundedReads(AutopilotCase):
 		self.assertEqual(status["did"]["accepted"], 1)
 		self.assertEqual(activity[0]["kind"], "accept")
 		self.assertTrue(activity[0]["undo_ok"])
+
+
+IC_API = "india_compliance.gst_india.api_classes.taxpayer_returns.IMSAPI"
+UPDATE = f"{IC_IMS}.update_previous_ims_action"
+WAITING = "waiting for the portal to process the last upload"
+
+
+def ims_log(*requests):
+	"""India Compliance's IMS log of the GSTIN with upload requests (request_type, token, request_id) not processed
+	yet: what its save / reset leaves until someone reads the portal's answer."""
+	from india_compliance.gst_india.doctype.gstr_action.gstr_action import set_gstr_actions
+
+	name = f"IMS-ALL-{COMPANY_GSTIN}"
+	if not frappe.db.exists("GST Return Log", name):
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "return_type": "IMS", "return_period": "ALL", "gstin": COMPANY_GSTIN}
+		).insert(ignore_permissions=True)
+	log = frappe.get_doc("GST Return Log", name)
+	for request_type, token, request_id in requests:
+		set_gstr_actions(log, request_type, token, request_id)
+	return log
+
+
+def answer(*codes, report=None):
+	"""India Compliance's IMS API mocked: get_request_status answers each call with the next status code."""
+	api = patch(IC_API)
+	mock = api.start()
+	mock.return_value.get_request_status.side_effect = [
+		frappe._dict(status_cd=code, **({"error_report": report} if report else {})) for code in codes
+	]
+	return api, mock
+
+
+def request_status(request_id):
+	return frappe.db.get_value("GSTR Action", {"request_id": request_id}, "status")
+
+
+def check_rows():
+	return [r for r in frappe.get_all(LOG, filters={"action": "IMS"}, fields=["message", "result", "details", "source"],
+									  order_by="creation asc")
+			if json.loads(r.details or "{}").get("kind") == "upload check"]  # fmt: skip
+
+
+class TestUploadStatus(AutopilotCase):
+	"""Coordinator ruling: our pages replace India Compliance's IMS page, so we read the portal's answer to each IMS
+	upload ourselves (India Compliance's update_previous_ims_action) — at the start of every autopilot run and on the IMS
+	page's download / upload — record it, and send nothing while one is still being processed."""
+
+	def tearDown(self):
+		patch.stopall()
+		super().tearDown()
+
+	def upload_run(self):
+		save_patch, reset_patch = portal()
+		with save_patch as save, reset_patch, patch("frappe.db.commit"):
+			result = self.run_it(commit=True)
+		return result, save
+
+	def test_a_processed_upload_is_read_first_and_brings_the_portals_actions_here(self):
+		session()
+		ims_log(("save", "T1", "R1"))
+		doc = self.doc(self.make_pi())
+		events = []
+		_api, mock = answer("P")
+		mock.return_value.get_request_status.side_effect = lambda token: (
+			events.append("check"), frappe._dict(status_cd="P"))[1]  # fmt: skip
+		real_link = autopilot._link
+
+		def link(*args):
+			events.append("link")
+			return real_link(*args)
+
+		with patch(UPDATE) as update, patch.object(autopilot, "_link", side_effect=link):
+			result, save = self.upload_run()
+		mock.return_value.get_request_status.assert_called_once_with("T1")
+		update.assert_called_once_with("R1", {})
+		self.assertEqual(events[:2], ["check", "link"])  # before anything else of the run
+		self.assertEqual(request_status("R1"), "Processed")
+		self.assertEqual((result["uploaded"], self.action(doc)), (1, "Accepted"))  # nothing in progress: sent
+		save.assert_called_once()
+		rows_ = check_rows()
+		self.assertEqual(len(rows_), 1)
+		self.assertIn("processed", rows_[0].message)
+		self.assertEqual((rows_[0].result, rows_[0].source), ("Done", autopilot.AUTOPILOT))
+
+	def test_still_processing_skips_the_upload_with_a_note(self):
+		session()
+		ims_log(("save", "T1", "R1"))
+		self.doc(self.make_pi())
+		answer("IP", "IP")
+		with patch(UPDATE) as update:
+			result, save = self.upload_run()
+			again, _save = self.upload_run()
+		save.assert_not_called()
+		update.assert_not_called()
+		self.assertEqual((result["upload"], result["uploaded"]), (WAITING, 0))
+		self.assertEqual(again["upload"], WAITING)
+		self.assertIsNone(request_status("R1"))
+		self.assertTrue(any(WAITING in note for note in autopilot.status(COMPANY_GSTIN)["notes"]))
+		self.assertEqual(len(check_rows()), 1)  # "still processing" once per request
+		self.assertIn("still processing", check_rows()[0].message)
+
+	def test_an_error_is_recorded_with_its_report_and_the_request_closed(self):
+		session()
+		ims_log(("save", "T1", "R1"))
+		self.doc(self.make_pi())
+		answer("ER", report={"error_cd": "RET191", "message": "bad request"})
+		with patch(UPDATE) as update:
+			result, save = self.upload_run()
+		update.assert_not_called()
+		self.assertEqual(request_status("R1"), "Error")
+		row = check_rows()[0]
+		self.assertEqual(row.result, "Failed")
+		self.assertIn("RET191", row.message)
+		self.assertEqual(json.loads(row.details)["error_report"]["error_cd"], "RET191")
+		save.assert_called_once()  # the request is closed: the next upload may go
+		self.assertEqual(result["uploaded"], 1)
+
+	def test_processed_with_errors_hands_the_report_to_india_compliance(self):
+		session()
+		ims_log(("save", "T1", "R1"))
+		report = {"b2b": [{"stin": "24AABCR6898M1ZN", "inv": [{"inum": "X-1"}]}]}
+		answer("PE", report=report)
+		with patch(UPDATE) as update:
+			self.upload_run()
+		update.assert_called_once_with("R1", report)
+		self.assertEqual(request_status("R1"), "Processed with Errors")
+		self.assertEqual(check_rows()[0].result, "Failed")
+		self.assertIn("X-1", check_rows()[0].message)
+
+	def test_every_pending_request_is_read_and_none_without_a_session(self):
+		ims_log(("save", "T1", "R1"), ("reset", "T2", "R2"))
+		_api, mock = answer("P", "P")
+		with patch(UPDATE):
+			self.upload_run()  # no session: no portal call at all
+			mock.return_value.get_request_status.assert_not_called()
+			session()
+			self.upload_run()
+		self.assertEqual(
+			[c.args for c in mock.return_value.get_request_status.call_args_list], [("T1",), ("T2",)]
+		)
+		self.assertEqual((request_status("R1"), request_status("R2")), ("Processed", "Processed"))
+
+	def test_an_upload_the_portal_failed_is_sent_again(self):
+		from india_compliance.gst_india.doctype.gstr_action.gstr_action import set_gstr_actions
+
+		session()
+		log = ims_log()
+		doc = self.doc(self.make_pi())
+		sent = iter(["R1", "R2"])
+
+		def save(gstin):
+			request = next(sent)
+			set_gstr_actions(frappe.get_doc("GST Return Log", log.name), "save", f"T-{request}", request)
+
+		answer("ER")
+		save_patch, reset_patch = portal(save=save)
+		with save_patch as saved, reset_patch, patch(UPDATE), patch("frappe.db.commit"):
+			self.run_it(commit=True)  # sent: request R1
+			self.assertEqual(rows("upload")[0].details["requests"], ["R1"])
+			self.run_it(commit=True)  # R1 failed on the portal: its acceptance is sent again
+		self.assertEqual(saved.call_count, 2)
+		self.assertEqual(self.action(doc), "Accepted")
+
+	def test_the_ims_pages_upload_and_download_read_the_answer_first(self):
+		session()
+		ims_log(("save", "T1", "R1"))
+		self.doc(self.make_pi(), ims_action="Rejected")  # a person's decision to send
+		answer("IP", "P")
+		with (
+			patch(UPDATE),
+			patch(f"{IC_IMS}.save_ims_invoices") as save,
+			patch(f"{IC_IMS}.reset_ims_invoices"),
+			patch("frappe.db.commit"),
+		):
+			self.assertIn("processing the last upload", api.ims_upload(COMPANY_GSTIN)["message"])
+			save.assert_not_called()
+			with patch.object(ims.pull, "_download_ims") as download, patch.object(ims.pull, "_reconcile_ims"):
+				api.ims_download(COMPANY_GSTIN)
+			download.assert_called_once()
+		self.assertEqual(request_status("R1"), "Processed")
+		self.assertFalse(check_rows()[-1].source)  # the page's: a person's row

@@ -5,6 +5,10 @@ Setting "Autopilot" (gst_autopilot, on unless unticked). Every hour after the pu
 own queued for when the download is committed), per own GSTIN, in this order, each step in its own savepoint (a step that
 fails takes back its own writes only and is recorded; the next step runs):
 
+	check    with "Pull from GST Portal" on and a valid session, the portal's answer to every IMS upload of the GSTIN not
+	         processed yet is read and applied (ims.check_uploads: India Compliance's own check, which only its IMS page
+	         runs and our pages replace); while one is still processing nothing is uploaded
+
 	link     an unmatched supplier document (GSTR-2B or IMS; B2B, CDNR or imports, not an amendment, not unlinked by
 	         hand, not rejected) whose candidates (ims.candidates) have exactly one bill with the full score (bill number,
 	         every tax head within the tolerance, dates within 7 days), exact by the autopilot's own limit (every tax
@@ -191,10 +195,11 @@ def _run_one(gstin: str, dry_run: bool, commit: bool) -> dict:
 
 
 def _steps(gstin: str, result: dict, dry_run: bool, commit: bool):
-	"""The local steps, then — a run that commits, or a dry run — the upload, last: the local work is committed before
-	anything reaches the portal, and the upload the moment the portal takes it."""
+	"""The portal's answer to the last uploads first, the local steps, then — a run that commits, or a dry run — the
+	upload, last: the local work is committed before anything reaches the portal, and the upload the moment the portal
+	takes it."""
 	result["accepted_names"] = []
-	for name, fn in (("link", _link), ("accept", _accept), ("claim", _claim), ("draft", _draft)):
+	for name, fn in (("check", _check), ("link", _link), ("accept", _accept), ("claim", _claim), ("draft", _draft)):
 		_step(gstin, name, fn, result, dry_run)
 	if not dry_run:
 		_stamp(gstin)
@@ -407,6 +412,17 @@ def _taxable(doctype: str, names) -> dict[str, float]:
 			as_dict=True,
 		)
 	}
+
+
+# ── 0. the portal's answer to the last uploads ──────────────────────────────
+
+
+def _check(gstin, result, dry_run):
+	"""Read and apply the portal's answer to the GSTIN's IMS uploads not processed yet (a status read: only where the
+	portal may be called; never in a dry run). What it brings here (previous_ims_action) the steps after it see."""
+	if dry_run or portal_block(gstin):
+		return
+	ims.check_uploads(gstin)
 
 
 # ── 1. link ─────────────────────────────────────────────────────────────────
@@ -689,22 +705,30 @@ IMS_ROWS = {"action": "IMS", "reference_doctype": INWARD}  # the autopilot's acc
 def _ims_events(since: dict) -> dict[str, list[tuple]]:
 	"""{document: [(when, by the autopilot, an upload)]}: the IMS rows of the GST Log that named each document after its
 	own since — an upload of the autopilot (written only once the portal took it), or a person's IMS action (here or on
-	India Compliance's IMS page) or upload. One read, bounded: the rows since the oldest since, the autopilot's own
-	acceptances and links left out (indexed: action, creation)."""
+	India Compliance's IMS page) or upload. An upload whose every request the portal then answered "Error" is not one
+	(nothing of it reached the portal: it is sent again). One read, bounded: the rows since the oldest since, the
+	autopilot's own acceptances and links left out (indexed: action, creation)."""
 	if not since:
 		return {}
-	found = {}
-	for row in frappe.get_all(
+	rows = frappe.get_all(
 		LOG,
 		filters={"action": "IMS", "creation": [">", min(since.values())]},
 		or_filters=[["source", "is", "not set"], ["document", "is", "not set"]],
 		fields=["source", "documents", "details", "creation"],
 		order_by="creation asc",
-	):
+	)
+	for row in rows:
+		row.details = json.loads(row.details or "{}")
+	failed = {r.details.get("request_id") for r in rows if r.details.get("kind") == ims.CHECK and r.details.get("status") == "ER"}
+	found = {}
+	for row in rows:
 		mine = row.source == AUTOPILOT
-		upload = json.loads(row.details or "{}").get("kind") == "upload"
-		if mine and not upload:
+		upload = row.details.get("kind") == "upload"
+		if (mine and not upload) or row.details.get("kind") == ims.CHECK:
 			continue
+		requests = row.details.get("requests") or []
+		if upload and requests and set(requests) <= failed:
+			continue  # the portal refused the whole request
 		for name in json.loads(row.documents or "[]"):
 			if name in since and get_datetime(row.creation) > get_datetime(since[name]):
 				found.setdefault(name, []).append((row.creation, mine, upload))
@@ -761,6 +785,9 @@ def _upload(gstin, result, dry_run):
 	if block:
 		result["upload"] = block
 		return
+	if ims.upload_processing(gstin):
+		result["upload"] = ims.UPLOAD_PROCESSING  # India Compliance refuses the next upload until it is processed
+		return
 	if others:
 		result["upload"] = f"waits: {len(others)} IMS decision(s) made by hand are not uploaded yet"
 		return
@@ -769,11 +796,15 @@ def _upload(gstin, result, dry_run):
 		result["uploaded"] = len(todo)
 		return
 	names = sorted(waiting)
-	ims.upload(gstin)  # raises unless the portal took it (ims._portal_error): then nothing below is written
+	done = ims.upload(gstin)  # raises unless the portal took it (ims._portal_error): then nothing below is written
+	if done.get("processing"):
+		result["upload"] = ims.UPLOAD_PROCESSING
+		return
 	_record(
 		"upload", gstin, "IMS", INWARD, names,
 		f"{len(names)} IMS acceptance(s) of the autopilot sent to the portal. Download IMS and regenerate GSTR-2B to see "
 		"them there.",
+		requests=done.get("requests") or [],
 	)  # fmt: skip
 	result["upload"] = "done"
 	result["uploaded"] = len(names)
@@ -817,6 +848,12 @@ def status(gstin: str | None = None) -> dict:
 		notes.append(_("Pull from GST Portal is off: the autopilot sends nothing to the portal (IMS acceptances wait here)."))
 	if on and _logged():
 		for one in gstins:
+			if ims.upload_processing(one):
+				notes.append(
+					_("{0}: {1}: nothing more is sent to IMS until the portal has processed it.").format(
+						one, ims.UPLOAD_PROCESSING
+					)
+				)
 			todo, waiting, own = _to_upload(one)
 			others = waiting - own
 			if not others:
