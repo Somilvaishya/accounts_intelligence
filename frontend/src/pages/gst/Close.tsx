@@ -1,7 +1,8 @@
 // Month close: for one GSTIN and one GSTR-3B period, every step of closing it, in order, each with its state, how
 // many things are left, what they are, and the button to the screen that does it. A quarterly filer's periods are
 // quarter-end months only: the server says which period the steps are for. Without a period in the address it
-// opens on the oldest period with a step left (from the next actions), else the open one.
+// opens on the oldest period with an overdue step or a return whose filing status is not known (from the next
+// actions), else the open one; a period with only data missing never picks it.
 import { useEffect } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useLoad } from "../../api";
@@ -18,9 +19,9 @@ import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodedText, PullsOff } from "../../gst/hints";
 import { Badge, GstinChooser, OneGstinPicker, PageHead, oneGstin } from "../../gst/ui";
 
-/** The oldest period any of the GSTIN's open steps is in, or null when none is left. */
-function oldestOpen(actions: NextAction[], gstin: string) {
-  const periods = actions.filter((a) => a.gstin === gstin).flatMap((a) => a.periods?.length ? a.periods : [a.period]).filter(isPeriod);
+/** The oldest period of the GSTIN with an overdue step or a return whose filing status is not known, or null. */
+function oldestUrgent(actions: NextAction[], gstin: string) {
+  const periods = actions.filter((a) => a.gstin === gstin && (a.overdue || statusUnknownStep(a))).map((a) => a.period).filter(isPeriod);
   return periods.sort((a, b) => periodKey(a).localeCompare(periodKey(b)))[0] ?? null;
 }
 
@@ -31,14 +32,14 @@ export default function Close() {
   const gstin = boot ? oneGstin(boot, shell.gstin) : "";
   const wanted = params.get("period");
   const chosen = isPeriod(wanted) ? wanted : null;
-  // No period asked: the oldest one with a step left. Only loaded when needed.
+  // No period asked: the oldest one with a return overdue or not known. Only loaded when needed.
   const actions = useLoad(
     () => (gstin && !chosen ? whenBoot(shell, () => getNextActions(gstin)) : new Promise<NextAction[]>(() => {})),
     `${gstin}|${!chosen}|${!!boot}`,
   );
   const fallback = !gstin || chosen ? null
     : actions.error ? boot?.latest_period ?? null
-      : actions.data && actions.key === `${gstin}|true|${!!boot}` ? oldestOpen(actions.data, gstin) ?? boot?.latest_period ?? null : null;
+      : actions.data && actions.key === `${gstin}|true|${!!boot}` ? oldestUrgent(actions.data, gstin) ?? boot?.latest_period ?? null : null;
   // The server answers a mid-quarter month for its quarter.
   const asked = chosen ?? fallback ?? "";
   const key = `${gstin}|${asked}|${shell.version}|${!!boot}`;
@@ -82,7 +83,7 @@ export default function Close() {
       {!gstin && <Chooser shell={shell} boot={boot} />}
       {gstin && (
         <>
-          {!asked && !actions.error && <Message>Finding the oldest period with a step left…</Message>}
+          {!asked && !actions.error && <Message>Finding the oldest period with a return overdue or not known…</Message>}
           {loaded.error && <Message tone="error">{loaded.error}</Message>}
           {asked && !loaded.error && !data && <Message>Loading…</Message>}
           {data && !loaded.error && (
