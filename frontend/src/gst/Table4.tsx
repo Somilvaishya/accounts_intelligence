@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useLoad } from "../api";
 import { HEADS, ROWS_4A, ROWS_4B, getTable4, type Heads, type ReadyBoot, type Table4 } from "./api";
-import { HEAD_LABEL, PERIOD_TONE, addHeads, amount, periodLabel, periodsBetween, rupees, taxOf, zeroHeads } from "./format";
+import { HEAD_LABEL, PERIOD_TONE, periodStatusLabel, addHeads, amount, periodLabel, periodsBetween, rupees, taxOf, zeroHeads } from "./format";
 import type { GstShell } from "./GstLayout";
 import { Badge } from "./ui";
 
@@ -96,7 +96,7 @@ export default function Table4Panel({ shell, boot, initial }: { shell: GstShell;
         <div className={`transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
           {t.record && (
             <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2 text-xs text-ink-2">
-              Filed return: <Badge tone={PERIOD_TONE[t.record.status] ?? "muted"}>{t.record.status}</Badge>
+              Filed return: <Badge tone={PERIOD_TONE[t.record.status] ?? "muted"}>{periodStatusLabel(t.record.status)}</Badge>
               {!!t.record.locked && <Badge tone="muted">Locked</Badge>}
               {t.record.arn && <span className="text-ink-3">ARN {t.record.arn}</span>}
             </div>

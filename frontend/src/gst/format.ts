@@ -301,6 +301,9 @@ export const BADGE = {
 };
 export type Tone = keyof typeof BADGE;
 
+/** A tie-out status in words: a reopened period stays reopened, gap or not, until someone locks it again. */
+export const periodStatusLabel = (status: string) => (status === "Reopened" ? "Reopened — lock again when done" : status);
+
 export const PERIOD_TONE: Record<string, Tone> = {
   Tied: "good",
   Gap: "bad",

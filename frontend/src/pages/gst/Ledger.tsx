@@ -34,10 +34,10 @@ export default function Ledger() {
   return (
     <div className="space-y-5">
       <PageHead title="Credit ledger" caption="The electronic credit ledger rebuilt from the filed GSTR-3B returns, against the input tax balance in the books.">
-        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
       </PageHead>
 
-      {!gstin && <GstinChooser boot={boot} title="Pick a GSTIN: the credit ledger is kept per GSTIN" onPick={shell.setGstin} />}
+      {!gstin && <GstinChooser boot={boot} noIsd title="Pick a GSTIN: the credit ledger is kept per GSTIN" onPick={shell.setGstin} />}
       {gstin && loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
       {gstin && !loaded.error && !data && <Message>Loading…</Message>}
       {gstin && data && (

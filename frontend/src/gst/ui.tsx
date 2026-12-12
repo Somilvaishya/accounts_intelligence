@@ -130,7 +130,16 @@ export function CountCard({ label, value, to, tone, caption }: { label: string; 
   );
 }
 
-export function GstinPicker({ boot, value, onChange }: { boot: Boot; value: string; onChange: (gstin: string) => void }) {
+/** An ISD registration on a page of GSTR-1 / GSTR-3B work: shown, not chosen. */
+const ISD_NOTE = "ISD: see the ISD page";
+const gstinOption = (g: Boot["gstins"][number], noIsd: boolean) => (
+  <option key={g.gstin} value={g.gstin} disabled={noIsd && !!g.isd}>
+    {g.state} · {g.gstin}{noIsd && g.isd ? ` · ${ISD_NOTE}` : ""}
+  </option>
+);
+
+/** `noIsd`: the page is about GSTR-1 / GSTR-3B work, which an ISD registration does not have. */
+export function GstinPicker({ boot, value, onChange, noIsd = false }: { boot: Boot; value: string; onChange: (gstin: string) => void; noIsd?: boolean }) {
   if (boot.gstins.length < 2) {
     const only = boot.gstins[0];
     return only ? <span className="text-sm text-ink-2">{only.state} · <span className="tabular-nums">{only.gstin}</span></span> : null;
@@ -138,7 +147,7 @@ export function GstinPicker({ boot, value, onChange }: { boot: Boot; value: stri
   return (
     <select className="field max-w-full" value={value} onChange={(e) => onChange(e.target.value)} aria-label="GSTIN">
       <option value="">Overall · {boot.gstins.length} GSTINs</option>
-      {boot.gstins.map((g) => <option key={g.gstin} value={g.gstin}>{g.state} · {g.gstin}</option>)}
+      {boot.gstins.map((g) => gstinOption(g, noIsd))}
     </select>
   );
 }
@@ -362,32 +371,32 @@ export function oneGstin(boot: Boot, gstin: string) {
 }
 
 /** The GSTIN picker of a page that needs one GSTIN (no "Overall"). */
-export function OneGstinPicker({ boot, value, onChange }: { boot: Boot; value: string; onChange: (gstin: string) => void }) {
-  if (boot.gstins.length < 2) return <GstinPicker boot={boot} value={value} onChange={onChange} />;
+export function OneGstinPicker({ boot, value, onChange, noIsd = false }: { boot: Boot; value: string; onChange: (gstin: string) => void; noIsd?: boolean }) {
+  if (boot.gstins.length < 2) return <GstinPicker boot={boot} value={value} onChange={onChange} noIsd={noIsd} />;
   return (
     <select className="field max-w-full" value={value} onChange={(e) => onChange(e.target.value)} aria-label="GSTIN">
       {!value && <option value="">Choose a GSTIN…</option>}
-      {boot.gstins.map((g) => <option key={g.gstin} value={g.gstin}>{g.state} · {g.gstin}</option>)}
+      {boot.gstins.map((g) => gstinOption(g, noIsd))}
     </select>
   );
 }
 
 /** "Pick a GSTIN": every GSTIN of the company as a card, with what `note` says about it. */
-export function GstinChooser({ boot, title, onPick, note }: {
-  boot: Boot; title: string; onPick: (gstin: string) => void; note?: (gstin: string) => ReactNode;
+export function GstinChooser({ boot, title, onPick, note, noIsd = false }: {
+  boot: Boot; title: string; onPick: (gstin: string) => void; note?: (gstin: string) => ReactNode; noIsd?: boolean;
 }) {
   return (
     <section className="card p-4">
       <h2 className="font-semibold tracking-tight">{title}</h2>
       <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
         {boot.gstins.map((g) => (
-          <button key={g.gstin} type="button" onClick={() => onPick(g.gstin)}
-            className="flex items-center justify-between gap-3 rounded-lg border border-line px-3 py-2.5 text-left transition-colors hover:border-accent/50 hover:bg-sunken">
+          <button key={g.gstin} type="button" onClick={() => onPick(g.gstin)} disabled={noIsd && !!g.isd} title={noIsd && g.isd ? ISD_NOTE : undefined}
+            className="flex items-center justify-between gap-3 rounded-lg border border-line px-3 py-2.5 text-left transition-colors enabled:hover:border-accent/50 enabled:hover:bg-sunken disabled:opacity-50">
             <span className="min-w-0">
               <span className="block font-medium">{g.state}</span>
               <span className="block text-xs tabular-nums text-ink-3">{g.gstin}</span>
             </span>
-            <span className="shrink-0 text-right text-xs">{note?.(g.gstin)}</span>
+            <span className="shrink-0 text-right text-xs">{noIsd && g.isd ? <span className="text-ink-3">{ISD_NOTE}</span> : note?.(g.gstin)}</span>
           </button>
         ))}
       </div>

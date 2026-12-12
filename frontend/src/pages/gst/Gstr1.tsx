@@ -40,7 +40,7 @@ export default function Gstr1() {
   return (
     <div className="space-y-5">
       <PageHead title="GSTR-1" caption="Sales as filed against the books, period by period. Open a period to see India Compliance's summary of both and the documents that differ.">
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
       </PageHead>
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">

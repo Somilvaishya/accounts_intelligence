@@ -81,7 +81,7 @@ export default function Ims() {
   return (
     <div className="space-y-5">
       <PageHead title="IMS & matching" caption="Decide each supplier document, upload the decisions to the portal, and match documents to bills.">
-        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
         {gstin && (
           <select className="field" value={period} onChange={(e) => set({ period: e.target.value })} aria-label="Period">
             <option value="">Every period</option>
@@ -90,7 +90,7 @@ export default function Ims() {
         )}
       </PageHead>
 
-      {!gstin && <GstinChooser boot={boot} title="Pick a GSTIN: IMS is decided and uploaded per GSTIN" onPick={shell.setGstin} />}
+      {!gstin && <GstinChooser boot={boot} noIsd title="Pick a GSTIN: IMS is decided and uploaded per GSTIN" onPick={shell.setGstin} />}
       {gstin && (
         <>
           <PortalBar shell={shell} boot={boot} gstin={gstin} session={same?.session_valid} toUpload={counts?.upload}

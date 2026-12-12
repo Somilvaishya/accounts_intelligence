@@ -14,6 +14,8 @@ export interface GstinRef {
   gstin: string;
   /** The state's name, such as "Uttar Pradesh". */
   state: string;
+  /** An Input Service Distributor registration: it files only GSTR-6 (the ISD page), no GSTR-1 / GSTR-3B. */
+  isd?: boolean;
 }
 
 export interface Boot {
@@ -548,6 +550,14 @@ export interface DueVsPaid {
   state: "ok" | "short" | "cannot compute" | "na";
   /** Why it cannot be worked out; on the late fee also a late GSTR-1's note, whatever the state. */
   why: string | null;
+  /** Interest: what this return and the ones filed after it paid against it, per head. */
+  settled?: Heads | null;
+  /** Interest: the GSTR-3B periods that paid it. */
+  settled_in?: string[];
+  /** Interest: a GSTR-3B was filed after this one (where the portal puts a late return's interest). */
+  later_filed?: boolean;
+  /** Interest: such as a quarterly filer's PMT-06 deposits not being known. */
+  note?: string | null;
   /** Late fee only: the GSTR-1 of the period filed late (levied with the next GSTR-3B). */
   gstr1?: { source: string; period: string; filing_date: string; due_date: string; days_late: number; due: Heads | null; why: string | null; note: string } | null;
 }

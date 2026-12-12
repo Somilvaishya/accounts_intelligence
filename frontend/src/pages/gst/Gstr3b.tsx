@@ -16,7 +16,7 @@ import {
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
   BADGE, DUE_LABEL, DUE_TONE, GSTR3B_TONE, HEAD_LABEL, HELP, PAGE_LABEL, TABLE_LABEL, TABLE_STATE_LABEL, TABLE_TONE, amount, byPeriod, count,
-  humanize, periodLabel, placeOfSupply, rupees, taxOf, zeroHeads,
+  humanize, periodLabel, placeOfSupply, rupees, taxOf, zeroHeads, type Tone,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodedText, StatusUnknownHint } from "../../gst/hints";
@@ -58,7 +58,7 @@ export default function Gstr3b() {
   return (
     <div className="space-y-5">
       <PageHead title="GSTR-3B" caption="Every table of each GSTR-3B against the books, how late it was filed, and interest and late fee due against paid. Open a period for its tables, or for an open one, the figures to file.">
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
       </PageHead>
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
@@ -155,6 +155,17 @@ function TableChip({ label, state, title }: { label: string; state: string; titl
 /** Interest or late fee as one amount: the sum of its heads. */
 const total = (x: Heads | null | undefined) => (x == null ? null : taxOf(x));
 
+/** Interest is paid by this return and the ones filed after it (settled); the late fee by its own return. */
+const paidOf = (v: DueVsPaid) => v.settled ?? v.paid;
+
+/** Interest short with no GSTR-3B filed after it is paid in the next one: amber, not an error; a quarterly filer's
+ * interest is the most it can be (PMT-06 deposits not known): amber too. */
+function dueBadge(v: DueVsPaid): [Tone, string] {
+  if (v.state === "short" && v.later_filed === false) return ["warn", "pay in the next return"];
+  if (v.state === "short" && v.note) return ["warn", "short at most"];
+  return [DUE_TONE[v.state] ?? "muted", DUE_LABEL[v.state] ?? v.state];
+}
+
 function DueCell({ value, filed }: { value: DueVsPaid | null; filed: boolean }) {
   if (!filed || !value) return <span className="text-ink-3">—</span>;
   if (value.state === "na") {
@@ -165,13 +176,13 @@ function DueCell({ value, filed }: { value: DueVsPaid | null; filed: boolean }) 
     );
   }
   const due = total(value.due);
-  const paid = total(value.paid);
-  const tone = DUE_TONE[value.state] ?? "muted";
+  const paid = total(paidOf(value));
+  const [tone, label] = dueBadge(value);
   const text = { good: "", warn: "text-amber-700 dark:text-amber-400", bad: "font-semibold text-rose-700 dark:text-rose-400", explained: "", muted: "text-ink-3" }[tone];
   return (
-    <div className={`whitespace-nowrap tabular-nums ${text}`} title={humanize(value.why) || DUE_LABEL[value.state]}>
+    <div className={`whitespace-nowrap tabular-nums ${text}`} title={humanize(value.why || value.note) || label}>
       {due == null ? "—" : rupees(due)} · {paid == null ? "—" : rupees(paid)}
-      <div className="text-[11px] font-normal text-ink-3">{DUE_LABEL[value.state] ?? value.state}{value.gstr1 ? " · GSTR-1 late" : ""}</div>
+      <div className="text-[11px] font-normal text-ink-3">{label}{value.gstr1 ? " · GSTR-1 late" : ""}</div>
     </div>
   );
 }
@@ -359,7 +370,8 @@ function TablesView({ period: p, keys, canHand, onHand }: { period: Gstr3bPeriod
 function InterestCard({ period: p }: { period: Gstr3bPeriod }) {
   const row = (label: string, v: DueVsPaid | null) => {
     const due = v?.due;
-    const paid = v?.paid;
+    const paid = v ? paidOf(v) : null;
+    const [tone, state] = v ? dueBadge(v) : ["muted" as Tone, ""];
     const heads = (x: Heads | null | undefined) => (x ? HEADS.filter((h) => x[h]).map((h) => `${HEAD_LABEL[h]} ${amount(x[h])}`).join(" · ") : "");
     return (
       <div className="min-w-0">
@@ -371,8 +383,17 @@ function InterestCard({ period: p }: { period: Gstr3bPeriod }) {
               <span className="text-xs text-ink-3">due</span>
               <span className="font-semibold tabular-nums">{total(paid) == null ? "—" : rupees(total(paid))}</span>
               <span className="text-xs text-ink-3">paid</span>
-              <Badge tone={DUE_TONE[v.state] ?? "muted"}>{DUE_LABEL[v.state] ?? v.state}</Badge>
+              <Badge tone={tone}>{state}</Badge>
             </div>
+            {!!v.settled_in?.length && (
+              <p className="mt-0.5 text-xs text-ink-2">Paid against it in GSTR-3B {v.settled_in.map(periodLabel).join(", ")}.</p>
+            )}
+            {v.state === "short" && v.later_filed === false && (
+              <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">
+                No GSTR-3B is filed after this one yet: pay it with the next GSTR-3B (the portal puts it in 5.1).
+              </p>
+            )}
+            {v.note && <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">{humanize(v.note)}</p>}
             {v.why && v.why !== v.gstr1?.note && <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">{humanize(v.why)}</p>}
             {v.gstr1?.note && <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">{humanize(v.gstr1.note)}</p>}
             {(heads(due) || heads(paid)) && <div className="mt-0.5 text-[11px] tabular-nums text-ink-3">{heads(due) && `due ${heads(due)}`}{heads(paid) && ` · paid ${heads(paid)}`}</div>}
@@ -396,8 +417,8 @@ function InterestCard({ period: p }: { period: Gstr3bPeriod }) {
       </div>
       <p className="text-xs text-ink-3">
         Interest: 18% a year on the tax paid in cash, for each day after the due date (Section 50). Late fee: ₹25 CGST +
-        ₹25 SGST a day, ₹10 + ₹10 for a nil return, capped by turnover (Section 47). Paid is what 6.1 (or 5.1) of the
-        filed return shows.
+        ₹25 SGST a day, ₹10 + ₹10 for a nil return, capped by turnover (Section 47). Interest paid: what this return and
+        the GSTR-3Bs filed after it paid against it (6.1, or 5.1); late fee paid: what this return shows.
       </p>
     </section>
   );

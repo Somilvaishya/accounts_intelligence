@@ -46,7 +46,7 @@ export default function Portal() {
   return (
     <div className="space-y-5">
       <PageHead title="Portal data" caption={<>What has arrived from the GST portal, month by month · pulls from the portal are {pullsOn(boot) ? "on" : "off"}</>}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
         <PeriodChip filter={only} />
       </PageHead>
 

@@ -149,7 +149,7 @@ export default function Claims() {
   return (
     <div className="space-y-5">
       <PageHead title="Claims" caption={<>{tabCaption(tab)} · {rangeLabel(boot, range)}</>}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
         <PeriodPicker boot={boot} value={range} onChange={shell.setRange} />
         {period && (
           <FilterChip onClear={() => set({ period: "" })} title={`Show every ${TAB_LABEL[tab].toLowerCase()} bill`}>

@@ -11,7 +11,7 @@ import {
 } from "./api";
 import { ConfirmDialog, readyBoot } from "./actions";
 import {
-  HEAD_LABEL, PERIOD_TONE, addHeads, amount, bills, count, humanize, parseJson, periodLabel, rupees, taxOf, zeroHeads,
+  HEAD_LABEL, PERIOD_TONE, periodStatusLabel, addHeads, amount, bills, count, humanize, parseJson, periodLabel, rupees, taxOf, zeroHeads,
 } from "./format";
 import type { GstShell } from "./GstLayout";
 import { HeadsTable, LABEL_4A, LABEL_4B, type Line } from "./Table4";
@@ -32,7 +32,7 @@ export default function TieOut({ period: p, shell }: { period: FiledPeriod; shel
   return (
     <div>
       <div className="flex flex-wrap items-center gap-2 px-4 pt-4 text-xs text-ink-3">
-        <Badge tone={PERIOD_TONE[p.status] ?? "muted"}>Table 4: {p.status}</Badge>
+        <Badge tone={PERIOD_TONE[p.status] ?? "muted"}>Table 4: {periodStatusLabel(p.status)}</Badge>
         {!!p.locked && <span className="inline-flex items-center gap-1"><Icon name="lock" className="h-3.5 w-3.5" /> locked: no claim moves into or out of it</span>}
         {p.source && <span>filed figures: {p.source === "Manual" ? "entered by hand" : p.source}</span>}
         {diff && p.status !== "Tied" && (

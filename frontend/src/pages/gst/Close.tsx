@@ -74,7 +74,7 @@ export default function Close() {
   return (
     <div className="space-y-5">
       <PageHead title="Month close" caption="Every step of closing a GSTR-3B period, in order. Work from the top: a step's button opens the screen that does it.">
-        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
         {gstin && asked && (
           <PeriodSelect value={fresh && data ? data.period : asked} periods={data?.periods ?? []} quarterly={!!data?.quarterly} onChange={setPeriod} />
         )}
@@ -103,7 +103,7 @@ function Chooser({ shell, boot }: { shell: GstShell; boot: ReadyBoot }) {
   const next = useLoad(() => whenBoot(shell, () => getNextActions()), `all|${shell.version}`);
   const left = (g: string) => next.data?.filter((a) => a.gstin === g).length;
   return (
-    <GstinChooser boot={boot} title="Pick a GSTIN to close its period" onPick={shell.setGstin}
+    <GstinChooser boot={boot} noIsd title="Pick a GSTIN to close its period" onPick={shell.setGstin}
       note={(g) => {
         const n = left(g);
         if (n === undefined) return next.error ? null : <span className="text-ink-3">…</span>;

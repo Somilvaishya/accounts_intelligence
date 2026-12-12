@@ -94,14 +94,14 @@ export default function Annual() {
   return (
     <div className="space-y-5">
       <PageHead title="Annual (GSTR-9 / 9C)" caption="The year's annual return built from what was filed and claimed, and the books reconciled with it. Each line says where it comes from.">
-        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
+        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
         <select className="field" value={fy} aria-label="Financial year"
           onChange={(e) => setParams((p) => { const n = new URLSearchParams(p); n.set("fy", e.target.value); return n; }, { replace: true })}>
           {years.map((y) => <option key={y.key} value={y.key}>{y.label}</option>)}
         </select>
       </PageHead>
 
-      {!gstin && <GstinChooser boot={boot} title="Pick a GSTIN: the annual return is filed per GSTIN" onPick={shell.setGstin} />}
+      {!gstin && <GstinChooser boot={boot} noIsd title="Pick a GSTIN: the annual return is filed per GSTIN" onPick={shell.setGstin} />}
       {gstin && (
         <>
           <div className="flex flex-wrap items-center gap-2">
