@@ -42,3 +42,17 @@ Setting `gst_autopilot` (Check, default 1, Accounts Intelligence Settings). A sc
 - [ ] H home + compare (test2.localhost), with tests that home's compare figures equal the existing pages' figures and needs_you counts equal the issues behind them.
 - [ ] F frontend three screens + menu.
 - [ ] Coordinator: suite on all sites, fresh review, GGIL read-only check (autopilot run with portal calls and writes blocked: dry-run report of what it would do), push development and Somil's main.
+
+## Owner additions and research (2026-12-12)
+
+Owner: "make sure flow is standard and tight, filtration process is simple, supplier wise, reversal wise or whatever, research … best single dashboard system, clear cut, no need for tds in gst system, we'll create IT and TDS system".
+
+- **TDS / TCS removed from the GST system** (area tdstcs, T1, T2, D13, its page, settings table) — a separate IT & TDS system will be built. Removal after round-5 agents land.
+- **Adopted from a survey of Clear (ClearTax), Tally Prime, Zoho Books, Sovos, Masters India, Cygnet, Suvit, India Compliance:**
+  1. Home buckets in action order: Claimable now · Claimable after fix · IMS pending · Missing in 2B · Missing in books · Reversed / ineligible (count, taxable, ITC; click → filtered Compare), a header strip (period, 2B generated, IMS not pushed, 3B filed, due) and alert banners (2B stale, 3B ITC > 2B — DRC-01C risk, changed after action, due soon).
+  2. One status vocabulary everywhere: matched, probable, mismatch, missing_in_2b, missing_in_books, period_mismatch, amended, ims_rejected; per row `match_rule` (irn → exact → normalised number → tolerance → manual) and `mismatch_fields`.
+  3. Suggested IMS action per row (exact → Accept, done by autopilot; mismatch / probable / missing in books → Pending; never Reject), one "apply suggested to rows shown", local vs portal state always visible.
+  4. Supplier view (books ITC, 2B ITC, difference, missing counts, open IMS actions, GSTR-1/3B filed, last follow-up) with one action: email the supplier its missing-in-2B list (`api.supplier_followup`, logged).
+  5. Reversals split permanent (Rule 42/43, 17(5) → 4B(1)) vs temporary (Rule 37, 37A on its own rows → 4B(2), reclaimable); Rule 37 ageing warning at 150–179 days, due at 180+.
+  6. Presets: Claimable · Needs fix · Follow up · Reversal due.
+  - Avoid: too many status rows, two names for one bucket, an "Accept" that hides whether it reached the portal, Excel as the main path, hidden tolerances.
