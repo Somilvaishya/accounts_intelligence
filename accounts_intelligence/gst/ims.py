@@ -40,7 +40,8 @@ def _doc(row) -> str:
 
 
 def _months(gstin: str, period: str | None) -> list[str] | None:
-	"""The months a GSTR-3B period covers (a quarter for a quarterly filer), or None for no filter."""
+	"""The months a GSTR-3B period covers (a quarter for a quarterly filer), or None for no filter. A document is of
+	one of them by compare.portal_period."""
 	if not periods.is_valid(period):
 		return None
 	return tieout.months(gstin, periods.return_period(gstin, period))
@@ -64,19 +65,22 @@ def _view(row, view) -> bool:
 
 
 def rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
-	"""IMS documents of the GSTIN (of the period, by GSTR-2B or supplier return period), with counts per view
-	and whether the GSTIN has a portal session (upload and download need one)."""
+	"""IMS documents of the GSTIN (of the period: each document of one month, its GSTR-2B period once in a GSTR-2B,
+	else its supplier's return period — compare.portal_period, as Home and Compare), with counts per view and whether
+	the GSTIN has a portal session (upload and download need one)."""
+	from accounts_intelligence.gst import compare
+
 	if view not in VIEWS:
 		frappe.throw(_("{0} is not an IMS view.").format(view))
 	months = _months(gstin, period)
 	found = frappe.get_all(
 		INWARD,
 		filters={"company_gstin": gstin, "is_downloaded_from_ims": 1},
-		fields=FIELDS,
+		fields=[*FIELDS, "is_downloaded_from_2b"],
 		order_by="bill_date desc, name",
 	)
 	if months:
-		found = [r for r in found if r.return_period_2b in months or r.sup_return_period in months]
+		found = [r for r in found if compare.portal_period(r) in months]
 	status = _bill_status(found)
 	refusals = _refusals(gstin, found, "Accepted")
 	result = []
