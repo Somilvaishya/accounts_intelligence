@@ -274,7 +274,7 @@ class TestBook(Rule37Case):
 		self.assertIn("reversals", pages)
 		frappe.get_doc("Journal Entry", self.book(bill)["journal_entry"]).submit()
 		step = next(s for s in close.steps(COMPANY_GSTIN, "112026")["steps"] if s["key"] == "claims")
-		self.assertIn("No reversal to book", step["detail"])
+		self.assertIn("no reversal to book", step["detail"])
 
 	def test_booking_needs_the_claim_roles(self):
 		from accounts_intelligence.tests.test_gst_api import _user

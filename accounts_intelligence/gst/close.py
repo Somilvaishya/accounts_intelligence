@@ -173,8 +173,9 @@ def ims_step(ctx):
 def claims_step(ctx):
 	"""Bills ready for the period, and bills missed in a filed return whose late claim goes into the period. A
 	missed bill counts only there, never in the filed period too: one count everywhere. Reversals to book are the
-	period's due rows of the Reversals page (_reversals, each counted in the period it is due in); with nothing to
-	claim, the main link is the Reversals page, else it is in links."""
+	due rows of the Reversals page (_reversals), each counted in the period book_reversal books it in: the one it is due
+	in, or the first open return after it when that one is filed or locked. The detail leads with what is left; with
+	nothing to claim, the main link is the Reversals page, else it is in links."""
 	ready = [r for r in ctx.unclaimed if r["ready_kind"] == "open" and r["ready_for"] == ctx.period]
 	missed = [
 		r
@@ -184,18 +185,22 @@ def claims_step(ctx):
 	reversals = [i for i in ctx.get("reversals") or [] if i["period"] == ctx.period]
 	claims = len(ready) + len(missed)
 	count = claims + len(reversals)
-	if not claims:
-		detail = "Every bill ready for the period is claimed."
-	else:
-		detail = (
-			f"{_plural(len(ready), 'bill')} ready to claim; "
-			f"{_plural(len(missed), 'bill')} missed in a filed return to claim late."
-		)
+	left, done = [], []
+	if ready:
+		left.append(f"{_plural(len(ready), 'bill')} ready to claim")
+	if missed:
+		left.append(f"{_plural(len(missed), 'bill')} missed in a filed return to claim late")
 	if reversals:
 		codes = ", ".join(sorted({i["code"] for i in reversals}))
-		detail += f" {_plural(len(reversals), 'reversal')} to book ({codes})."
-	else:
-		detail += " No reversal to book."
+		earlier = sorted({i["due"] for i in reversals if i["due"] != ctx.period}, key=periods.key)
+		due = f", due in {_span(earlier)}" if earlier else ""
+		left.append(f"{_plural(len(reversals), 'reversal')} to book ({codes}{due})")
+	if not claims:
+		done.append("every ready bill is claimed")
+	if not reversals:
+		done.append("no reversal to book")
+	detail = "; ".join(left + done)
+	detail = detail[0].upper() + detail[1:] + "."
 	own = {"gstin": ctx.gstin, "period": ctx.period}
 	# every part that has any, each with its count: ready and missed (the tab's range: bills posted up to the period,
 	# a bill ready for it may be posted earlier; the page narrows Ready and Missed to the period itself), reversals
@@ -488,21 +493,40 @@ def gstr3b_data(gstin: str) -> dict:
 
 
 def _reversals(gstin: str, found: list[dict]) -> list[dict]:
-	"""The reversals to book of the GSTIN, each {code, period}, as the Reversals page lists its due rows (view.due_counts):
-	the reversal issues that are a reversal to book (V1, V3 not reclaimed, V4 short; explained or not: an explanation
-	books nothing) and the Rules 42 / 43 register rows still in draft. A V4 that cannot be worked out (no common credit
-	marked) is not a reversal to book."""
+	"""The reversals to book of the GSTIN, each {code, due, period}, as the Reversals page lists its due rows
+	(view.due_counts): the reversal issues that are a reversal to book (V1, V3 not reclaimed, V4 short; explained or not:
+	an explanation books nothing) and the Rules 42 / 43 register rows still in draft. A V4 that cannot be worked out (no
+	common credit marked) is not a reversal to book. "due" is the period it is due in; "period" the one it is booked in
+	(book_reversal): the due period, or when that return is filed or locked the first open one after it."""
 	from accounts_intelligence.gst.reversal import DOCTYPE, DRAFT, RULE_42, RULE_43
 
-	due = [{"code": i["code"], "period": i["period"]} for i in found if i["area"] == "reversal" and i.get("reversal_due")]
+	due = [i["period"] for i in found if i["area"] == "reversal" and i.get("reversal_due")]
+	codes = [i["code"] for i in found if i["area"] == "reversal" and i.get("reversal_due")]
 	for row in frappe.get_all(
 		DOCTYPE,
 		filters={"gstin": gstin, "rule": ["in", [RULE_42, RULE_43]], "status": DRAFT},
 		fields=["due_period"],
 	):
 		if periods.is_valid(row.due_period):
-			due.append({"code": "V4", "period": row.due_period})
-	return due
+			due.append(row.due_period)
+			codes.append("V4")
+	return [{"code": code, "due": period, "period": booked_in(gstin, period)} for code, period in zip(codes, due)]
+
+
+def booked_in(gstin: str, period: str) -> str:
+	"""The period a reversal due in period is booked in (book_reversal's default): the first GSTR-3B period from it that
+	is neither filed nor locked, up to the open return; the period itself when there is none."""
+	from accounts_intelligence.gst.reversal import book
+
+	if not periods.is_valid(period):
+		return period
+	latest = periods.return_period(gstin, periods.latest_open_period())
+	found = periods.return_period(gstin, period)
+	while periods.key(found) <= periods.key(latest):
+		if book._period_refusal(gstin, found) is None:
+			return found
+		found = periods.return_period(gstin, periods.shift(found, 1))
+	return period
 
 
 def _other(gstin: str) -> dict:

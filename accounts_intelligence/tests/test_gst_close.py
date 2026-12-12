@@ -406,6 +406,29 @@ class TestCloseCounts(GSTTestCase):
 		self.assertIn("1 reversal to book (V1)", step["detail"])
 
 
+	def test_a_reversal_due_in_a_filed_return_counts_where_it_can_be_booked(self):
+		"""Round 3, B7 (GGIL: filed April showed "13 reversals to book"): a reversal due in a filed or locked return is
+		booked in the first open return after it (book_reversal), and counts there, not in the filed period."""
+		from accounts_intelligence.gst import reversal
+
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "return_period": "042026",
+			 "filing_status": "Filed", "acknowledgement_number": "AA042026"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		due = {"code": "V1", "area": "reversal", "severity": "red", "gstin": COMPANY_GSTIN, "period": "042026",
+			   "message": "V1", "action": "V1", "reversal_due": True, "reference_doctype": "Purchase Invoice",
+			   "reference_name": "PINV-V1"}  # fmt: skip
+		with patch.object(reversal, "issue_sources", return_value=[lambda gstin=None, today=None: [due]]):
+			april, may = self.step("claims", "042026"), self.step("claims", "052026")
+			actions = close.next_actions(COMPANY_GSTIN)
+		self.assertNotIn("reversal to book (", april["detail"])
+		self.assertEqual(april["count"], 0)
+		self.assertTrue(may["detail"].startswith("1 reversal to book (V1, due in Apr 2026)"), may["detail"])
+		self.assertEqual(may["link"]["page"], "reversals")
+		claims = [a for a in actions if a["key"] == "claims"]
+		self.assertEqual([a["periods"] for a in claims], [["052026"]])
+
+
 class TestNoDocument(GSTTestCase):
 	"""Round 2 review, counts c: "bills with no supplier document" is one predicate, a field on every Claims row
 	(no_document), that close step 4 counts and its link filters by (nodoc=1)."""
@@ -473,7 +496,7 @@ class TestStepParts(GSTTestCase):
 	def test_claims_step_links_ready_missed_and_reversals_with_counts(self):
 		ready = {"ready_kind": "open", "ready_for": "102026", "late_ok": False, "late_period": None}
 		missed = {"ready_kind": "filed", "ready_for": "092026", "late_ok": True, "late_period": "102026"}
-		step = close.claims_step(self.ctx(unclaimed=[ready, missed, missed], reversals=[{"code": "V1", "period": "102026"}]))
+		step = close.claims_step(self.ctx(unclaimed=[ready, missed, missed], reversals=[{"code": "V1", "due": "102026", "period": "102026"}]))
 		parts = {(l["page"], l["params"].get("tab") or l["params"].get("state")): (l["count"], l["params"]) for l in step["links"]}
 		self.assertEqual(parts[("claims", "missed")][0], 2)
 		self.assertEqual(parts[("claims", "missed")][1]["to"], "102026")
