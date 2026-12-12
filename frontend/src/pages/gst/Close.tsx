@@ -157,6 +157,29 @@ const CIRCLE: Record<CloseStep["state"], string> = {
   na: "bg-sunken text-ink-3",
 };
 
+/** Two links to the same screen with the same query: a step's part that repeats its main link gets no button of its
+ * own, its count goes on the main one. */
+const paramsKey = (params: PageLink["params"]) =>
+  JSON.stringify(Object.entries(params ?? {}).filter(([, v]) => v != null && v !== "").map(([k, v]) => [k, String(v)]).sort());
+const sameLink = (a: PageLink, b: PageLink) => a.page === b.page && paramsKey(a.params) === paramsKey(b.params);
+const mainCount = (s: CloseStep) => (s.link ? s.links?.find((l) => sameLink(l, s.link!))?.count : undefined);
+
+/** "115 documents to decide" with its count 115 → "Documents to decide": the count shows beside it. */
+function partLabel(l: { label: string; count?: number }) {
+  const text = humanize(l.label);
+  if (l.count == null || !text.startsWith(`${l.count} `)) return text;
+  const rest = text.slice(String(l.count).length + 1);
+  return rest.charAt(0).toUpperCase() + rest.slice(1);
+}
+
+function Pill({ value, light = false }: { value: number; light?: boolean }) {
+  return (
+    <span className={`min-w-[1.25rem] rounded-full px-1.5 text-center text-[11px] font-semibold tabular-nums ${light ? "bg-white/25" : "bg-black/5 dark:bg-white/10"}`}>
+      {count(value)}
+    </span>
+  );
+}
+
 /** Pages that narrow their rows to the `period` of the step that opened them; `quarter=1` tells them a quarterly
  * filer's period is the whole quarter. */
 const PERIOD_PAGES = new Set<string>(["reversals", "jobwork", "isd", "tdstcs", "suppliers"]);
@@ -194,12 +217,15 @@ function Stepper({ steps, shell, quarterly }: { steps: CloseStep[]; shell: GstSh
                   <div className="flex flex-wrap items-center gap-2">
                     {s.link && (
                       <Link className={isNext ? "btn-primary" : "btn"} to={to(s.link)}>
-                        {s.state === "done" ? "View in" : "Open"} {PAGE_LABEL[s.link.page] ?? s.link.page} <Icon name="arrowRight" className="h-3.5 w-3.5" />
+                        {s.state === "done" ? "View in" : "Open"} {PAGE_LABEL[s.link.page] ?? s.link.page}
+                        {/* The part the main link opens, when the step has several: its count on the button. */}
+                        {mainCount(s) != null && <Pill value={mainCount(s)!} light={isNext} />}
+                        <Icon name="arrowRight" className="h-3.5 w-3.5" />
                       </Link>
                     )}
-                    {s.links?.map((l) => (
+                    {s.links?.filter((l) => !(s.link && sameLink(l, s.link))).map((l) => (
                       <Link key={`${l.page}|${l.label}`} className="btn" to={to(l)}>
-                        {humanize(l.label)} <Icon name="arrowRight" className="h-3.5 w-3.5" />
+                        {partLabel(l)} {l.count != null && <Pill value={l.count} />} <Icon name="arrowRight" className="h-3.5 w-3.5" />
                       </Link>
                     ))}
                   </div>

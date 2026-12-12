@@ -134,6 +134,9 @@ export interface Row extends Heads {
   /** A bill whose chain needs a supplier document and has none linked (false on Portal only rows): what Month
    * close counts as "with no supplier document" and Claims shows with nodoc=1. */
   no_document?: boolean;
+  /** Portal only rows: the document came through IMS. False: GSTR-2B only (imports, ISD and the like), what Month
+   * close counts as "not in IMS" and Claims shows with notims=1. */
+  in_ims?: boolean;
 }
 
 export interface ClaimsResult {
@@ -307,7 +310,8 @@ export interface CloseStep {
   detail: string | null;
   link: PageLink | null;
   /** More screens the step's work is on, each with its own button. */
-  links?: (PageLink & { label: string })[];
+  /** Each part of the step's count that has any, with its own count; one may be the main link again. */
+  links?: (PageLink & { label: string; count?: number })[];
 }
 
 export interface CloseSteps {
@@ -752,6 +756,8 @@ export interface SupplierRow {
   /** The GSTR-3B periods of its bills from a cancelled GSTIN (A1, red or amber), oldest first: the periods Month
    * close counts them in. */
   periods?: string[];
+  /** Its bills from a cancelled GSTIN per GSTR-3B period: what Month close counts for the period. */
+  bills_by_period?: Record<string, number>;
 }
 
 export interface Suppliers {

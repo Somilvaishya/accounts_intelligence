@@ -11,7 +11,7 @@ import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
 import { count, deskUrl, humanize, type Tone } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
-import { Badge, GstinPicker, PageHead, PeriodChip, usePeriodFilter } from "../../gst/ui";
+import { Badge, GstinPicker, PageHead, PeriodChip, usePeriodFilter, type PeriodFilter } from "../../gst/ui";
 
 /** A problem: a bill on a cancelled GSTIN (or one that cannot be told), or a count GSTR-2A found. "Not known" is not
  * a problem found. */
@@ -29,8 +29,9 @@ export default function Suppliers() {
   const only = usePeriodFilter();
   const loaded = useLoad(() => whenBoot(shell, () => getSuppliers(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
   const all = useMemo(() => (loaded.data?.rows ?? []).filter((r) => !only.period || (r.periods ?? []).some(only.has)), [loaded.data, only.period, only.has]);
+  // With a period, Bills is the period's bills from a cancelled GSTIN: the number Month close counts.
+  const columns = useMemo(() => supplierColumns(only.period ? only : null), [only.period, only.label, only.has]);
   const rows = useMemo(() => (problems ? all.filter(troubled) : all), [all, problems]);
-  const columns = useMemo(() => supplierColumns(), []);
   const search = useCallback((r: SupplierRow) => `${r.supplier_gstin} ${r.supplier ?? ""} ${r.state}`, []);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
@@ -55,7 +56,11 @@ export default function Suppliers() {
         </section>
       )}
       {loaded.data?.source && <p className="text-xs text-ink-3">From: {humanize(loaded.data.source)}.</p>}
-      {only.period && <p className="-mt-3 text-xs text-ink-3">Only suppliers with a bill of {only.label} from a cancelled GSTIN; the counts in the table are of every period.</p>}
+      {only.period && (
+        <p className="-mt-3 text-xs text-ink-3">
+          Only suppliers with a bill of {only.label} from a cancelled GSTIN. Bills counts those bills; the other counts are of every period.
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Show">
         <button aria-pressed={!problems} className={chip(!problems)} onClick={() => setParams((p) => { const n = new URLSearchParams(p); n.delete("show"); return n; }, { replace: true })}>
@@ -89,7 +94,11 @@ const knownTotal = (rows: SupplierRow[], of: (r: SupplierRow) => number | null) 
 const known = (n: number | null) => (n == null ? <span className="text-xs text-amber-700 dark:text-amber-400">not known</span>
   : <span className={n ? "font-semibold text-rose-700 dark:text-rose-400" : "text-ink-3"}>{count(n)}</span>);
 
-function supplierColumns(): Column<SupplierRow>[] {
+/** A supplier's bills from a cancelled GSTIN in the period. */
+const periodBills = (r: SupplierRow, only: PeriodFilter) =>
+  Object.entries(r.bills_by_period ?? {}).reduce((t, [p, n]) => t + (only.has(p) ? n : 0), 0);
+
+function supplierColumns(only: PeriodFilter | null): Column<SupplierRow>[] {
   return [
     {
       key: "supplier", label: "Supplier", value: (r) => `${r.supplier ?? ""} ${r.supplier_gstin}`, csv: (r) => r.supplier,
@@ -103,7 +112,13 @@ function supplierColumns(): Column<SupplierRow>[] {
       ),
     },
     { key: "supplier_gstin", label: "Supplier GSTIN", value: (r) => r.supplier_gstin, hidden: true },
-    { key: "bills", label: "Bills", amount: true, value: (r) => r.bills, render: (r) => <span className="tabular-nums">{count(r.bills)}</span>, total: (rows) => count(sum(rows, (r) => r.bills)) },
+    only
+      ? {
+        key: "bills", label: `Bills · ${only.label}`, amount: true, value: (r) => periodBills(r, only),
+        render: (r) => <span className="font-semibold tabular-nums text-rose-700 dark:text-rose-400">{count(periodBills(r, only))}</span>,
+        total: (rows) => count(sum(rows, (r) => periodBills(r, only))),
+      }
+      : { key: "bills", label: "Bills", amount: true, value: (r) => r.bills, render: (r) => <span className="tabular-nums">{count(r.bills)}</span>, total: (rows) => count(sum(rows, (r) => r.bills)) },
     { key: "claimed_tax", label: "Claimed tax", amount: true, value: (r) => r.claimed_tax, render: (r) => <Amount value={r.claimed_tax} /> },
     {
       key: "cancelled_on", label: "GSTIN cancelled on", value: (r) => r.cancelled_on ?? "",

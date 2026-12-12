@@ -11,7 +11,7 @@ import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
 import { RULES, amount, deskUrl, humanize, periodLabel, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, GstinPicker, PageHead, PeriodChip, Tabs, usePeriodFilter } from "../../gst/ui";
+import { Badge, FilterChip, GstinPicker, PageHead, PeriodChip, Tabs, usePeriodFilter } from "../../gst/ui";
 
 const TAB_LABEL: Record<SalesCode, string> = {
   E1: "E-invoice missing",
@@ -44,14 +44,17 @@ export default function Sales() {
   // Opened from a month close step: the documents of that GSTR-3B period only, tab counts too.
   const only = usePeriodFilter();
   const loaded = useLoad(() => whenBoot(shell, () => getSalesChecks(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
-  const all = useMemo(() => (loaded.data?.rows ?? []).filter((r) => only.has(r.period)), [loaded.data, only.has]);
+  // Explained documents are hidden unless asked for: what is left is what Month close counts.
+  const withExplained = params.get("explained") === "1";
+  const inPeriod = useMemo(() => (loaded.data?.rows ?? []).filter((r) => only.has(r.period)), [loaded.data, only.has]);
+  const explained = inPeriod.filter((r) => r.explained).length;
+  const all = useMemo(() => (withExplained ? inPeriod : inPeriod.filter((r) => !r.explained)), [inPeriod, withExplained]);
   const counts = useMemo(() => {
     if (!loaded.data) return undefined;
-    if (!only.period) return loaded.data.counts;
     const found: Partial<Record<SalesCode, number>> = {};
     for (const r of all) found[r.code as SalesCode] = (found[r.code as SalesCode] ?? 0) + 1;
     return found;
-  }, [loaded.data, all, only.period]);
+  }, [loaded.data, all]);
   // The tab asked for; else the first with something in it.
   const tab: SalesCode = (SALES_CODES as readonly string[]).includes(asked) ? (asked as SalesCode)
     : SALES_CODES.find((c) => (counts?.[c] ?? 0) > 0) ?? "E1";
@@ -77,6 +80,12 @@ export default function Sales() {
       <PageHead title="Invoices & HSN" caption="Sales documents that a check finds wrong: e-invoice, e-way bill and HSN, with what to do about each.">
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
         <PeriodChip filter={only} />
+        {explained > 0 && (
+          <FilterChip onClear={() => set({ explained: withExplained ? "" : "1" })} action={withExplained ? "hide" : "show"}
+            title={withExplained ? "Hide the explained documents" : "Show the explained documents too"}>
+            Explained: {explained}
+          </FilterChip>
+        )}
       </PageHead>
 
       <Tabs label="Checks" wrap value={tab} onChange={(t) => set({ tab: t, rule: "", code: "" })}
@@ -88,7 +97,7 @@ export default function Sales() {
       {loaded.data && (
         <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`} role="tabpanel" aria-label={TAB_LABEL[tab]}>
           <DataTable rows={rows} columns={columns} rowKey={(r) => `${r.code}|${r.reference_doctype}|${r.reference_name}|${r.period}`} search={search}
-            searchPlaceholder="Invoice, customer, message" csvName={`gst-sales-${tab}${gstin ? `-${gstin}` : ""}${only.period ? `-${only.period}` : ""}.csv`} resetKey={`${tab}|${only.label}`}
+            searchPlaceholder="Invoice, customer, message" csvName={`gst-sales-${tab}${gstin ? `-${gstin}` : ""}${only.period ? `-${only.period}` : ""}.csv`} resetKey={`${tab}|${only.label}|${withExplained}`}
             toolbar={<IssuesLink shell={shell} gstin={gstin} />} empty={`Nothing here: no ${TAB_LABEL[tab].toLowerCase()}${only.period ? ` in ${only.label}` : ""}.`} minWidth="1050px"
             actions={boot.can_explain ? (r) => (r.explained && r.review
               ? <button className="btn h-7 px-2 text-xs" onClick={() => setDialog({ kind: "reopen", item: r })}>Reopen</button>

@@ -105,6 +105,8 @@ export default function Claims() {
   const period = tab === "ready" || tab === "missed" ? params.get("period") ?? "" : "";
   // Month close's "bills with no supplier document": the bills whose chain needs one and has none linked.
   const nodoc = params.get("nodoc") === "1";
+  // Month close's "GSTR-2B documents not in IMS": Portal only documents that came with GSTR-2B alone.
+  const notims = tab === "portal_only" && params.get("notims") === "1";
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const loaded = useLoad(
     () => whenBoot(shell, () => getClaims(serverTab, gstin, range.from, range.to).then((data) => ({ serverTab, data }))),
@@ -134,8 +136,8 @@ export default function Claims() {
   };
 
   const all = useMemo(() => data?.rows ?? [], [data]);
-  const rows = useMemo(() => all.filter((r) => inTab(r, tab) && inPeriod(r, tab, period) && (!nodoc || r.no_document === true)),
-    [all, tab, period, nodoc]);
+  const rows = useMemo(() => all.filter((r) => inTab(r, tab) && inPeriod(r, tab, period) && (!nodoc || r.no_document === true)
+    && (!notims || r.in_ims === false)), [all, tab, period, nodoc, notims]);
   const shown = useMemo(() => rows.filter((r) => inGroup(r, group)), [rows, group]);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
@@ -153,6 +155,11 @@ export default function Claims() {
             {tab === "ready" ? "Ready for" : "To claim late in"} GSTR-3B {periodLabel(period)}
           </FilterChip>
         )}
+        {notims && (
+          <FilterChip onClear={() => set({ notims: "" })} title="Show every Portal only document">
+            Not in IMS{data ? `: ${count(rows.length)}` : ""}
+          </FilterChip>
+        )}
         {nodoc && (
           <FilterChip onClear={() => set({ nodoc: "" })} title="Show every bill of the tab">
             No supplier document{data ? `: ${count(rows.length)}` : ""}
@@ -160,7 +167,7 @@ export default function Claims() {
         )}
       </PageHead>
 
-      <Tabs label="Bills by claim state" value={tab} onChange={(t) => set({ tab: t, group: "", step: "", period: "", nodoc: "" })}
+      <Tabs label="Bills by claim state" value={tab} onChange={(t) => set({ tab: t, group: "", step: "", period: "", nodoc: "", notims: "" })}
         tabs={tabItems(scope, serverTab === "Unclaimed" ? all : null)} />
 
       {loaded.error && <Message tone="error">{loaded.error}</Message>}
@@ -192,8 +199,8 @@ export default function Claims() {
               csvName={`gst-${tab.replace(/_/g, "-")}${gstin ? `-${gstin}` : ""}.csv`}
               onRowClick={(r) => openBill({ doctype: r.doctype, name: r.name, row: r })}
               actions={(r) => <RowActions row={r} tab={tab} shell={shell} canAct={canAct} onDialog={setDialog} />}
-              resetKey={`${tab}|${nodoc}`}
-              empty={nodoc ? "No bill here lacks its supplier document." : emptyText(tab)}
+              resetKey={`${tab}|${nodoc}|${notims}`}
+              empty={nodoc ? "No bill here lacks its supplier document." : notims ? "No document here came with GSTR-2B alone." : emptyText(tab)}
               minWidth={tab === "portal_only" ? "1150px" : "1350px"}
             />
           </section>

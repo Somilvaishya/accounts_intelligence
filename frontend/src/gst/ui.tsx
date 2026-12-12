@@ -266,12 +266,14 @@ export function usePeriodFilter(): PeriodFilter {
 
 /** "<what> · show all": the page shows only some rows, such as one period's (the link that opened it asked for
  * them); the button shows every row again. */
-export function FilterChip({ children, onClear, title }: { children: ReactNode; onClear: () => void; title: string }) {
+export function FilterChip({ children, onClear, title, action = "show all" }: {
+  children: ReactNode; onClear: () => void; title: string; action?: string;
+}) {
   return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent">
       {children}
       <button type="button" onClick={onClear} className="inline-flex items-center gap-1 hover:underline" title={title}>
-        · show all <Icon name="close" className="h-3 w-3" />
+        · {action} {action === "show all" && <Icon name="close" className="h-3 w-3" />}
       </button>
     </span>
   );
