@@ -1,18 +1,21 @@
-// The GST section's frame: its own sidebar and header, the boot data, the GSTIN and period in the address (kept on
+// The GST section's frame: its top bar (TopBar.tsx: tabs from nav.ts), the help guide (a "What to do here" strip on
+// every page and the Help drawer), the boot data, the GSTIN and period in the address (kept on
 // every link to another page), the bill and breakup drawers, the action notices, and the freshness of each page's
 // data (fresh.tsx). It never loads the inter-company dashboard (a company site cannot answer it) and has no
 // assistant panel.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, NavLink, Outlet, useLocation, useOutletContext, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Outlet, useLocation, useOutletContext, useSearchParams } from "react-router-dom";
 import { SERVER_MESSAGE, useLoad } from "../api";
-import Icon, { type IconName } from "../components/Icon";
-import { acronym } from "../format";
+import Icon from "../components/Icon";
 import { getBoot, type Boot, type DrillRef, type PageLink, type Row, type Shown } from "./api";
 import BillDrawer from "./BillDrawer";
 import { BreakupContext, BreakupDrawer } from "./Breakup";
 import { FreshContext, FreshRegistry, useRealtime } from "./fresh";
-import { humanize, isPeriod, knowCodes, pagePath, pullsOn, settingsRoute } from "./format";
-import SectionSwitch, { BOTH_SECTIONS, IS_SERVER } from "./SectionSwitch";
+import { humanize, isPeriod, knowCodes, pagePath } from "./format";
+import { pageHelp } from "./help";
+import { HelpDrawer, PageHelp } from "./HelpGuide";
+import { IS_SERVER } from "./SectionSwitch";
+import TopBar from "./TopBar";
 import type { Range } from "./ui";
 
 export interface Notice {
@@ -52,12 +55,14 @@ export interface GstShell {
   openBill: (bill: BillRef) => void;
   /** Where Home is: /gst on a company site, /gst/home on the group server. */
   home: string;
+  /** Open the help guide, at one duty's entry when given (gst/help.ts DUTY_HELP key). */
+  openHelp: (key?: string) => void;
 }
 
 export const useGst = () => useOutletContext<GstShell>();
 
 const USER = document.getElementById("root")?.dataset.user || "";
-/** The filters every page shares: kept on the sidebar's links and on every link from one page to another. A page's own
+/** The filters every page shares: kept on the top bar's links and on every link from one page to another. A page's own
  * `period` (a month close step's, IMS's GSTR-2B period) is not: Month close writes the month it shows there. */
 const KEPT = ["gstin", "from", "to"] as const;
 
@@ -66,7 +71,7 @@ export default function GstLayout() {
   // Every page reads issue codes' titles from here: set before the pages render with the boot data.
   if (boot.data) knowCodes(boot.data.codes);
   const [params, setParams] = useSearchParams();
-  const [menu, setMenu] = useState(false);
+  const [help, setHelp] = useState<{ key: string | null } | null>(null);
   const [version, setVersion] = useState(0);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [bill, setBill] = useState<BillRef | null>(null);
@@ -86,7 +91,7 @@ export default function GstLayout() {
     setSaid(null);
     setBill(null);
     setBreakup(null);
-    setMenu(false);
+    setHelp(null);
   }, [pathname]);
   useRealtime(registry.current);
   useEffect(() => {
@@ -94,13 +99,6 @@ export default function GstLayout() {
     window.addEventListener(SERVER_MESSAGE, onSaid);
     return () => window.removeEventListener(SERVER_MESSAGE, onSaid);
   }, []);
-  // Escape closes the sidebar on a phone.
-  useEffect(() => {
-    if (!menu) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setMenu(false);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [menu]);
 
   // Only a GSTIN of the company and real MMYYYY periods are taken from the address; anything else is ignored.
   const known = boot.data?.gstins.map((g) => g.gstin) ?? [];
@@ -154,47 +152,29 @@ export default function GstLayout() {
   const shell: GstShell = {
     boot: boot.data, bootError: boot.error, gstin, setGstin: (g) => update({ gstin: g }), range,
     setRange: (r) => update({ from: r.from, to: r.to }), query, link, to, version, refresh, notify: setNotice,
-    openBill: setBill, home,
+    openBill: setBill, home, openHelp: (key) => setHelp({ key: key ?? null }),
   };
+  // The page's "What to do here" (gst/help.ts), remembered as read by its path.
+  const helpKey = pathname.replace(/^\/gst\/?/, "").replace(/\/$/, "") || "home";
+  const helpEntry = pageHelp(pathname);
 
   return (
     <FreshContext.Provider value={registry.current}>
     <BreakupContext.Provider value={openBreakup}>
-    <div className="min-h-screen lg:pl-60">
-      <Sidebar boot={boot.data} query={query} home={home} open={menu} onClose={() => setMenu(false)} />
-
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-line bg-canvas/80 px-4 backdrop-blur-xl lg:px-6">
-        <div className="flex min-w-0 items-center gap-3">
-          <button className="rounded-md p-1.5 text-ink-2 hover:bg-sunken lg:hidden" onClick={() => setMenu(true)} aria-label="Menu" aria-expanded={menu}>
-            <Icon name="menu" className="h-5 w-5" />
-          </button>
-          {BOTH_SECTIONS ? <SectionSwitch /> : (
-            <div className="hidden truncate text-sm text-ink-3 sm:block">
-              GST control{boot.data?.company ? ` · ${boot.data.company}` : ""}
-            </div>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <ThemeButton />
-          {USER && (
-            <div className="ml-1 flex items-center gap-2">
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent-soft text-xs font-semibold text-accent">
-                {acronym(USER).slice(0, 2)}
-              </span>
-              <span className="hidden text-sm font-medium md:inline">{USER}</span>
-            </div>
-          )}
-        </div>
-      </header>
+    <div className="min-h-screen">
+      <TopBar boot={boot.data} gstin={gstin} query={query} home={home} version={version} user={USER}
+        onHelp={() => setHelp({ key: null })} themeButton={<ThemeButton />} />
 
       <main className="mx-auto max-w-[1600px] space-y-4 p-4 lg:p-6">
         {said && <NoticeBar notice={{ tone: "info", text: said }} onClose={() => setSaid(null)} />}
         {notice && <NoticeBar notice={notice} onClose={() => setNotice(null)} />}
+        {helpEntry && <PageHelp pageKey={helpKey} entry={helpEntry} />}
         <Outlet context={shell} />
       </main>
 
       {bill && <BillDrawer bill={bill} shell={shell} onClose={() => setBill(null)} />}
       {breakup && <BreakupDrawer drill={breakup.drill} shown={breakup.shown} shownAt={breakup.shownAt} onClose={() => setBreakup(null)} />}
+      {help && <HelpDrawer focus={help.key} onClose={() => setHelp(null)} />}
     </div>
     </BreakupContext.Provider>
     </FreshContext.Provider>
@@ -245,79 +225,5 @@ function ThemeButton() {
     <button className="rounded-md p-1.5 text-ink-2 hover:bg-sunken" onClick={toggle} aria-label="Switch theme" title={dark ? "Light theme" : "Dark theme"}>
       <Icon name={dark ? "sun" : "moon"} />
     </button>
-  );
-}
-
-function Sidebar({ boot, query, home, open, onClose }: { boot?: Boot; query: string; home: string; open: boolean; onClose: () => void }) {
-  const item = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors ${
-      isActive ? "bg-accent text-white" : "text-ink-2 hover:bg-sunken hover:text-ink"
-    }`;
-  const nav = (to: string, icon: IconName, label: ReactNode, end = false) => (
-    <NavLink to={`${to}${query}`} end={end} className={item} onClick={onClose}>
-      <Icon name={icon} /> <span className="flex-1">{label}</span>
-    </NavLink>
-  );
-  const external = (href: string, icon: IconName, label: string, newTab = false) => (
-    <a href={href} className={item({ isActive: false })} {...(newTab ? { target: "_blank", rel: "noreferrer" } : {})}>
-      <Icon name={icon} /> <span className="flex-1">{label}</span>
-      {newTab && <Icon name="external" className="h-3.5 w-3.5 text-ink-3" />}
-    </a>
-  );
-  const group = (label: string, shown = label) => <div className="caps mt-3 px-3 pb-1 first:mt-1">{shown}</div>;
-  // On the group server the company pages appear only when the server is a company's site too.
-  const companyPages = !IS_SERVER || !!boot?.gstins.length;
-
-  return (
-    <>
-      {open && <div className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden" onClick={onClose} />}
-      <aside className={`fixed inset-y-0 left-0 z-50 flex w-60 flex-col border-r border-line bg-surface transition-transform lg:translate-x-0 ${
-        open ? "translate-x-0" : "-translate-x-full"}`}>
-        <Link to={`${IS_SERVER ? "/gst/group" : "/gst"}${query}`} className="flex h-14 items-center gap-2.5 px-5" onClick={onClose}>
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent text-white">
-            <Icon name="receipt" className="h-4 w-4" />
-          </span>
-          <span className="leading-tight">
-            <span className="block text-sm font-semibold">Accounts</span>
-            <span className="caps block">Intelligence · GST</span>
-          </span>
-        </Link>
-
-        <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-3 py-2" aria-label="GST pages">
-          {IS_SERVER && (
-            <>
-              {group("Group")}
-              {nav("/gst/group", "table", "Group grid", true)}
-              {nav("/gst/group/areas", "grid", "Areas by company")}
-              {nav("/gst/group/chain", "pair", "Inter-company GST")}
-            </>
-          )}
-          {/* Three screens; every other page is reached from their links. */}
-          {companyPages && (
-            <>
-              {IS_SERVER && group("This site")}
-              {nav(home, "home", "Home", true)}
-              {nav("/gst/compare", "columns", "Compare")}
-              {nav("/gst/returns", "calendar", "Returns")}
-            </>
-          )}
-          <div className="mt-auto" />
-          {boot?.server_url && external(boot.server_url, "pair", "Group dashboard", true)}
-          {external(settingsRoute(boot), "settings", "Settings")}
-        </nav>
-
-        {boot && !IS_SERVER && (
-          <div className="p-3">
-            <div className="rounded-lg bg-sunken p-3">
-              <div className="caps">Company</div>
-              <p className="mt-1 text-xs text-ink-2">{boot.company ?? "Not set"}</p>
-              <p className="mt-1 text-xs text-ink-3">
-                {boot.gstins.length} {boot.gstins.length === 1 ? "GSTIN" : "GSTINs"} · pulls from the portal {pullsOn(boot) ? "on" : "off"}
-              </p>
-            </div>
-          </div>
-        )}
-      </aside>
-    </>
   );
 }

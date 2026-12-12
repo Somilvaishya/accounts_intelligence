@@ -4,7 +4,7 @@
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { date } from "../../format";
-import { Message } from "../../Layout";
+import { Message, downloadCsv } from "../../Layout";
 import {
   STATUS_UNKNOWN, getAnnual, getGstr1Periods, getGstr3bPeriods, type Annual, type Gstr1Period, type Gstr3bPeriod, type GstinRef,
 } from "../../gst/api";
@@ -97,6 +97,13 @@ export default function Returns() {
       <PageHead title="Returns" range caption="GSTR-1, GSTR-3B and GSTR-9 of each month: their status, and the books against what was filed"
         filters={[show && { key: "show", label: <>{SHOWS.find(([k]) => k === show)?.[1]}</>, params: ["show"], title: "Every month" }]}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
+        <button type="button" className="btn" disabled={!shown.length} title="The months shown, as a CSV file that opens in Excel"
+          onClick={() => downloadCsv("returns.csv", [
+            ["GSTIN", "Period", "GSTR-1 status", "GSTR-1 due", "GSTR-1 filed on", "GSTR-3B status", "GSTR-3B due", "GSTR-3B filed on"],
+            ...shown.map((l) => [l.gstin.gstin, l.period, l.g1?.status, l.g1?.due_date, l.g1?.filing_date, l.g3?.status, l.g3?.due_date, l.g3?.filing_date]),
+          ])}>
+          Excel
+        </button>
       </PageHead>
 
       <CountChips label="Show" chips={chips} value={show}

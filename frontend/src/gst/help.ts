@@ -1,0 +1,320 @@
+// The help guide, in one place: what each page is for and what to do on it, what each duty of the compliance
+// calendar means, the yearly calendar by cycle, and a glossary. Plain words for an accountant; the law is named where
+// it decides something. Edit the text here; the pages and the calendar read it by key.
+
+export interface HelpEntry {
+  title: string;
+  /** One line: what it is for. */
+  what: string;
+  /** What to do, in order. */
+  steps: string[];
+  /** The law or rule behind it, when one decides it. */
+  rule?: string;
+  /** What the system does by itself here. */
+  auto?: string;
+}
+
+/** Each page's "What to do here", by the path after /gst (home is ""). */
+export const PAGE_HELP: Record<string, HelpEntry> = {
+  "": {
+    title: "Dashboard",
+    what: "Is GST in order: what is due next, books vs portal vs IMS, and the few things that need you.",
+    steps: [
+      "Start with \"Now\": the duty due soonest. Its button opens the page that does it.",
+      "Below it, the calendar by cycle: monthly, quarterly, half-yearly, yearly. Red is overdue, amber is due.",
+      "Then \"Needs you\": what the autopilot could not settle, one button each.",
+    ],
+    auto: "The autopilot links exact matches, accepts them in IMS and uploads them, claims ready bills and drafts reversals, every hour.",
+  },
+  compare: {
+    title: "Compare",
+    what: "Each document in your books next to the supplier's (GSTR-2B / IMS) or your filed GSTR-1.",
+    steps: [
+      "Gaps only is the default: matched rows are hidden.",
+      "Use the chips (Claimable, Needs fix, Follow up, Reversal due) to narrow the list.",
+      "Open a row to fix the bill, link it, or set its IMS action. \"Apply suggested IMS action\" sets every row's at once.",
+      "By supplier shows who to follow up; the email lists their missing documents.",
+    ],
+    rule: "ITC needs the supplier's document in GSTR-2B (s.16(2)(aa)); IMS decides what goes into it.",
+  },
+  ims: {
+    title: "IMS",
+    what: "The Invoice Management System: accept, reject or keep pending each supplier document before GSTR-3B.",
+    steps: [
+      "Decide: Accept what matches your bill, Pending what you are checking, Reject what is not yours.",
+      "Upload: send the decisions to the portal.",
+      "If GSTR-2B was already generated, regenerate it on Portal data so it carries the decisions.",
+    ],
+    rule: "A document left without action is taken as accepted when GSTR-2B is generated (14th).",
+    auto: "Exact matches are accepted and uploaded by the autopilot; Reject and Pending are always yours.",
+  },
+  claims: {
+    title: "Claims",
+    what: "The ITC claim register: which bill is claimed in which GSTR-3B, and why the others are not.",
+    steps: [
+      "Ready: bills whose supplier document is in GSTR-2B and accepted. Claim them in the open return.",
+      "Stuck: what each bill waits for (portal, IMS, a fix). Defer one with a reason if it should wait.",
+      "Missed: bills of filed returns not claimed. Claim them late while the 16(4) limit allows.",
+    ],
+    rule: "Section 16(4): ITC of a year can be claimed until 30 November after it.",
+    auto: "Ready bills are claimed by the autopilot in their open period.",
+  },
+  suppliers: {
+    title: "Suppliers",
+    what: "Supplier by supplier: books ITC vs GSTR-2B, what is missing, and whether they filed.",
+    steps: ["Sort by the difference.", "Email the supplier its missing-in-2B list (one click, logged)."],
+  },
+  sales: {
+    title: "Invoices & HSN",
+    what: "Your sales documents ready for GSTR-1: e-invoice, e-way bill and HSN checks.",
+    steps: ["Fix each document listed before filing GSTR-1.", "HSN summary: the codes and quantities GSTR-1 table 12 needs."],
+    rule: "An e-invoice must be reported within 30 days when turnover is ₹10 crore or more.",
+  },
+  gstr1: {
+    title: "GSTR-1",
+    what: "Your filed GSTR-1 against the books, period by period.",
+    steps: ["Due the 11th (quarterly: the 13th after the quarter).", "Open a period to see each difference; amend it in the next GSTR-1."],
+    rule: "Amendments of a year are allowed until 30 November after it (s.37(3)).",
+  },
+  gstr3b: {
+    title: "GSTR-3B",
+    what: "The return's figures to file, and the filed return tied to the books table by table.",
+    steps: [
+      "Before filing: tax payable (3.1), ITC (Table 4), reversals (4B), interest and late fee (5.1), set-off (6.1).",
+      "After filing: each table filed vs books. Explain or fix what differs.",
+    ],
+    rule: "Due the 20th (quarterly: 22nd / 24th by state). Interest at 18% on tax paid late (s.50).",
+  },
+  close: {
+    title: "Month close",
+    what: "One return period, step by step, from portal data to the tie-out.",
+    steps: ["Work the steps top to bottom; each says what is open and links to where it is done.", "A period is closed when every step is done."],
+  },
+  ledger: {
+    title: "Credit ledger",
+    what: "The electronic credit ledger as the filed returns move it, against the books.",
+    steps: ["Enter the opening once.", "Each filed return adds its 4(C) and takes its 6.1 set-off."],
+  },
+  reversals: {
+    title: "Reversals",
+    what: "ITC to reverse: temporary (Rule 37 unpaid at 180 days, 37A supplier not filing) and permanent (Rules 42 / 43, 17(5)).",
+    steps: [
+      "Due rows: book the reversal (a journal entry) in the open return's 4(B).",
+      "Rule 37: once the bill is paid, reclaim the credit.",
+      "Rules 42 / 43: monthly, then the year's final figure before the September return.",
+    ],
+    auto: "The autopilot drafts the journal entries; a person submits them.",
+  },
+  returns: {
+    title: "Returns",
+    what: "Every month and GSTIN: GSTR-1, GSTR-3B and GSTR-9, filed or not, books vs filed.",
+    steps: ["Red: overdue or differing. Open a cell for its page."],
+  },
+  annual: {
+    title: "Annual (GSTR-9 / 9C)",
+    what: "The year's annual return built from the filed returns and the books, and its reconciliation.",
+    steps: ["Recompute the year.", "Settle each open check.", "File GSTR-9 (and 9C above ₹5 crore) by 31 December."],
+  },
+  portal: {
+    title: "Portal data",
+    what: "What has arrived from the GST portal, month by month, and the portal login.",
+    steps: [
+      "Log in with the OTP when the session has expired: nothing is fetched without it.",
+      "Pull now fetches IMS, GSTR-2B and filed returns at once.",
+      "Regenerate 2B after IMS actions were uploaded since it was generated (from the 14th until GSTR-3B is filed).",
+    ],
+  },
+  issues: {
+    title: "Issues",
+    what: "Every check that is not fine, by area: fix it, or explain it with a reason.",
+    steps: ["Red first.", "An explanation keeps the item listed, marked Explained."],
+  },
+  overview: { title: "Overview", what: "The older summary page, kept for its links.", steps: [] },
+  isd: {
+    title: "ISD",
+    what: "Credit distributed by an Input Service Distributor (GSTR-6) and received from one.",
+    steps: ["Match each ISD invoice with its credit."],
+  },
+  jobwork: {
+    title: "Job work (ITC-04)",
+    what: "Goods sent to job workers and back, for ITC-04.",
+    steps: [
+      "Goods not back within a year (capital goods: three years) are treated as supplied: pay tax on them.",
+      "File ITC-04 (half-yearly above ₹5 crore turnover, else yearly) and mark it filed here.",
+    ],
+    rule: "Section 143 and Rule 45.",
+  },
+};
+
+/** The compliance calendar's duties, by key (a month close step is "close.<step>"). */
+export const DUTY_HELP: Record<string, HelpEntry> = {
+  "close.portal": {
+    title: "Portal data",
+    what: "GSTR-2B, IMS and filing status downloaded for the period.",
+    steps: ["Log in with the OTP if asked.", "Pull now on Portal data."],
+    auto: "Pulled every hour with a valid session.",
+  },
+  "close.sales": {
+    title: "Sales documents ready",
+    what: "E-invoice, e-way bill and HSN issues of the period's sales.",
+    steps: ["Fix each document listed on Invoices & HSN before GSTR-1."],
+  },
+  "close.gstr1": {
+    title: "GSTR-1",
+    what: "File GSTR-1, then compare it with the books.",
+    steps: ["File on the portal by the 11th (quarterly: the 13th).", "Differences go in the next GSTR-1 as amendments."],
+  },
+  "close.matched": {
+    title: "Purchases matched",
+    what: "Every bill has its supplier document, and every document its bill.",
+    steps: ["On Compare: link, fix the bill, or book the missing bill.", "Follow up suppliers whose documents are missing."],
+    auto: "Exact matches are linked by the autopilot.",
+  },
+  "close.ims": {
+    title: "IMS decided and uploaded",
+    what: "Every supplier document has its IMS action, and the actions are on the portal.",
+    steps: ["Decide on IMS.", "Upload.", "Regenerate GSTR-2B if it was generated before the upload."],
+    auto: "Exact matches are accepted and uploaded by the autopilot.",
+  },
+  "close.claims": {
+    title: "ITC claimed, reversals booked",
+    what: "Ready bills claimed in this return; reversals of the period booked.",
+    steps: ["Claims: claim the Ready tab.", "Reversals: book what is due."],
+    auto: "Ready bills are claimed and reversals drafted by the autopilot.",
+  },
+  "close.others": {
+    title: "Other returns",
+    what: "Job work and ISD items of the period.",
+    steps: ["Open the area with the most items."],
+  },
+  "close.filed": {
+    title: "GSTR-3B filed",
+    what: "File the period's GSTR-3B with the figures shown.",
+    steps: ["Check tax payable, ITC and cash to pay on the GSTR-3B page.", "Pay and file on the portal by the due date."],
+    rule: "Late: interest at 18% a year on the tax paid in cash (s.50) and a late fee per day.",
+  },
+  "close.tieout": {
+    title: "Tie-out",
+    what: "The filed return, table by table, agrees with the books.",
+    steps: ["Explain or fix each table that differs.", "Lock the period when it ties."],
+  },
+  earlier: {
+    title: "Earlier returns",
+    what: "GSTR-3B of earlier periods not shown filed.",
+    steps: ["Open Month close at the oldest; file or mark them filed (Portal data refreshes the status)."],
+  },
+  iff: {
+    title: "IFF",
+    what: "Quarterly filers may upload a month's B2B invoices so buyers get the credit early.",
+    steps: ["Optional: upload by the 13th, or report them in the quarter's GSTR-1."],
+  },
+  pmt06: {
+    title: "PMT-06",
+    what: "Quarterly filers pay months 1 and 2's tax by challan.",
+    steps: ["Pay by the 25th: 35% of the last quarter's cash tax, or the month's own tax."],
+    rule: "Rule 61A, QRMP scheme.",
+  },
+  qrmp: {
+    title: "Monthly or quarterly",
+    what: "Turnover up to ₹5 crore may file GSTR-1 and GSTR-3B quarterly (QRMP).",
+    steps: ["Choose on the portal by the last day of the quarter's first month; it applies from that quarter."],
+  },
+  itc04: {
+    title: "ITC-04",
+    what: "Goods sent to and received back from job workers.",
+    steps: ["File on the portal: half-yearly by 25 Oct and 25 Apr above ₹5 crore turnover, else yearly by 25 Apr.", "Mark it filed on Job work."],
+  },
+  rule37: {
+    title: "Rule 37",
+    what: "ITC of a bill not paid within 180 days of its date is reversed, and reclaimed once paid.",
+    steps: ["Pay bills before day 180 to keep the credit.", "Book the reversal of those past it; reclaim when paid."],
+    rule: "Second proviso to s.16(2) and Rule 37.",
+  },
+  gstr9: {
+    title: "GSTR-9 / 9C",
+    what: "The annual return (and the reconciliation statement above ₹5 crore turnover).",
+    steps: ["Work it out on Annual; settle the open checks.", "File by 31 December after the year."],
+    rule: "Section 44 and Rule 80.",
+  },
+  itc_16_4: {
+    title: "Section 16(4)",
+    what: "The last day to claim a year's ITC: 30 November after the year.",
+    steps: ["Claim the year's unclaimed bills in a return filed by then, or explain why not."],
+  },
+  rule42: {
+    title: "Rules 42 / 43",
+    what: "Common credit used for exempt supplies is reversed monthly, then trued up for the year.",
+    steps: ["Work out the year's figure and book the difference before the September return."],
+  },
+  lut: {
+    title: "LUT",
+    what: "Exports and SEZ supplies without IGST need a Letter of Undertaking each year.",
+    steps: ["File RFD-11 on the portal before the year starts (only if you export or supply to SEZ)."],
+  },
+};
+
+/** The year by cycle, for the help drawer. */
+export const CALENDAR_HELP: { cycle: string; lines: string[] }[] = [
+  {
+    cycle: "Monthly",
+    lines: [
+      "11th: GSTR-1 (sales) for last month.",
+      "13th: IFF (optional) for quarterly filers, months 1 and 2.",
+      "14th: GSTR-2B generated. Decide in IMS, match, claim, book reversals.",
+      "20th: GSTR-3B filed and tax paid.",
+      "25th: PMT-06 tax payment for quarterly filers, months 1 and 2.",
+      "After filing: tie the return to the books and lock the month.",
+    ],
+  },
+  {
+    cycle: "Quarterly (QRMP)",
+    lines: [
+      "13th after the quarter: GSTR-1.",
+      "14th: the quarter's GSTR-2B.",
+      "22nd / 24th (by state): GSTR-3B.",
+      "By the end of the quarter's first month: choose monthly or quarterly.",
+    ],
+  },
+  {
+    cycle: "Half-yearly",
+    lines: ["25 Oct and 25 Apr: ITC-04 (turnover above ₹5 crore).", "Rule 37: pay bills before 180 days; review bills nearing it."],
+  },
+  {
+    cycle: "Yearly",
+    lines: [
+      "Before 1 April: LUT for exports without IGST.",
+      "25 April: ITC-04 for the year (turnover up to ₹5 crore).",
+      "Before the September return: Rules 42 / 43 final reversal for last year.",
+      "30 November: last day for last year's ITC (s.16(4)) and its amendments.",
+      "31 December: GSTR-9 and GSTR-9C for last year.",
+    ],
+  },
+];
+
+export const GLOSSARY: [string, string][] = [
+  ["GSTR-1", "Your sales return: what you supplied, invoice by invoice for B2B."],
+  ["GSTR-2B", "Your purchases as your suppliers reported them: the credit you may claim. Generated on the 14th."],
+  ["IMS", "Invoice Management System: accept, reject or keep pending each supplier document before GSTR-2B."],
+  ["GSTR-3B", "The monthly summary return: tax payable, ITC claimed, tax paid."],
+  ["Table 4", "GSTR-3B's ITC table: 4(A) available, 4(B) reversed, 4(C) net, 4(D) other."],
+  ["ITC", "Input tax credit: GST paid on purchases, set off against GST on sales."],
+  ["RCM", "Reverse charge: the buyer pays the tax instead of the supplier."],
+  ["Rule 37", "ITC reversed when a bill is not paid within 180 days; reclaimed on payment."],
+  ["Rules 42 / 43", "ITC on inputs and capital goods used for exempt or non-business supplies, reversed."],
+  ["Section 17(5)", "Blocked credits: ITC not allowed at all (such as motor vehicles, food, personal use)."],
+  ["Section 16(4)", "The last day to claim a year's ITC: 30 November after the year."],
+  ["QRMP", "Quarterly returns with monthly payment, for turnover up to ₹5 crore."],
+  ["PMT-06", "The challan that pays tax; quarterly filers pay months 1 and 2 by it."],
+  ["ITC-04", "The return of goods sent to and back from job workers."],
+  ["GSTR-9 / 9C", "The annual return, and its reconciliation with the audited books above ₹5 crore."],
+  ["DRC-01C", "A portal notice when GSTR-3B claims more ITC than GSTR-2B shows."],
+  ["Tie-out", "The filed return checked table by table against the books."],
+  ["Autopilot", "The routine work the system does itself, every action logged and undoable."],
+];
+
+/** The help entry of the page at a path under /gst. */
+export function pageHelp(pathname: string): HelpEntry | undefined {
+  const key = pathname.replace(/^\/gst\/?/, "").replace(/\/$/, "");
+  if (key === "home") return PAGE_HELP[""];
+  return PAGE_HELP[key];
+}

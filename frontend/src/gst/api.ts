@@ -1647,3 +1647,37 @@ export interface GroupAreas {
 }
 export const getGroupAreas = () => call<GroupAreas>("gst.group.areas", {});
 export const getChain = (a?: string, b?: string) => call<{ rows: ChainRow[]; truncated: boolean }>("gst.group.chain", { a, b });
+
+// Compliance calendar (gst/calendar.py) ------------------------------------------------------------------------------
+export type DutyCycle = "monthly" | "quarterly" | "half_yearly" | "yearly";
+/** done; due (open, not past its date); overdue (open, past it); na (does not apply); info (a date to keep, not tracked). */
+export type DutyState = "done" | "due" | "overdue" | "na" | "info";
+
+/** One GST duty of a GSTIN: a month close step, a return, a payment or a yearly limit. */
+export interface Duty {
+  /** close.<step> for a month close step; earlier, iff, pmt06, qrmp, itc04, rule37, gstr9, itc_16_4, rule42, lut. */
+  key: string;
+  cycle: DutyCycle;
+  gstin: string;
+  title: string;
+  /** What it is for: "Nov 2026", "Jul – Sep 2026", "H1 2026-27", "2026-27"; null when it is the GSTIN's as a whole. */
+  period: string | null;
+  /** ISO date. */
+  due_date: string | null;
+  state: DutyState;
+  /** How many things are open. */
+  count: number;
+  detail: string | null;
+  link: PageLink | null;
+  /** The help guide's entry for it (gst/help.ts). */
+  help: string;
+}
+
+export interface ComplianceCalendar {
+  today: string;
+  /** The open duty due soonest (overdue first on the same day); null when nothing is open. */
+  now: Duty | null;
+  items: Duty[];
+}
+
+export const getCalendar = (gstin?: string) => call<ComplianceCalendar>(m("compliance_calendar"), { gstin });

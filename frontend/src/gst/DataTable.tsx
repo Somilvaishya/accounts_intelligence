@@ -210,11 +210,11 @@ export default function DataTable<T>({
           {toolbar}
           {csvHref ? (
             <a className="btn" href={csvHref} download title={csvTitle ?? "Every row, as CSV, whatever the search"}>
-              <Icon name="download" /> {csvLabel ?? "CSV · every row"}
+              <Icon name="download" /> {csvLabel ?? "Excel · every row"}
             </a>
           ) : (
-            <button className="btn" disabled={!shown.length} onClick={exportCsv}>
-              <Icon name="download" /> CSV
+            <button className="btn" disabled={!shown.length} onClick={exportCsv} title="The rows shown, as a CSV file that opens in Excel">
+              <Icon name="download" /> Excel
             </button>
           )}
         </div>

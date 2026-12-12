@@ -1023,6 +1023,18 @@ def home(gstin: str | None = None, period: str | None = None) -> dict:
 
 @frappe.whitelist(methods=["GET"])
 @fresh.cached(_view_any)
+def compliance_calendar(gstin: str | None = None) -> dict:
+	"""The Dashboard's compliance calendar: every GST duty by cycle (monthly, quarterly, half-yearly, yearly), each with
+	its due date, state and page, and the one due soonest (gst/calendar.py)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import calendar
+
+	return calendar.calendar(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def compare(kind: str, gstin: str | None = None, period: str | None = None, view: str | None = "gaps",
 			group_by: str | None = None, supplier: str | None = None, status: str | None = None, head: str | None = None,
 			min_gap: str | float | None = None, apply_suggested: str | int | None = None,
