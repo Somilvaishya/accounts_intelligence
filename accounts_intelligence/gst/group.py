@@ -11,7 +11,7 @@ import frappe
 from frappe import _
 
 from accounts_intelligence import roles
-from accounts_intelligence.gst import periods
+from accounts_intelligence.gst import fresh, periods
 from accounts_intelligence.gst.gst_sync import AREAS, CHAIN, HEADS, SUMMARY
 from accounts_intelligence.reconcile import _by_bill_no
 from accounts_intelligence.sync import ENTITY
@@ -53,12 +53,19 @@ def _counts(data, area=None) -> tuple[str, dict]:
 	return _status(counts["red"], None, counts["amber"]), counts
 
 
+def _check(**_):
+	"""The group pages' check, run before their cache is read (gst/fresh.py: served cache-first, the records the
+	company sites sent are what new_since counts)."""
+	roles.check()
+
+
 def _months(latest=None) -> list[str]:
 	latest = latest if periods.is_valid(latest) else periods.latest_open_period()
 	return [periods.shift(latest, -i) for i in range(MONTHS - 1, -1, -1)]
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_check, scope="group", roles=roles.ROLES)
 def grid(latest: str | None = None, area: str | None = None) -> dict:
 	"""Company rows x GSTIN rows x the last twelve months: each cell's worst status and counts, of every area or of
 	area; each cell also has every area's counts (areas, from sites that send them), the period's GSTR-1 and GSTR-3B
@@ -127,6 +134,7 @@ def grid(latest: str | None = None, area: str | None = None) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_check, scope="group", roles=roles.ROLES)
 def areas() -> dict:
 	"""Company x area over the last twelve months: each area's unexplained red and amber and explained issues of
 	every GSTIN and month added up, and periods_red, the months with red in the area (on any GSTIN). Every area
@@ -161,6 +169,7 @@ def areas() -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_check, scope="group", roles=roles.ROLES)
 def chain(a: str | None = None, b: str | None = None) -> dict:
 	"""Bills between group companies with their claim chain; with a and b, only that pair (either way)."""
 	roles.check()

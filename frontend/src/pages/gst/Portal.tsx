@@ -2,7 +2,6 @@
 // session, the last pull, and the buttons that reach the portal (only on a person's click): Pull now, Regenerate
 // GSTR-2B, and the OTP login.
 import { useState } from "react";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { ago } from "../../format";
 import { Message } from "../../Layout";
@@ -10,10 +9,11 @@ import {
   authenticateOtp, getPortal, pullNow, regenerate2b, requestOtp, type MissingItem, type PortalMonth, type PortalStatus,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
+import { useGstLoad } from "../../gst/fresh";
 import { BADGE, HELP, PERIOD_TONE, codeOrder, codeTitle, lookup, periodLabel, pullsOn, quarter, type Tone } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodeTag, CodedText, PullsOff } from "../../gst/hints";
-import { Badge, Dialog, ErrorText, GstinPicker, PageHead, PeriodChip, usePeriodFilter, type PeriodFilter } from "../../gst/ui";
+import { Badge, Dialog, ErrorText, GstinPicker, PageHead, usePeriodFilter, type PeriodFilter, periodChip } from "../../gst/ui";
 
 type Dialogs = { kind: "pull" | "regenerate" | "otp"; gstin: PortalStatus };
 
@@ -39,15 +39,15 @@ export default function Portal() {
   const [dialog, setDialog] = useState<Dialogs | null>(null);
   // Opened from a month close step: the missing data of that GSTR-3B period (and of the GSTIN as a whole).
   const only = usePeriodFilter();
-  const loaded = useLoad(() => whenBoot(shell, () => getPortal(gstin)), `${gstin}|${shell.version}|${!!boot}`);
+  const loaded = useGstLoad(() => whenBoot(shell, () => getPortal(gstin)), `${gstin}|${shell.version}|${!!boot}`);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
 
   return (
     <div className="space-y-5">
-      <PageHead title="Portal data" caption={<>What has arrived from the GST portal, month by month · pulls from the portal are {pullsOn(boot) ? "on" : "off"}</>}>
+      <PageHead title="Portal data" caption={<>What has arrived from the GST portal, month by month · pulls from the portal are {pullsOn(boot) ? "on" : "off"}</>}
+        range filters={[periodChip(only)]}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
-        <PeriodChip filter={only} />
       </PageHead>
 
       <PullsOff boot={boot} note="Pull now, Regenerate 2B and the OTP login stay off until then." />

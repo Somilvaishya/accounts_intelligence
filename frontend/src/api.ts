@@ -254,12 +254,47 @@ export interface Answer {
 /** The event `call` sends with the messages Frappe adds to a successful answer (msgprint), for a page to show. */
 export const SERVER_MESSAGE = "ai-server-message";
 
+/** What a cached GST endpoint says about its answer, beside `message`: when it was worked out, how many records that
+ * change GST pages were modified since, and whether a fresh one is being worked out in the background. */
+export interface GstMeta {
+  key: string;
+  as_of: string;
+  new_since: number;
+  refreshing: boolean;
+  /** When the fresher answer being worked out was asked for (ISO); null or absent when none is, or on an older
+   * server. */
+  refreshing_since?: string | null;
+}
+
+/** How the calls a loader starts are made: with refresh=1 (work it out now) or not, and where their gst_meta goes. */
+export interface CallScope {
+  refresh: boolean;
+  meta: (meta: GstMeta) => void;
+}
+
+let scope: CallScope | null = null;
+
+/** Run `start` with `next` as the scope of every GET call() it makes before its first await: each asks for
+ * refresh=1 when `next.refresh`, and hands its gst_meta to `next.meta`. What the calls return is unchanged. */
+export function withScope<T>(next: CallScope, start: () => T): T {
+  const before = scope;
+  scope = next;
+  try {
+    return start();
+  } finally {
+    scope = before;
+  }
+}
+
 /** Call a whitelisted method of the app (`method` without the `accounts_intelligence.` prefix). Empty params are
  * left out. A failed call throws the server's message; messages that come with a successful answer are sent as a
- * SERVER_MESSAGE event. */
+ * SERVER_MESSAGE event. A GET started inside withScope() reports its gst_meta there (see CallScope). */
 export async function call<T>(method: string, params: Record<string, string | undefined>, post = false): Promise<T> {
+  // Taken now, before the first await: the scope belongs to the loader that started this call.
+  const own = post ? null : scope;
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (value) query.set(key, value);
+  if (own?.refresh) query.set("refresh", "1");
   const url = `/api/method/accounts_intelligence.${method}`;
   const response = await fetch(post ? url : `${url}?${query}`, {
     method: post ? "POST" : "GET",
@@ -274,6 +309,7 @@ export async function call<T>(method: string, params: Record<string, string | un
   if (!response.ok) throw new Error(serverMessage(body) || `The server answered ${response.status}.`);
   const said = serverMessage({ _server_messages: body._server_messages });
   if (said) window.dispatchEvent(new CustomEvent(SERVER_MESSAGE, { detail: said }));
+  if (own && body.gst_meta && typeof body.gst_meta === "object") own.meta(body.gst_meta as GstMeta);
   return body.message as T;
 }
 

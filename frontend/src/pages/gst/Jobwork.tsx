@@ -3,16 +3,17 @@
 // returns of the GSTIN and whether each is filed.
 import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message } from "../../Layout";
 import { getJobwork, markItc04Filed, type Challan, type Itc04Period, type Jobwork as JobworkData } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { type Column } from "../../gst/DataTable";
+import { Figure, drillOf } from "../../gst/Breakup";
+import { useGstLoad } from "../../gst/fresh";
 import { count, deskUrl, humanize, type Tone } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, GstinPicker, PageHead, PeriodChip, Tabs, oneGstin, usePeriodFilter, type PeriodFilter } from "../../gst/ui";
+import { Badge, GstinPicker, PageHead, Tabs, oneGstin, usePeriodFilter, type PeriodFilter, periodChip } from "../../gst/ui";
 
 type Tab = "overdue" | "open" | "closed";
 const STATE_TONE: Record<string, Tone> = { overdue: "bad", open: "warn", closed: "good" };
@@ -41,6 +42,36 @@ function dueMonth(c: Challan, today: string) {
   return monthOf(c.limit_date);
 }
 
+/** The shared period range narrows only what is past: a closed challan by the month it was sent. An open or overdue
+ * challan shows whatever the range (it still has to be dealt with); a month close's period still narrows every one
+ * to what falls due in it. */
+const challanShown = (c: Challan, only: PeriodFilter, today: string) =>
+  only.inPeriod(dueMonth(c, today)) && (c.state !== "closed" || only.inRange(monthOf(c.sent_on)));
+
+/** The months an ITC-04 return covers: "H1 2026-27" April–September 2026, "H2 2026-27" October 2026–March 2027,
+ * "2026-27" the year. */
+function itc04Months(period: string): [string, string] | null {
+  const m = /^(?:(H[12])\s+)?(\d{4})-\d{2}$/.exec(period.trim());
+  if (!m) return null;
+  const y = Number(m[2]);
+  if (m[1] === "H1") return [`04${y}`, `09${y}`];
+  if (m[1] === "H2") return [`10${y}`, `03${y + 1}`];
+  return [`04${y}`, `03${y + 1}`];
+}
+
+/** Not filed, with movements, and past its due date or within 30 days of it. */
+const itc04Due = (p: Itc04Period, today: string) =>
+  !p.filed && p.movements > 0 && !!p.due_date && today >= addDays(p.due_date, -AMBER_DAYS);
+
+/** The range narrows ITC-04 returns by the months they cover, never one due or overdue; a month close's period to
+ * those due in it. */
+function itc04Shown(p: Itc04Period, only: PeriodFilter, today: string) {
+  if (!only.inPeriod(monthOf(p.due_date))) return false;
+  if (!only.ranged || itc04Due(p, today)) return true;
+  const months = itc04Months(p.period);
+  return months ? only.overlapsRange(...months) : only.inRange(monthOf(p.due_date));
+}
+
 export default function Jobwork() {
   const shell = useGst();
   const { gstin } = shell;
@@ -48,11 +79,11 @@ export default function Jobwork() {
   const [params, setParams] = useSearchParams();
   // Opened from a month close step: what falls due in that GSTR-3B period only.
   const only = usePeriodFilter();
-  const loaded = useLoad(() => whenBoot(shell, () => getJobwork(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
+  const loaded = useGstLoad(() => whenBoot(shell, () => getJobwork(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
   const all = useMemo(() => {
     const today = isoOf(new Date());
-    return (loaded.data?.challans ?? []).filter((c) => only.has(dueMonth(c, today)));
-  }, [loaded.data, only.has]);
+    return (loaded.data?.challans ?? []).filter((c) => challanShown(c, only, today));
+  }, [loaded.data, only.inPeriod, only.inRange]);
   // The tab asked for; else the first with something in it.
   const tab: Tab = (["overdue", "open", "closed"] as string[]).includes(params.get("tab") ?? "") ? (params.get("tab") as Tab)
     : (["overdue", "open", "closed"] as Tab[]).find((t) => all.some((c) => c.state === t)) ?? "overdue";
@@ -66,9 +97,9 @@ export default function Jobwork() {
 
   return (
     <div className="space-y-5">
-      <PageHead title="Job work (ITC-04)" caption="Goods sent to job workers and what has come back, against the one-year (inputs) and three-year (capital goods) limits; and the ITC-04 returns.">
+      <PageHead title="Job work (ITC-04)" caption="Goods sent to job workers and what has come back, against the one-year (inputs) and three-year (capital goods) limits; and the ITC-04 returns."
+        range filters={[periodChip(only)]} shown={data && only.active ? [all.length, data.challans.length] : null}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
-        <PeriodChip filter={only} />
       </PageHead>
 
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
@@ -81,14 +112,16 @@ export default function Jobwork() {
           <p className="-mt-2 text-sm text-ink-2">
             {CAPTION[tab]}
             {only.period && <> Showing what falls due in {only.label}: challans whose limit date is in it (an open one within {AMBER_DAYS} days of its limit counts now), and ITC-04 returns due in it.</>}
+            {only.ranged && <> The period range narrows closed challans (by the month sent) and ITC-04 returns (by the months they cover); open and overdue challans, and ITC-04 returns due or overdue, show whatever the range.</>}
           </p>
           <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`} role="tabpanel">
-            <DataTable rows={rows} columns={columns} rowKey={(c) => `${c.doctype}|${c.name}|${c.item_code ?? ""}`} search={search}
+            <DataTable searchParam="q" rows={rows} columns={columns} rowKey={(c) => `${c.doctype}|${c.name}|${c.item_code ?? ""}`} search={search}
               searchPlaceholder="Challan, job worker, item" csvName={`gst-jobwork-${tab}${gstin ? `-${gstin}` : ""}${only.period ? `-${only.period}` : ""}.csv`}
               resetKey={`${tab}|${only.label}`} minWidth="1050px"
               empty={only.period
                 ? { overdue: `Nothing went past its limit in ${only.label}.`, open: `Nothing out falls due in ${only.label}.`, closed: `Nothing that came back had its limit in ${only.label}.` }[tab]
-                : { overdue: "Nothing is past its limit.", open: "Nothing is out within its limit.", closed: "Nothing has come back yet." }[tab]} />
+                : { overdue: "Nothing is past its limit.", open: "Nothing is out within its limit.",
+                  closed: only.ranged ? "Nothing sent in the period range has come back." : "Nothing has come back yet." }[tab]} />
           </section>
           <Itc04 shell={shell} data={data} gstin={oneGstin(boot, gstin)} only={only} />
         </>
@@ -131,13 +164,18 @@ const Qty = ({ value }: { value: number }) => <span className={value ? "tabular-
 /** The ITC-04 returns: periods with movements, due dates and whether each is filed (marked here; filed on the portal). */
 function Itc04({ shell, data, gstin, only }: { shell: GstShell; data: JobworkData; gstin: string; only: PeriodFilter }) {
   const [dialog, setDialog] = useState<Itc04Period | null>(null);
-  const periods = data.itc04.filter((p) => (!p.gstin || !gstin || p.gstin === gstin) && only.has(monthOf(p.due_date)));
+  const today = isoOf(new Date());
+  const mine = data.itc04.filter((p) => !p.gstin || !gstin || p.gstin === gstin);
+  const periods = mine.filter((p) => itc04Shown(p, only, today));
   const canMark = !!shell.boot?.can_explain;
   const owner = (p: Itc04Period) => p.gstin || gstin;
   return (
     <section className="card overflow-hidden">
       <div className="border-b border-line px-4 py-3">
-        <h2 className="font-semibold tracking-tight">ITC-04 returns</h2>
+        <h2 className="font-semibold tracking-tight">
+          ITC-04 returns
+          {only.active && mine.length > 0 && <span className="ml-2 text-xs font-normal tabular-nums text-ink-3">{count(periods.length)} of {count(mine.length)} shown</span>}
+        </h2>
         <p className="text-xs text-ink-3">
           Half-yearly above ₹5 crore of turnover (due 25 October and 25 April), else yearly (due 25 April). Filed on the portal;
           mark each here once filed.
@@ -156,7 +194,7 @@ function Itc04({ shell, data, gstin, only }: { shell: GstShell; data: JobworkDat
           </thead>
           <tbody className="divide-y divide-line">
             {periods.map((p) => {
-              const late = !p.filed && p.due_date && p.due_date < new Date().toISOString().slice(0, 10) && p.movements > 0;
+              const late = !p.filed && p.due_date && p.due_date < today && p.movements > 0;
               return (
                 <tr key={`${p.gstin ?? ""}|${p.period}`}>
                   <td className="px-4 py-2">
@@ -164,7 +202,10 @@ function Itc04({ shell, data, gstin, only }: { shell: GstShell; data: JobworkDat
                     {p.basis && <div className="text-[11px] text-ink-3">{humanize(p.basis)}</div>}
                   </td>
                   <td className="px-3 py-2 text-xs tabular-nums text-ink-2">{p.gstin ?? gstin ?? "—"}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{count(p.movements)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">
+                    {p.movements && drillOf(p.drill, "movements")
+                      ? <Figure drill={drillOf(p.drill, "movements")} shown={p.movements} label={`ITC-04 ${p.period} movements`}>{count(p.movements)}</Figure> : count(p.movements)}
+                  </td>
                   <td className={`whitespace-nowrap px-3 py-2 ${late ? "font-semibold text-rose-700 dark:text-rose-400" : ""}`}>{date(p.due_date)}{late ? " · overdue" : ""}</td>
                   <td className="px-4 py-2">
                     <label className="inline-flex cursor-pointer items-center gap-2">
@@ -178,7 +219,7 @@ function Itc04({ shell, data, gstin, only }: { shell: GstShell; data: JobworkDat
             })}
             {!periods.length && (
               <tr><td colSpan={5} className="px-4 py-6 text-center text-ink-3">
-                {only.period ? `No ITC-04 return falls due in ${only.label}.` : "No ITC-04 period with movements."}
+                {only.period ? `No ITC-04 return falls due in ${only.label}.` : only.ranged && mine.length ? "No ITC-04 return in the period range, and none due." : "No ITC-04 period with movements."}
               </td></tr>
             )}
           </tbody>

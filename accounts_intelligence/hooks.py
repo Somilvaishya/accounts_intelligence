@@ -290,6 +290,8 @@ scheduler_events = {
 		"*/10 * * * *": ["accounts_intelligence.gst.coupling.scheduled_sweep"],
 		# Follow asked-for GSTR-2B regenerations and download when ready (gst/pull.py).
 		"*/2 * * * *": ["accounts_intelligence.gst.pull.poll_regenerations"],
+		# The GST pages' answers due to be worked out again once their 120 s debounce is up (gst/fresh.py).
+		"* * * * *": ["accounts_intelligence.gst.fresh.sweep"],
 	},
 	# GST portal pulls through India Compliance, when "Pull from GST Portal" is on (gst/pull.py).
 	"hourly_long": ["accounts_intelligence.gst.pull.scheduled_pull"],
@@ -318,15 +320,19 @@ website_route_rules = [{"from_route": "/intelligence/<path:app_path>", "to_route
 # migrate; removed on uninstall.
 # The GST claim register's fields on Purchase Invoice, Bill of Entry and ISD Recipient Invoice (gst/fields.py),
 # present only while India Compliance is installed.
+# The GST pages' cache-first answers (gst/fresh.py): modified indexed where "records changed since" is counted, and a new
+# epoch on every migrate (no answer of the code before a deploy is served after it).
 after_install = [
 	"accounts_intelligence.account.setup",
 	"accounts_intelligence.roles.setup",
 	"accounts_intelligence.gst.fields.setup",
+	"accounts_intelligence.gst.fresh.setup",
 ]
 after_migrate = [
 	"accounts_intelligence.account.setup",
 	"accounts_intelligence.roles.setup",
 	"accounts_intelligence.gst.fields.setup",
+	"accounts_intelligence.gst.fresh.setup",
 ]
 before_uninstall = ["accounts_intelligence.account.remove", "accounts_intelligence.gst.fields.remove"]
 # GST claim register (gst/bill_hooks.py): India Compliance's ITC Claim Period follows the register on every bill
@@ -389,8 +395,10 @@ doc_events = {
 	},
 	# India Compliance's filing status of a return.
 	"GST Return Log": {"on_update": _GST_CACHE, "on_trash": _GST_CACHE},
-	# Accounts Intelligence's own GST records and settings.
+	# Accounts Intelligence's own GST records and settings; India Compliance's GST Settings (its accounts feed the
+	# credit ledger and the books' tax heads): a save makes every GST page's stored answer one of the past.
 	"Accounts Intelligence Settings": {"on_update": "accounts_intelligence.gst.cache.on_settings_change"},
+	"GST Settings": {"on_update": "accounts_intelligence.gst.cache.on_settings_change"},
 	"Accounts Intelligence GST Period": _GST_CACHE_RECORD_EVENTS,
 	"Accounts Intelligence GST Return": _GST_CACHE_RECORD_EVENTS,
 	"Accounts Intelligence GST Annual": _GST_CACHE_RECORD_EVENTS,

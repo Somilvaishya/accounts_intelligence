@@ -1,8 +1,11 @@
 // Small building blocks of the GST pages: badges, dialogs, tiles and the period and GSTIN pickers.
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
-import type { Boot, ReadyBoot, Tile } from "./api";
+import type { Boot, DrillRef, ReadyBoot, Tile } from "./api";
+import { Figure } from "./Breakup";
+import { Freshness } from "./fresh";
+import type { GstShell } from "./GstLayout";
 import {
   BADGE, count, financialYear, isPeriod, periodKey, periodLabel, periodsBetween, quarter, rupees, shiftPeriod, taxOf, type Tone,
 } from "./format";
@@ -15,15 +18,86 @@ export function Badge({ tone = "muted", children, title }: { tone?: Tone; childr
   );
 }
 
-export function PageHead({ title, caption, children }: { title: string; caption?: ReactNode; children?: ReactNode }) {
+/** A filter the page applies, shown beside its head: what it is, and the × that clears it: the address parameters
+ * it stands for are dropped, or `onClear` runs. */
+export interface ActiveFilter {
+  key: string;
+  label: ReactNode;
+  params?: string[];
+  onClear?: () => void;
+  /** What the × does, such as "Show every period". */
+  title?: string;
+}
+
+/** The page's title, caption and controls; under them how fresh its data is (Refresh), and every filter it applies
+ * as a chip with a ×: the GSTIN and, when `range`, the shared period range (both kept from page to page), then the
+ * page's own `filters`. `shown`: the page's list, filtered and in all, said as "N of M" while a filter is set. */
+export function PageHead({ title, caption, children, filters = [], range = false, shown }: {
+  title: string; caption?: ReactNode; children?: ReactNode;
+  filters?: (ActiveFilter | null | false | undefined | "")[];
+  /** The page applies the shared period range (from – to) to what it shows. */
+  range?: boolean;
+  shown?: [number, number] | null;
+}) {
+  const shell = useOutletContext<GstShell | undefined>();
+  const [, setParams] = useSearchParams();
+  const chips: ActiveFilter[] = [];
+  const boot = shell?.boot;
+  if (shell && boot && shell.gstin && boot.gstins.length > 1) {
+    const state = boot.gstins.find((g) => g.gstin === shell.gstin)?.state;
+    chips.push({ key: "gstin", label: <>GSTIN: {state ? `${state} · ` : ""}<span className="tabular-nums">{shell.gstin}</span></>,
+      params: ["gstin"], title: "Every GSTIN" });
+  }
+  if (range && shell && boot?.start_period && (shell.range.from || shell.range.to)) {
+    chips.push({ key: "range", label: <>Period: {rangeLabel(boot as ReadyBoot, shell.range)}</>, params: ["from", "to"],
+      title: `Every period since ${periodLabel(boot.start_period)}` });
+  }
+  for (const f of filters) if (f) chips.push(f);
+  // One change of the address for every chip cleared: two changes in a row would each start from the same address.
+  const drop = (list: ActiveFilter[]) => {
+    const names = list.flatMap((c) => c.params ?? []);
+    if (names.length) {
+      setParams((p) => {
+        const next = new URLSearchParams(p);
+        for (const name of names) next.delete(name);
+        return next;
+      }, { replace: true });
+    }
+    for (const chip of list) if (!chip.params?.length) chip.onClear?.();
+  };
   return (
-    <div className="flex flex-wrap items-end justify-between gap-3">
-      <div className="min-w-0">
-        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
-        {caption && <p className="mt-0.5 text-sm text-ink-3">{caption}</p>}
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+          {caption && <p className="mt-0.5 text-sm text-ink-3">{caption}</p>}
+          <Freshness />
+        </div>
+        {children && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{children}</div>}
       </div>
-      {children && <div className="flex min-w-0 flex-wrap items-center gap-2">{children}</div>}
+      {chips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5" aria-label="Filters">
+          <span className="caps mr-0.5">Filtered</span>
+          {chips.map((chip) => <Chip key={chip.key} filter={chip} onClear={() => drop([chip])} />)}
+          {shown && <span className="text-xs tabular-nums text-ink-3">· {count(shown[0])} of {count(shown[1])} shown</span>}
+          {chips.length > 1 && (
+            <button type="button" className="text-xs text-ink-3 underline hover:text-ink" onClick={() => drop(chips)}>Clear all</button>
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+
+function Chip({ filter, onClear }: { filter: ActiveFilter; onClear: () => void }) {
+  return (
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-accent-soft py-0.5 pl-2 pr-0.5 text-xs font-medium text-accent">
+      <span className="min-w-0 truncate">{filter.label}</span>
+      <button type="button" onClick={onClear} className="shrink-0 rounded p-0.5 hover:bg-accent/15" title={filter.title ?? "Clear"}
+        aria-label={`Clear the filter${filter.title ? `: ${filter.title}` : ""}`}>
+        <Icon name="close" className="h-3 w-3" />
+      </button>
+    </span>
   );
 }
 
@@ -101,19 +175,24 @@ export function ErrorText({ children }: { children: ReactNode }) {
   return <p className="mt-2 whitespace-pre-line text-xs text-rose-700 dark:text-rose-400" role="alert">{children}</p>;
 }
 
-/** A count and its total tax, linking to the rows behind it. */
-export function TileCard({ label, tile, to, tone, caption }: { label: string; tile: Tile; to: string; tone?: Tone; caption?: string }) {
+/** A count and its total tax, linking to the rows behind it; with `drill`, the tax opens its documents. */
+export function TileCard({ label, tile, to, tone, caption, drill }: {
+  label: string; tile: Tile; to: string; tone?: Tone; caption?: string; drill?: DrillRef;
+}) {
   const text = tone === "good" ? "text-emerald-700 dark:text-emerald-400" : tone === "warn" ? "text-amber-700 dark:text-amber-400"
     : tone === "bad" ? "text-rose-700 dark:text-rose-400" : "";
+  // The whole card opens the rows (a link stretched over it); the tax sits above that link, as its own button.
   return (
-    <Link to={to} className="card block p-4 transition-shadow hover:shadow-pop hover:ring-1 hover:ring-accent/30">
-      <span className="caps">{label}</span>
-      <div className={`mt-1.5 text-2xl font-semibold tracking-tight tabular-nums ${text}`}>{count(tile.count)}</div>
-      <div className="mt-0.5 text-xs tabular-nums text-ink-2" title={`IGST ${rupees(tile.igst)} · CGST ${rupees(tile.cgst)} · SGST ${rupees(tile.sgst)} · Cess ${rupees(tile.cess)}`}>
-        {rupees(taxOf(tile))} tax
+    <div className="card relative p-4 transition-shadow hover:shadow-pop hover:ring-1 hover:ring-accent/30">
+      <Link to={to} className="block after:absolute after:inset-0 after:rounded-xl after:content-['']">
+        <span className="caps">{label}</span>
+        <div className={`mt-1.5 text-2xl font-semibold tracking-tight tabular-nums ${text}`}>{count(tile.count)}</div>
+      </Link>
+      <div className="relative mt-0.5 w-fit text-xs tabular-nums text-ink-2" title={`IGST ${rupees(tile.igst)} · CGST ${rupees(tile.cgst)} · SGST ${rupees(tile.sgst)} · Cess ${rupees(tile.cess)}`}>
+        {drill && taxOf(tile) ? <Figure drill={drill} shown={tile} label={`${label}: tax`}>{rupees(taxOf(tile))}</Figure> : rupees(taxOf(tile))} tax
       </div>
       {caption && <div className="mt-0.5 text-xs text-ink-3">{caption}</div>}
-    </Link>
+    </div>
   );
 }
 
@@ -238,15 +317,26 @@ export function PeriodPicker({ boot, value, onChange }: { boot: ReadyBoot; value
 }
 
 /** The GSTR-3B period a page was opened for, such as by a month close step: `period` in the address, with
- * `quarter=1` when it is a quarterly filer's quarter (its last month). Without `period` the page shows every period. */
+ * `quarter=1` when it is a quarterly filer's quarter (its last month); and the shared period range (`from` – `to`,
+ * kept from page to page). Without either the page shows every period. */
 export interface PeriodFilter {
   /** Null: every period. */
   period: string | null;
   /** "Nov 2026", or "Oct–Dec 2026 (quarter)". */
   label: string;
-  /** Whether a month ("MMYYYY") falls in the period; always true when there is none. */
+  /** Whether a month ("MMYYYY") falls in the period and the range; always true when neither is set. */
   has: (month: string | null | undefined) => boolean;
-  /** Show every period again. */
+  /** The period alone: true when none is set. */
+  inPeriod: (month: string | null | undefined) => boolean;
+  /** The shared range alone: true when none is set. */
+  inRange: (month: string | null | undefined) => boolean;
+  /** Whether any month from `first` to `last` falls in the shared range (true when none is set). */
+  overlapsRange: (first: string, last: string) => boolean;
+  /** The shared range is set. */
+  ranged: boolean;
+  /** The period or the range narrows the rows. */
+  active: boolean;
+  /** Show every period again (the range stays: its chip clears it). */
   clear: () => void;
 }
 
@@ -255,15 +345,33 @@ export function usePeriodFilter(): PeriodFilter {
   const asked = params.get("period");
   const period = isPeriod(asked) ? asked : null;
   const quarterly = !!period && params.get("quarter") === "1";
-  // The same function while the period stays: pages memoise their rows on it.
-  const has = useMemo(() => {
+  const from = isPeriod(params.get("from")) ? params.get("from") : null;
+  const to = isPeriod(params.get("to")) ? params.get("to") : null;
+  // The same functions while the period and range stay: pages memoise their rows on them.
+  const { has, inPeriod, inRange: ranged, overlapsRange } = useMemo(() => {
     const months = new Set(!period ? [] : quarterly ? periodsBetween(quarter(period).from, period) : [period]);
-    return (month: string | null | undefined) => !period || (!!month && months.has(month));
-  }, [period, quarterly]);
+    const low = from ? periodKey(from) : null;
+    const high = to ? periodKey(to) : null;
+    const inPeriod = (month: string | null | undefined) => !period || (!!month && months.has(month));
+    const inRange = (month: string | null | undefined) => {
+      if (!low && !high) return true;
+      if (!isPeriod(month)) return false;
+      const k = periodKey(month);
+      return (!low || k >= low) && (!high || k <= high);
+    };
+    const overlapsRange = (first: string, last: string) =>
+      (!low && !high) || ((!high || periodKey(first) <= high) && (!low || periodKey(last) >= low));
+    return { has: (month: string | null | undefined) => inPeriod(month) && inRange(month), inPeriod, inRange, overlapsRange };
+  }, [period, quarterly, from, to]);
   return {
     period,
     label: !period ? "" : quarterly ? `${quarter(period).label} (quarter)` : periodLabel(period),
     has,
+    inPeriod,
+    inRange: ranged,
+    overlapsRange,
+    ranged: !!from || !!to,
+    active: !!period || !!from || !!to,
     clear: () => setParams((p) => {
       const n = new URLSearchParams(p);
       n.delete("period");
@@ -272,6 +380,10 @@ export function usePeriodFilter(): PeriodFilter {
     }, { replace: true }),
   };
 }
+
+/** The `period` of a PeriodFilter as a chip for PageHead's `filters`. */
+export const periodChip = (filter: PeriodFilter): ActiveFilter | null =>
+  filter.period ? { key: "period", label: <>Return period: {filter.label}</>, params: ["period", "quarter"], title: "Show every period" } : null;
 
 /** "<what> · show all": the page shows only some rows, such as one period's (the link that opened it asked for
  * them); the button shows every row again. */
@@ -288,10 +400,12 @@ export function FilterChip({ children, onClear, title, action = "show all" }: {
   );
 }
 
-/** "Period: Nov 2026 · show all". */
-export function PeriodChip({ filter }: { filter: PeriodFilter }) {
-  if (!filter.period) return null;
-  return <FilterChip onClear={filter.clear} title="Show every period">Period: {filter.label}</FilterChip>;
+/** Whether a period ("MMYYYY") falls in the shared range; always true with no range set. */
+export function inRange(range: Range, month: string | null | undefined) {
+  if (!range.from && !range.to) return true;
+  if (!isPeriod(month)) return false;
+  const k = periodKey(month);
+  return (!range.from || k >= periodKey(range.from)) && (!range.to || k <= periodKey(range.to));
 }
 
 /** "Apr 2026 – Dec 2026", or the one month. */

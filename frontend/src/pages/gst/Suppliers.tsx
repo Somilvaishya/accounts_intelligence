@@ -3,15 +3,16 @@
 // The last two come from GSTR-2A: without it they are not known, and the page says so.
 import { useCallback, useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import { date } from "../../format";
 import { Message } from "../../Layout";
 import { getSuppliers, type SupplierRow } from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
-import { count, deskUrl, humanize, settingsRoute, type Tone } from "../../gst/format";
+import { Figure, drillOf } from "../../gst/Breakup";
+import { useGstLoad } from "../../gst/fresh";
+import { amount, count, deskUrl, humanize, settingsRoute, type Tone } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
-import { Badge, GstinPicker, PageHead, PeriodChip, usePeriodFilter, type PeriodFilter } from "../../gst/ui";
+import { Badge, GstinPicker, PageHead, usePeriodFilter, type PeriodFilter, periodChip } from "../../gst/ui";
 
 /** A problem: a bill on a cancelled GSTIN (or one that cannot be told), or a count GSTR-2A found. "Not known" is not
  * a problem found. */
@@ -30,7 +31,7 @@ export default function Suppliers() {
   const show: Show = params.get("show") === "problems" ? "problems" : params.get("show") === "unknown" ? "unknown" : "all";
   // Opened from a month close step: the suppliers with a bill from a cancelled GSTIN in that GSTR-3B period.
   const only = usePeriodFilter();
-  const loaded = useLoad(() => whenBoot(shell, () => getSuppliers(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
+  const loaded = useGstLoad(() => whenBoot(shell, () => getSuppliers(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
   const all = useMemo(() => (loaded.data?.rows ?? []).filter((r) => !only.period || (r.periods ?? []).some(only.has)), [loaded.data, only.period, only.has]);
   // With a period, Bills is the period's bills from a cancelled GSTIN: the number Month close counts.
   const columns = useMemo(() => supplierColumns(only.period ? only : null), [only.period, only.label, only.has]);
@@ -51,9 +52,10 @@ export default function Suppliers() {
 
   return (
     <div className="space-y-5">
-      <PageHead title="Suppliers" caption="Each supplier GSTIN, with what could make its credit unsafe: a cancelled GSTIN, bills missing from its GSTR-1, an unfiled GSTR-3B.">
+      <PageHead title="Suppliers" caption="Each supplier GSTIN, with what could make its credit unsafe: a cancelled GSTIN, bills missing from its GSTR-1, an unfiled GSTR-3B."
+        range={!!only.period} shown={loaded.data && (only.period || show !== "all") ? [rows.length, loaded.data.rows.length] : null}
+        filters={[periodChip(only), show !== "all" && { key: "show", label: show === "problems" ? "With a problem" : "Not known", params: ["show"], title: "Every supplier" }]}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
-        <PeriodChip filter={only} />
       </PageHead>
 
       {noTwoA && (
@@ -70,8 +72,13 @@ export default function Suppliers() {
       {loaded.data?.source && <p className="text-xs text-ink-3">From: {humanize(loaded.data.source)}.</p>}
       {only.period && (
         <p className="-mt-3 text-xs text-ink-3">
-          Only suppliers with a bill of {only.label} from a cancelled GSTIN. Bills counts those not explained (what Month close
-          counts); the other counts are of every period.
+          Only suppliers with a bill of {only.label}{only.ranged ? " (within the period range)" : ""} from a cancelled GSTIN. Bills
+          counts those not explained (what Month close counts); the other counts are of every period.
+        </p>
+      )}
+      {!only.period && only.ranged && (
+        <p className="-mt-3 text-xs text-ink-3">
+          The period range does not narrow this page: each supplier's counts are of every period since the start.
         </p>
       )}
 
@@ -99,7 +106,7 @@ export default function Suppliers() {
       {!loaded.error && !loaded.data && <Message>Loading…</Message>}
       {loaded.data && (
         <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
-          <DataTable rows={rows} columns={columns} rowKey={(r) => r.supplier_gstin} search={search} searchPlaceholder="GSTIN or supplier"
+          <DataTable searchParam="q" rows={rows} columns={columns} rowKey={(r) => r.supplier_gstin} search={search} searchPlaceholder="GSTIN or supplier"
             csvName={`gst-suppliers${gstin ? `-${gstin}` : ""}${only.period ? `-${only.period}` : ""}.csv`} resetKey={`${show}|${only.label}`}
             empty={only.period ? `No supplier has a bill of ${only.label} from a cancelled GSTIN.`
               : show === "problems" ? (notKnown ? "No problem found among the checks that could be made." : "No supplier with a problem.")
@@ -149,8 +156,18 @@ function supplierColumns(only: PeriodFilter | null): Column<SupplierRow>[] {
         render: (r) => <span className="font-semibold tabular-nums text-rose-700 dark:text-rose-400">{count(periodBills(r, only))}</span>,
         total: (rows) => count(sum(rows, (r) => periodBills(r, only))),
       }
-      : { key: "bills", label: "Bills", amount: true, value: (r) => r.bills, render: (r) => <span className="tabular-nums">{count(r.bills)}</span>, total: (rows) => count(sum(rows, (r) => r.bills)) },
-    { key: "claimed_tax", label: "Claimed tax", amount: true, value: (r) => r.claimed_tax, render: (r) => <Amount value={r.claimed_tax} /> },
+      : {
+        key: "bills", label: "Bills", amount: true, value: (r) => r.bills, total: (rows) => count(sum(rows, (r) => r.bills)),
+        render: (r) => (r.bills && drillOf(r.drill, "bills")
+          ? <Figure drill={drillOf(r.drill, "bills")} shown={r.bills} label={`Bills of ${r.supplier_name || r.supplier_gstin}`}>{count(r.bills)}</Figure>
+          : <span className="tabular-nums">{count(r.bills)}</span>),
+      },
+    {
+      key: "claimed_tax", label: "Claimed tax", amount: true, value: (r) => r.claimed_tax,
+      render: (r) => (r.claimed_tax && drillOf(r.drill, "claimed_tax")
+        ? <Figure drill={drillOf(r.drill, "claimed_tax")} shown={r.claimed_tax} label={`Tax claimed on ${r.supplier_name || r.supplier_gstin}'s bills`}>{amount(r.claimed_tax)}</Figure>
+        : <Amount value={r.claimed_tax} />),
+    },
     {
       key: "cancelled_on", label: "GSTIN cancelled on", value: (r) => r.cancelled_on ?? "",
       // Red only when a bill is dated on or after it; a GSTIN cancelled after every invoice is shown plainly.

@@ -12,7 +12,7 @@ from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN, this_period
 from accounts_intelligence.tests.test_gst_gstr3b import NOV, PERIOD, LiabilityCase
 from accounts_intelligence.tests.test_gst_retsum import heads
 
-PREPARE_KEYS = {"gstin", "period", "3.1", "3.1.1", "3.2", "4", "5", "6.1", "notes", "warnings"}
+PREPARE_KEYS = {"gstin", "period", "3.1", "3.1.1", "3.2", "4", "5", "6.1", "notes", "warnings", "drill"}  # drill: round 4
 
 
 class TestUseCredit(LiabilityCase):

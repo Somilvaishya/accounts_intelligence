@@ -85,8 +85,8 @@ def work_out(gstin: str | None = None) -> dict:
 	many = len(gstins) > 1
 	lines, phrases = [], []
 
-	def line(tone, text, count, amount, link, phrase):
-		lines.append({"tone": tone, "text": text, "count": count, "amount": amount, "link": link})
+	def line(tone, text, count, amount, link, phrase, kind=None):
+		lines.append({"tone": tone, "text": text, "count": count, "amount": amount, "link": link, "kind": kind})
 		phrases.append(phrase)
 
 	overdue, unknown = returns(gstins)
@@ -119,7 +119,7 @@ def work_out(gstin: str | None = None) -> dict:
 			f"ITC lost or expiring under Section 16(4): {gst.money(amount)} on {_plural(len(r15), 'bill')} unclaimed "
 			f"({len(lost)} past the limit, {len(r15) - len(lost)} near it).",
 			len(r15), amount, {"page": "issues", "params": {**own, "code": "R15"}},
-			f"ITC {gst.money(amount)} lost or expiring (Section 16(4))",
+			f"ITC {gst.money(amount)} lost or expiring (Section 16(4))", "r15",
 		)  # fmt: skip
 	if before:
 		amount = _total(before)
@@ -129,7 +129,7 @@ def work_out(gstin: str | None = None) -> dict:
 			"ITC, India Compliance shows it deferred). Confirm each was claimed in a return before the start period, or "
 			"record it as lost.",
 			len(before), amount, {"page": "issues", "params": {**own, "code": "R15"}},
-			f"{_plural(len(before), 'bill')} before the start period not known",
+			f"{_plural(len(before), 'bill')} before the start period not known", "before_start",
 		)  # fmt: skip
 	due = [i for i in found if i["area"] == "reversal" and i.get("reversal_due")]
 	drafts = _draft_reversals(gstins)
@@ -140,6 +140,7 @@ def work_out(gstin: str | None = None) -> dict:
 			f"{_plural(count, 'reversal')} to book: {gst.money(amount)}"
 			+ (f" ({_plural(drafts, 'Rules 42 / 43 journal entry', 'Rules 42 / 43 journal entries')} left in draft)." if drafts else "."),
 			count, amount, {"page": "reversals", "params": {**own, "state": "due"}}, f"{_plural(count, 'reversal')} to book",
+			"reversals",
 		)  # fmt: skip
 	data = [i for i in found if i["area"] == "data" and i["code"] != "D8"]
 	if data:

@@ -2,13 +2,14 @@
 // same period. As a recipient, credit an ISD put in GSTR-2B needs its ISD invoice booked.
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { useLoad } from "../../api";
 import { Message } from "../../Layout";
-import { HEADS, getIsd, type Heads } from "../../gst/api";
+import { HEADS, getIsd, type DrillRef, type Heads } from "../../gst/api";
+import { Figure, drillOf } from "../../gst/Breakup";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
+import { useGstLoad } from "../../gst/fresh";
 import { HEAD_LABEL, addHeads, amount, byPeriod, humanize, periodLabel, taxOf, zeroHeads } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
-import { GstinPicker, PageHead, PeriodChip, usePeriodFilter } from "../../gst/ui";
+import { GstinPicker, PageHead, usePeriodFilter, periodChip } from "../../gst/ui";
 
 export default function Isd() {
   const shell = useGst();
@@ -16,7 +17,7 @@ export default function Isd() {
   const boot = readyBoot(shell);
   // Opened from a month close step: that GSTR-3B period's months only.
   const only = usePeriodFilter();
-  const loaded = useLoad(() => whenBoot(shell, () => getIsd(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
+  const loaded = useGstLoad(() => whenBoot(shell, () => getIsd(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
   const d = loaded.data;
@@ -24,13 +25,14 @@ export default function Isd() {
   const none = !!d && !d.distributor.length && !d.recipient.length;
   const distributor = (d?.distributor ?? []).filter((r) => only.has(r.period));
   const recipient = (d?.recipient ?? []).filter((r) => only.has(r.period));
-  const inPeriod = only.period ? ` in ${only.label}` : "";
+  const inPeriod = only.period ? ` in ${only.label}` : only.active ? " in the period chosen" : "";
 
   return (
     <div className="space-y-5">
-      <PageHead title="ISD" caption="Input service distributor credit: distributed in the period it is received, and booked where an ISD gives it.">
+      <PageHead title="ISD" caption="Input service distributor credit: distributed in the period it is received, and booked where an ISD gives it."
+        range filters={[periodChip(only)]}
+        shown={d && only.active ? [distributor.length + recipient.length, d.distributor.length + d.recipient.length] : null}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
-        <PeriodChip filter={only} />
       </PageHead>
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
       {!loaded.error && !d && <Message>Loading…</Message>}
@@ -44,8 +46,8 @@ export default function Isd() {
                   <tr key={`${r.gstin}|${r.period}`}>
                     <td className="px-4 py-2"><div>{state(r.gstin)}</div><div className="text-xs tabular-nums text-ink-3">{r.gstin}</div></td>
                     <td className="whitespace-nowrap px-3 py-2">{periodLabel(r.period)}</td>
-                    <HeadsCell h={r.received} />
-                    <HeadsCell h={r.distributed} />
+                    <HeadsCell h={r.received} drill={drillOf(r.drill, "received")} label={`ISD received ${periodLabel(r.period)}`} />
+                    <HeadsCell h={r.distributed} drill={drillOf(r.drill, "distributed")} label={`ISD distributed ${periodLabel(r.period)}`} />
                     <HeadsCell h={r.difference} strong />
                   </tr>
                 ))}
@@ -59,8 +61,8 @@ export default function Isd() {
                   <tr key={`${r.gstin}|${r.period}`} className="align-top">
                     <td className="px-4 py-2"><div>{state(r.gstin)}</div><div className="text-xs tabular-nums text-ink-3">{r.gstin}</div></td>
                     <td className="whitespace-nowrap px-3 py-2">{periodLabel(r.period)}</td>
-                    <HeadsCell h={r.in_2b} />
-                    <HeadsCell h={r.booked} />
+                    <HeadsCell h={r.in_2b} drill={drillOf(r.drill, "in_2b")} label={`ISD credit in GSTR-2B ${periodLabel(r.period)}`} />
+                    <HeadsCell h={r.booked} drill={drillOf(r.drill, "booked")} label={`ISD invoices booked ${periodLabel(r.period)}`} />
                     <HeadsCell h={addHeads(addHeads(zeroHeads(), r.in_2b), r.booked, -1)} strong />
                     <td className="px-3 py-2 text-xs">
                       {r.missing.length ? (
@@ -108,13 +110,13 @@ function Table({ head, children }: { head: string[]; children: ReactNode }) {
   );
 }
 
-function HeadsCell({ h, strong }: { h: Heads | null | undefined; strong?: boolean }) {
+function HeadsCell({ h, strong, drill, label = "" }: { h: Heads | null | undefined; strong?: boolean; drill?: DrillRef; label?: string }) {
   const total = h ? taxOf(h) : null;
   const off = strong && total != null && HEADS.some((k) => Math.abs(h![k]) >= 1);
   return (
     <td className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${off ? "font-semibold text-rose-700 dark:text-rose-400" : strong ? "text-ink-3" : ""}`}
       title={h ? HEADS.map((k) => `${HEAD_LABEL[k]} ${amount(h[k])}`).join(" · ") : undefined}>
-      {amount(total)}
+      {drill && total ? <Figure drill={drill} shown={h} label={label}>{amount(total)}</Figure> : amount(total)}
     </td>
   );
 }

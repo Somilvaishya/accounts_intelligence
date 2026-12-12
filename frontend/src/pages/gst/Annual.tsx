@@ -3,7 +3,6 @@
 // zero. Above, whether the year is complete and the checks that compare its returns with each other and the books.
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { ago } from "../../format";
 import { Message } from "../../Layout";
@@ -15,6 +14,8 @@ import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../
 import {
   HEAD_LABEL, amount, codeTitle, financialYear, humanize, periodsBetween, rupees, taxOf, type Tone,
 } from "../../gst/format";
+import { Figure, drillOf } from "../../gst/Breakup";
+import { useGstLoad } from "../../gst/fresh";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodeTag, CodedText } from "../../gst/hints";
 import { Badge, ErrorText, GstinChooser, OneGstinPicker, PageHead, oneGstin } from "../../gst/ui";
@@ -71,7 +72,7 @@ export default function Annual() {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [busy, setBusy] = useState(false);
   const [recomputeError, setRecomputeError] = useState("");
-  const loaded = useLoad(
+  const loaded = useGstLoad(
     () => (gstin && fy ? whenBoot(shell, () => getAnnual(gstin, fy)) : new Promise<AnnualData>(() => {})),
     `${gstin}|${fy}|${shell.version}|${!!boot}`,
   );
@@ -301,7 +302,9 @@ function Table({ title, lines, openFirst, canEdit, onEdit, tolerance }: {
                     </td>
                     {shown.map((c) => (
                       <td key={c} className={`whitespace-nowrap px-3 py-2 text-right tabular-nums ${l[c] == null ? "text-ink-3" : off && Math.abs(l[c] ?? 0) > tolerance ? "font-semibold text-rose-700 dark:text-rose-400" : l[c] ? "" : "text-ink-3"}`}>
-                        {l[c] == null ? <span className="text-[11px] text-amber-700 dark:text-amber-400" title={NOT_KNOWN}>not known</span> : amount(l[c])}
+                        {l[c] == null ? <span className="text-[11px] text-amber-700 dark:text-amber-400" title={NOT_KNOWN}>not known</span>
+                          : l[c] && drillOf(l.drill, "amounts") ? <Figure drill={drillOf(l.drill, "amounts")} shown={l} label={`GSTR-9 ${l.key} ${COL_LABEL[c]}`}>{amount(l[c])}</Figure>
+                            : amount(l[c])}
                       </td>
                     ))}
                     <td className="px-3 py-2">{l.source ? <Badge tone={SOURCE_TONE[l.source] ?? "muted"}>{l.source}</Badge> : <span className="text-ink-3">—</span>}</td>

@@ -2,7 +2,6 @@
 // document, the history of its register, and the actions allowed for it.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { useLoad } from "../api";
 import Icon from "../components/Icon";
 import { ago, date } from "../format";
 import { HEADS, getBill, type BillDetail, type Heads, type Row } from "./api";
@@ -10,6 +9,7 @@ import { ClaimDialog, DeferDialog, UnclaimDialog } from "./actions";
 import {
   HEAD_LABEL, STEP_LABEL, amount, deskUrl, humanize, imsTone, isBill, periodLabel, rupees, taxOf,
 } from "./format";
+import { useGstLoad } from "./fresh";
 import type { BillRef, GstShell } from "./GstLayout";
 import { Help } from "./hints";
 import { Badge, useFocusTrap } from "./ui";
@@ -18,9 +18,10 @@ type Open = "claim" | "unclaim" | "defer" | null;
 
 export default function BillDrawer({ bill, shell, onClose }: { bill: BillRef; shell: GstShell; onClose: () => void }) {
   const portalOnly = !isBill(bill.doctype);
-  const loaded = useLoad(
+  const loaded = useGstLoad(
     () => (portalOnly ? Promise.resolve(null) : getBill(bill.doctype, bill.name)),
     `${bill.doctype}|${bill.name}|${shell.version}`,
+    { track: false },
   );
   const [open, setOpen] = useState<Open>(null);
   const panel = useRef<HTMLElement>(null);

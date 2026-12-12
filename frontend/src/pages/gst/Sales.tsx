@@ -2,16 +2,16 @@
 // what is wrong and what to do. Red is wrong now; amber is still within its time (such as the 30 days for an IRN).
 import { useCallback, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message } from "../../Layout";
 import { SALES_CODES, getSalesChecks, reopenReview, type SalesCode, type SalesIssue } from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
+import { useGstLoad } from "../../gst/fresh";
 import { RULES, amount, deskUrl, humanize, periodLabel, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, FilterChip, GstinPicker, PageHead, PeriodChip, Tabs, usePeriodFilter } from "../../gst/ui";
+import { Badge, FilterChip, GstinPicker, PageHead, Tabs, usePeriodFilter, periodChip } from "../../gst/ui";
 
 const TAB_LABEL: Record<SalesCode, string> = {
   E1: "E-invoice missing",
@@ -43,7 +43,7 @@ export default function Sales() {
   const asked = (params.get("tab") ?? params.get("code") ?? params.get("rule") ?? "").toUpperCase();
   // Opened from a month close step: the documents of that GSTR-3B period only, tab counts too.
   const only = usePeriodFilter();
-  const loaded = useLoad(() => whenBoot(shell, () => getSalesChecks(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
+  const loaded = useGstLoad(() => whenBoot(shell, () => getSalesChecks(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
   // Explained documents are hidden unless asked for: what is left is what Month close counts.
   const withExplained = params.get("explained") === "1";
   const inPeriod = useMemo(() => (loaded.data?.rows ?? []).filter((r) => only.has(r.period)), [loaded.data, only.has]);
@@ -77,9 +77,9 @@ export default function Sales() {
 
   return (
     <div className="space-y-5">
-      <PageHead title="Invoices & HSN" caption="Sales documents that a check finds wrong: e-invoice, e-way bill and HSN, with what to do about each.">
+      <PageHead title="Invoices & HSN" caption="Sales documents that a check finds wrong: e-invoice, e-way bill and HSN, with what to do about each."
+        range filters={[periodChip(only)]} shown={loaded.data && only.active ? [inPeriod.length, loaded.data.rows.length] : null}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
-        <PeriodChip filter={only} />
         {explained > 0 && (
           <FilterChip onClear={() => set({ explained: withExplained ? "" : "1" })} action={withExplained ? "hide" : "show"}
             title={withExplained ? "Hide the explained documents" : "Show the explained documents too"}>
@@ -96,7 +96,7 @@ export default function Sales() {
       {!loaded.error && !loaded.data && <Message>Loading…</Message>}
       {loaded.data && (
         <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`} role="tabpanel" aria-label={TAB_LABEL[tab]}>
-          <DataTable rows={rows} columns={columns} rowKey={(r) => `${r.code}|${r.reference_doctype}|${r.reference_name}|${r.period}`} search={search}
+          <DataTable searchParam="q" rows={rows} columns={columns} rowKey={(r) => `${r.code}|${r.reference_doctype}|${r.reference_name}|${r.period}`} search={search}
             searchPlaceholder="Invoice, customer, message" csvName={`gst-sales-${tab}${gstin ? `-${gstin}` : ""}${only.period ? `-${only.period}` : ""}.csv`} resetKey={`${tab}|${only.label}|${withExplained}`}
             toolbar={<IssuesLink shell={shell} gstin={gstin} />} empty={`Nothing here: no ${TAB_LABEL[tab].toLowerCase()}${only.period ? ` in ${only.label}` : ""}.`} minWidth="1050px"
             actions={boot.can_explain ? (r) => (r.explained && r.review

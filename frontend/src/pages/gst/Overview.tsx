@@ -3,14 +3,15 @@
 // GSTIN. Every number links to its rows.
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { ago } from "../../format";
 import { Message } from "../../Layout";
 import {
-  getOverview, type GstinOverview, type ReadyBoot, type RedCounts, type SetupWarning, type Tile, type Tiles,
+  getOverview, type DrillRef, type GstinOverview, type ReadyBoot, type RedCounts, type SetupWarning, type Tile, type Tiles,
 } from "../../gst/api";
+import { Figure, drillOf } from "../../gst/Breakup";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
+import { useGstLoad } from "../../gst/fresh";
 import { count, deskUrl, periodLabel, rupees, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { PullsOff } from "../../gst/hints";
@@ -39,7 +40,7 @@ export default function Overview() {
   const shell = useGst();
   const { gstin, range } = shell;
   const boot = readyBoot(shell);
-  const loaded = useLoad(
+  const loaded = useGstLoad(
     () => whenBoot(shell, () => getOverview(gstin, range.from, range.to)),
     `${gstin}|${range.from}|${range.to}|${shell.version}|${!!boot}`,
   );
@@ -51,7 +52,7 @@ export default function Overview() {
 
   return (
     <div className="space-y-6">
-      <PageHead title="GST overview" caption={<>{boot.company} · whether GST is in order, what to do next, then where the bills stand</>}>
+      <PageHead title="GST overview" caption={<>{boot.company} · whether GST is in order, what to do next, then where the bills stand</>} range>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
 
@@ -142,18 +143,20 @@ function BillTiles({ shell, gstin, tiles }: { shell: GstShell; gstin: string; ti
         </div>
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
           <TileCard label="Ready to claim" tile={ready} to={claims("ready")} tone={ready.count ? "good" : undefined}
-            caption="every step passed, for an open GSTR-3B" />
+            caption="every step passed, for an open GSTR-3B" drill={drillOf(tiles.drill, "ready")} />
           <TileCard label="Missed in a filed return" tile={missed} to={claims("missed")} tone={missed.count ? "warn" : undefined}
-            caption="its GSTR-3B is filed: claim it late" />
+            caption="its GSTR-3B is filed: claim it late" drill={drillOf(tiles.drill, "missed")} />
           <TileCard label="Stuck" tile={stuck} to={claims("stuck")} tone={stuck.count ? "warn" : undefined}
-            caption="a step is not passed yet" />
+            caption="a step is not passed yet" drill={drillOf(tiles.drill, "unclaimed")} />
         </div>
       </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-        <TileCard label="Claimed" tile={tiles.claimed} to={claims("claimed")} tone="good" caption="in a GSTR-3B of the range" />
-        <TileCard label="Not claimable" tile={tiles.not_claimable} to={claims("not_claimable")} caption="URD, composition, PoS" />
+        <TileCard label="Claimed" tile={tiles.claimed} to={claims("claimed")} tone="good" caption="in a GSTR-3B of the range"
+          drill={drillOf(tiles.drill, "claimed")} />
+        <TileCard label="Not claimable" tile={tiles.not_claimable} to={claims("not_claimable")} caption="URD, composition, PoS"
+          drill={drillOf(tiles.drill, "not_claimable")} />
         <TileCard label="Portal only" tile={tiles.portal_only} to={claims("portal_only")} tone={tiles.portal_only.count ? "warn" : undefined}
-          caption="no bill in the books" />
+          caption="no bill in the books" drill={drillOf(tiles.drill, "portal_only")} />
       </div>
     </>
   );
@@ -175,11 +178,13 @@ function IssueTiles({ shell, gstin, red, missing }: { shell: GstShell; gstin: st
 /** The same counts per GSTIN: secondary, so it starts folded away. */
 function ByGstin({ shell, rows }: { shell: GstShell; rows: GstinOverview[] }) {
   const [open, setOpen] = useState(false);
-  const cell = (tile: Tile | undefined, to: string) => (
-    <Link to={to} className="block rounded-md px-1 py-0.5 hover:bg-accent-soft" title={rupees(taxOf(tile ?? NONE))}>
-      <span className="font-semibold tabular-nums">{count((tile ?? NONE).count)}</span>
-      <span className="block text-[11px] tabular-nums text-ink-3">{rupees(taxOf(tile ?? NONE))}</span>
-    </Link>
+  const cell = (tile: Tile | undefined, to: string, drill?: DrillRef) => (
+    <div className="rounded-md px-1 py-0.5 hover:bg-accent-soft">
+      <Link to={to} className="block font-semibold tabular-nums" title={rupees(taxOf(tile ?? NONE))}>{count((tile ?? NONE).count)}</Link>
+      <span className="block text-[11px] tabular-nums text-ink-3">
+        {drill && taxOf(tile ?? NONE) ? <Figure drill={drill} shown={tile ?? NONE} label="Tax">{rupees(taxOf(tile ?? NONE))}</Figure> : rupees(taxOf(tile ?? NONE))}
+      </span>
+    </div>
   );
   const num = (value: number, to: string, tone: string) => (
     <Link to={to} className={`block rounded-md px-1 py-0.5 font-semibold tabular-nums hover:bg-accent-soft ${value ? tone : "text-ink-3"}`}>{count(value)}</Link>
@@ -217,12 +222,12 @@ function ByGstin({ shell, rows }: { shell: GstShell; rows: GstinOverview[] }) {
                       <div className="text-xs tabular-nums text-ink-3">{g.gstin}</div>
                       {!g.session_valid && <div className="text-[11px] text-amber-700 dark:text-amber-400">portal session expired</div>}
                     </td>
-                    <td className="px-2 py-2 text-right">{cell(g.tiles.ready, claims("ready"))}</td>
-                    <td className="px-2 py-2 text-right">{cell(g.tiles.missed, claims("missed"))}</td>
-                    <td className="px-2 py-2 text-right">{cell(g.tiles.unclaimed, claims("stuck"))}</td>
-                    <td className="px-2 py-2 text-right">{cell(g.tiles.claimed, claims("claimed"))}</td>
-                    <td className="px-2 py-2 text-right">{cell(g.tiles.not_claimable, claims("not_claimable"))}</td>
-                    <td className="px-2 py-2 text-right">{cell(g.tiles.portal_only, claims("portal_only"))}</td>
+                    <td className="px-2 py-2 text-right">{cell(g.tiles.ready, claims("ready"), drillOf(g.tiles.drill, "ready"))}</td>
+                    <td className="px-2 py-2 text-right">{cell(g.tiles.missed, claims("missed"), drillOf(g.tiles.drill, "missed"))}</td>
+                    <td className="px-2 py-2 text-right">{cell(g.tiles.unclaimed, claims("stuck"), drillOf(g.tiles.drill, "unclaimed"))}</td>
+                    <td className="px-2 py-2 text-right">{cell(g.tiles.claimed, claims("claimed"), drillOf(g.tiles.drill, "claimed"))}</td>
+                    <td className="px-2 py-2 text-right">{cell(g.tiles.not_claimable, claims("not_claimable"), drillOf(g.tiles.drill, "not_claimable"))}</td>
+                    <td className="px-2 py-2 text-right">{cell(g.tiles.portal_only, claims("portal_only"), drillOf(g.tiles.drill, "portal_only"))}</td>
                     <td className="px-2 py-2 text-right">{num(g.red.current, issues({ show: "current" }), bad)}</td>
                     <td className="px-2 py-2 text-right">{num(g.red.earlier, issues({ show: "earlier" }), bad)}</td>
                     <td className="px-2 py-2 text-right">{num(g.red.amber, issues({ show: "amber" }), "text-amber-700 dark:text-amber-400")}</td>

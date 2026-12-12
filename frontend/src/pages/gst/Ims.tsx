@@ -3,7 +3,6 @@
 // it happens here, through the same checks as the rest of GST control: not in India Compliance's IMS tool.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message } from "../../Layout";
@@ -13,6 +12,7 @@ import {
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
+import { useGstLoad } from "../../gst/fresh";
 import { HEAD_LABEL, count, humanize, imsTone, isBill, isPeriod, periodLabel, periodsBetween, rupees, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { Badge, Dialog, ErrorText, GstinChooser, OneGstinPicker, PageHead, Tabs, oneGstin } from "../../gst/ui";
@@ -43,7 +43,7 @@ export default function Ims() {
   const [dialog, setDialog] = useState<Dialogs | null>(null);
   const [match, setMatch] = useState<ImsRow | null>(null);
 
-  const loaded = useLoad(
+  const loaded = useGstLoad(
     () => (gstin ? whenBoot(shell, () => getImsRows(gstin, view, period || undefined).then((data) => ({ key: `${gstin}|${view}|${period}`, data })))
       : new Promise<{ key: string; data: ImsRows }>(() => {})),
     `${gstin}|${view}|${period}|${shell.version}|${!!boot}`,
@@ -80,7 +80,12 @@ export default function Ims() {
 
   return (
     <div className="space-y-5">
-      <PageHead title="IMS & matching" caption="Decide each supplier document, upload the decisions to the portal, and match documents to bills.">
+      <PageHead title="IMS & matching" caption="Decide each supplier document, upload the decisions to the portal, and match documents to bills."
+        shown={fresh && q ? [rows.length, fresh.rows.length] : null}
+        filters={[
+          !!period && { key: "period", label: <>GSTR-2B period: {periodLabel(period)}</>, params: ["period", "quarter"], title: "Every period" },
+          !!q && { key: "q", label: <>Document: <span className="break-all">{q}</span></>, params: ["q"], title: "Every document" },
+        ]}>
         <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
         {gstin && (
           <select className="field" value={period} onChange={(e) => set({ period: e.target.value })} aria-label="Period">
@@ -106,13 +111,6 @@ export default function Ims() {
               </>
             )}
           </p>
-
-          {q && (
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-accent-soft/50 px-3 py-2 text-sm">
-              <span>Only documents matching <b className="break-all">{q}</b></span>
-              <button className="text-xs text-accent hover:underline" onClick={() => set({ q: "" })}>Show every document</button>
-            </div>
-          )}
 
           {canAct && picked.length > 0 && (
             <div className="sticky top-16 z-20 flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-surface px-3 py-2 shadow-pop">
@@ -148,7 +146,7 @@ export default function Ims() {
                 rowNote={(r) => <RowNote row={r} refused={refused[r.name]} />}
                 resetKey={`${gstin}|${view}`}
                 empty={{ decide: "Nothing to decide.", upload: "Nothing waits to be uploaded.", unmatched: "Every document has a bill.", all: "No IMS document for this GSTIN." }[view]}
-                minWidth="1300px"
+                minWidth="1420px"
               />
             </section>
           )}
@@ -159,20 +157,7 @@ export default function Ims() {
         <ActionDialog shell={shell} gstin={gstin} action={dialog.action} rows={dialog.rows} onClose={() => setDialog(null)}
           onDone={(r) => { setRefused(r); setSelected(new Set()); }} />
       )}
-      {dialog?.kind === "upload" && (
-        <ConfirmDialog title={`Upload IMS decisions · ${gstin}`} confirm="Upload to the portal" onClose={() => setDialog(null)}
-          run={async () => {
-            const result = await imsUpload(gstin);
-            shell.notify({ tone: "good", text: result?.message || `The IMS decisions of ${gstin} are sent to the portal.` });
-            shell.refresh();
-          }}>
-          <p>
-            Send the decisions made here{counts?.upload ? <> (<b>{count(counts.upload)}</b> waiting)</> : null} for{" "}
-            <span className="tabular-nums">{gstin}</span> to the GST portal now? This calls the portal with the saved session.
-          </p>
-          <p className="mt-2 text-ink-3">A GSTR-2B generated before the upload does not show them: regenerate it afterwards on Portal data.</p>
-        </ConfirmDialog>
-      )}
+      {dialog?.kind === "upload" && <UploadDialog shell={shell} gstin={gstin} onClose={() => setDialog(null)} />}
       {dialog?.kind === "download" && (
         <ConfirmDialog title={`Download IMS · ${gstin}`} confirm="Download from the portal" onClose={() => setDialog(null)}
           run={async () => {
@@ -284,7 +269,7 @@ const byLabel = (rows: ImsRow[], name: string) => {
 
 /** One document: its bill now, Unlink, and the bills it could be, best first, with Link. */
 function MatchDialog({ shell, row, canAct, onClose }: { shell: GstShell; row: ImsRow; canAct: boolean; onClose: () => void }) {
-  const candidates = useLoad(() => getMatchCandidates(row.name), row.name);
+  const candidates = useGstLoad(() => getMatchCandidates(row.name), row.name, { track: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [unlinking, setUnlinking] = useState(false);
@@ -432,18 +417,31 @@ function columnsFor(open: GstShell["openBill"], onMatch: (row: ImsRow) => void):
       ),
     },
     {
-      key: "ims", label: "IMS action", value: (r) => `${r.ims_action ?? ""} ${r.previous_ims_action ?? ""}`, csv: (r) => r.ims_action,
-      className: "min-w-[8.5rem]",
+      // Ours, and for a decision not uploaded yet both sides in words: what the portal has is not what is decided here.
+      key: "ims", label: "IMS action here", value: (r) => `${r.ims_action ?? ""} ${r.pending_upload ? "not uploaded yet" : ""}`, csv: (r) => r.ims_action,
+      className: "min-w-[10rem]",
       render: (r) => (
         <div className="space-y-0.5">
           <Badge tone={imsTone(r.ims_action)}>{r.ims_action || "No Action"}</Badge>
-          {r.pending_upload
-            ? <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400" title={`The portal has ${r.previous_ims_action || "No Action"}`}>not uploaded yet</div>
-            : r.previous_ims_action && r.previous_ims_action !== r.ims_action && <div className="text-[11px] text-ink-3">portal: {r.previous_ims_action}</div>}
+          {r.pending_upload && (
+            <div className="max-w-[14rem] text-[11px] font-medium text-amber-700 dark:text-amber-400">
+              Here: {r.ims_action || "No Action"} · Portal: {r.previous_ims_action || "No Action"} · not uploaded yet
+            </div>
+          )}
         </div>
       ),
     },
-    { key: "portal", label: "On the portal", value: (r) => r.previous_ims_action, hidden: true },
+    {
+      key: "portal", label: "On the portal", value: (r) => r.previous_ims_action || "No Action", className: "min-w-[7rem]",
+      render: (r) => (
+        <div className="space-y-0.5">
+          <Badge tone={imsTone(r.previous_ims_action)}>{r.previous_ims_action || "No Action"}</Badge>
+          {!r.pending_upload && r.previous_ims_action && r.previous_ims_action !== r.ims_action && (
+            <div className="text-[11px] text-ink-3">differs from here</div>
+          )}
+        </div>
+      ),
+    },
     {
       key: "bill", label: "Bill", value: (r) => `${r.link_name ?? ""} ${r.bill_status ?? ""}`, csv: (r) => r.link_name,
       className: "min-w-[9.5rem] whitespace-nowrap",
@@ -463,4 +461,29 @@ function columnsFor(open: GstShell["openBill"], onMatch: (row: ImsRow) => void):
     ...HEADS.map((h): Column<ImsRow> => ({ key: h, label: HEAD_LABEL[h], amount: true, value: (r) => r[h] })),
     { key: "total", label: "Total", amount: true, value: (r) => taxOf(r), render: (r) => <b><Amount value={taxOf(r)} /></b> },
   ];
+}
+
+/** Upload the IMS decisions: how many wait is counted live (live=1), not from the page's cached answer. */
+function UploadDialog({ shell, gstin, onClose }: { shell: GstShell; gstin: string; onClose: () => void }) {
+  const live = useGstLoad(() => getImsRows(gstin, "upload", undefined, true), `${gstin}|upload|live`, { track: false });
+  const waiting = live.data?.counts?.upload;
+  return (
+    <ConfirmDialog title={`Upload IMS decisions · ${gstin}`} confirm="Upload to the portal" onClose={onClose} disabled={!live.data}
+      run={async () => {
+        const result = await imsUpload(gstin);
+        shell.notify({ tone: "good", text: result?.message || `The IMS decisions of ${gstin} are sent to the portal.` });
+        shell.refresh();
+      }}>
+      <p>
+        Send the decisions made here{waiting ? <> (<b>{count(waiting)}</b> waiting)</> : null} for{" "}
+        <span className="tabular-nums">{gstin}</span> to the GST portal now? This calls the portal with the saved session.
+      </p>
+      <p className="mt-2 text-sm">
+        {live.error ? <span className="text-rose-700 dark:text-rose-400">{humanize(live.error)}</span>
+          : !live.data ? <span className="text-ink-3">Counting the decisions waiting…</span>
+          : !waiting ? <span className="text-amber-700 dark:text-amber-400">No decision is waiting to be uploaded now.</span> : null}
+      </p>
+      <p className="mt-2 text-ink-3">A GSTR-2B generated before the upload does not show them: regenerate it afterwards on Portal data.</p>
+    </ConfirmDialog>
+  );
 }

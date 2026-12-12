@@ -5,7 +5,6 @@
 // actions), else the open one; a period with only data missing never picks it.
 import { useEffect } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useLoad } from "../../api";
 import Icon from "../../components/Icon";
 import { Message } from "../../Layout";
 import {
@@ -15,6 +14,7 @@ import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
   HELP, PAGE_LABEL, count, humanize, isPeriod, periodKey, periodLabel, quarter, statusUnknownStep, stepBadge,
 } from "../../gst/format";
+import { useGstLoad } from "../../gst/fresh";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodedText, PullsOff } from "../../gst/hints";
 import { Badge, GstinChooser, OneGstinPicker, PageHead, oneGstin } from "../../gst/ui";
@@ -33,7 +33,7 @@ export default function Close() {
   const wanted = params.get("period");
   const chosen = isPeriod(wanted) ? wanted : null;
   // No period asked: the oldest one with a return overdue or not known. Only loaded when needed.
-  const actions = useLoad(
+  const actions = useGstLoad(
     () => (gstin && !chosen ? whenBoot(shell, () => getNextActions(gstin)) : new Promise<NextAction[]>(() => {})),
     `${gstin}|${!chosen}|${!!boot}`,
   );
@@ -43,7 +43,7 @@ export default function Close() {
   // The server answers a mid-quarter month for its quarter.
   const asked = chosen ?? fallback ?? "";
   const key = `${gstin}|${asked}|${shell.version}|${!!boot}`;
-  const loaded = useLoad(
+  const loaded = useGstLoad(
     () => (gstin && asked ? whenBoot(shell, () => getCloseSteps(gstin, asked)) : new Promise<CloseSteps>(() => {})),
     key,
   );
@@ -100,7 +100,7 @@ export default function Close() {
 
 /** Month close works on one GSTIN: pick one, seeing which have something to do. */
 function Chooser({ shell, boot }: { shell: GstShell; boot: ReadyBoot }) {
-  const next = useLoad(() => whenBoot(shell, () => getNextActions()), `all|${shell.version}`);
+  const next = useGstLoad(() => whenBoot(shell, () => getNextActions()), `all|${shell.version}`);
   const left = (g: string) => next.data?.filter((a) => a.gstin === g).length;
   return (
     <GstinChooser boot={boot} noIsd title="Pick a GSTIN to close its period" onPick={shell.setGstin}

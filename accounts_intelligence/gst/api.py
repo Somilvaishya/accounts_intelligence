@@ -4,6 +4,14 @@ view                         Accounts User, Accounts Manager, Accounts Intellige
 explain / reopen a red item  Accounts Manager, Accounts Intelligence Manager, System Manager
 claim, IMS, pulls            Accounts Manager, System Manager (plus India Compliance's own checks)
 register correction          both of the above (apply_fix)
+
+Every GET a GST page loads is served cache-first (gst/fresh.py, @fresh.cached: its check runs before the cache is
+read; refresh=1 works it out now), but bill_detail, match_candidates and fix_suggestion (one record or period, read
+just before a write), dashboard_boot (the user's own rights) and the CSV downloads, which are worked out live. A cached
+answer whose figures a confirmation shows right before a write takes live=1 (@fresh.cached(live=True): worked out in
+the request, never stored): table4 (Claim all ready), ims_rows (the IMS upload's waiting count), reversals and rule42
+(a reversal's or a reclaim's amount), gstr3b_periods (the open periods a reversal may be posted in) and credit_ledger
+(the opening its form starts from).
 """
 
 import re
@@ -12,7 +20,7 @@ import frappe
 from frappe import _
 from frappe.utils import now_datetime
 
-from accounts_intelligence.gst import register
+from accounts_intelligence.gst import fresh, register
 
 REVIEW = "Accounts Intelligence GST Review"
 VIEW_ROLES = (
@@ -188,6 +196,19 @@ def _gstin_arg(gstin: str | None):
 		_own_gstin(gstin)
 
 
+def _view_any(gstin: str | None = None, **_):
+	"""A cached GET's checks (gst/fresh.py), run before its cache is read: the view roles and, when one is given, a GSTIN
+	of the company's own."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+
+
+def _view_own(gstin: str | None = None, **_):
+	"""A cached GET's checks for one of the company's own GSTINs, run before its cache is read."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+
+
 def _pulls_on():
 	"""Nothing reaches the GST portal unless "Pull from GST Portal" is on (spec section 10)."""
 	from accounts_intelligence import gst
@@ -260,25 +281,29 @@ def dashboard_boot() -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def overview(gstin: str | None = None, from_period: str | None = None, to_period: str | None = None) -> dict:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
-	from accounts_intelligence.gst import views
+	from accounts_intelligence.gst import breakup, views
 
-	return views.overview(gstin, from_period, to_period)
+	return breakup.mark_overview(views.overview(gstin, from_period, to_period), gstin, from_period, to_period)
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def verdict(gstin: str | None = None) -> dict:
 	"""Is GST in order: a summary and the lines that say why not (gst/verdict.py)."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst import verdict as answer
 
-	return answer.verdict(gstin or None)
+	return breakup.mark_verdict(answer.verdict(gstin or None), gstin)
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def claims(
 	tab: str, gstin: str | None = None, from_period: str | None = None, to_period: str | None = None
 ) -> dict:
@@ -308,15 +333,17 @@ def bill_detail(doctype: str, name: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own, live=True)
 def table4(gstin: str, period: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
-	from accounts_intelligence.gst import views
+	from accounts_intelligence.gst import breakup, views
 
-	return views.table4(gstin, period)
+	return breakup.mark_table4(views.table4(gstin, period))
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def red_list(gstin: str | None = None) -> dict:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -327,6 +354,7 @@ def red_list(gstin: str | None = None) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def missing_data(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -336,6 +364,7 @@ def missing_data(gstin: str | None = None) -> list:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def filed_periods(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -345,6 +374,7 @@ def filed_periods(gstin: str | None = None) -> list:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def portal_status(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -455,6 +485,7 @@ def _inward_gstin(inward: str) -> str:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own, live=True)
 def ims_rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
@@ -523,6 +554,7 @@ def match_unlink(inward: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
 def close_steps(gstin: str, period: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
@@ -532,6 +564,7 @@ def close_steps(gstin: str, period: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def next_actions(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -551,22 +584,26 @@ def _period_arg(period: str):
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def gstr1_periods(gstin: str | None = None) -> list:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.sales import gstr1
 
-	return gstr1.periods_list(gstin or None)
+	return breakup.mark_gstr1(gstr1.periods_list(gstin or None))
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
 def gstr1_detail(gstin: str, period: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
 	_period_arg(period)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.sales import gstr1
 
-	return gstr1.detail(gstin, period)
+	return breakup.mark_gstr1_detail(gstr1.detail(gstin, period), gstin, period)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -582,6 +619,7 @@ def gstr1_recompute(gstin: str, period: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def sales_checks(gstin: str | None = None, code: str | None = None) -> dict:
 	"""E-invoice, e-way bill and HSN issues (E1–E5, H1–H3) with their counts."""
 	require(VIEW_ROLES)
@@ -597,34 +635,40 @@ def sales_checks(gstin: str | None = None, code: str | None = None) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any, live=True)
 def gstr3b_periods(gstin: str | None = None) -> list:
 	"""Every GSTR-3B period from the start period, newest first: status, due date, days late, every table's books
 	against filed, interest and late fee due against paid."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.liability import gstr3b
 
-	return gstr3b.periods_list(gstin or None)
+	return breakup.mark_gstr3b(gstr3b.periods_list(gstin or None))
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
 def gstr3b_prepare(gstin: str, period: str) -> dict:
 	"""The figures to file for a GSTR-3B: 3.1, 3.1.1, 3.2 and 5 from the books, 4 from the register, 6.1 from them."""
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
 	_period_arg(period)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.liability import gstr3b
 
-	return gstr3b.prepare(gstin, period, with_warnings=True)
+	return breakup.mark_prepare(gstr3b.prepare(gstin, period, with_warnings=True))
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own, live=True)
 def credit_ledger(gstin: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.liability import ledger
 
-	return ledger.credit_ledger(gstin)
+	return breakup.mark_ledger(ledger.credit_ledger(gstin), gstin)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -684,25 +728,29 @@ def set_filed_tables(gstin: str, period: str, tables: str | dict) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own, live=True)
 def rule42(gstin: str, fy: str) -> dict:
 	"""Rules 42 / 43 for one GSTIN and financial year ("2026-2027"): every period's common credit, exempt and total
 	turnover, ratio, required, booked and difference, the annual true-up, and whether the rules apply."""
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.reversal import rule42 as rules
 
-	return rules.months(gstin, fy)
+	return breakup.mark_rule42(rules.months(gstin, fy), gstin, fy)
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any, live=True)
 def reversals(gstin: str | None = None, rule: str | None = None, state: str | None = "all") -> dict:
 	"""Every reversal due, booked, reclaim due or reclaimed (Rules 37, 37A, 42 / 43) and the 17(5) credit India Compliance
 	books itself: {"rows", "counts", "notes"}."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.reversal import view
 
-	return view.reversals(gstin or None, rule or None, state or "all")
+	return breakup.mark_reversals(view.reversals(gstin or None, rule or None, state or "all"), gstin)
 
 
 def _json_list(value) -> list:
@@ -741,47 +789,55 @@ def book_reclaim(register_names: str | list, period: str | None = None) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def suppliers(gstin: str | None = None) -> dict:
 	"""Every supplier GSTIN of the company's bills: {"gstr2a_on", "source", "rows"}; a row's GSTR-2A counts are None while
 	GSTR-2A is off."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.other import suppliers as view
 
-	return view.view(gstin or None)
+	return breakup.mark_suppliers(view.view(gstin or None), gstin)
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def tdstcs(gstin: str | None = None) -> list:
 	"""TDS / TCS credits per GSTIN, period and kind: the portal (GSTR-2A) against the receivable accounts' debits, and the
 	operators e-commerce sales went through."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.other import tdstcs as credits
 
-	return credits.rows(gstin or None)
+	return breakup.mark_tdstcs(credits.rows(gstin or None))
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def isd(gstin: str | None = None) -> dict:
 	"""ISD credit: as distributor (received against distributed per ISD GSTIN and month) and as recipient (ISD credit in
 	GSTR-2B against ISD Recipient Invoices booked)."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.other import isd as distribution
 
-	return distribution.view(gstin or None)
+	return breakup.mark_isd(distribution.view(gstin or None))
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
 def jobwork(gstin: str | None = None) -> dict:
 	"""Goods at job workers: every challan line with what came back and its one- / three-year limit, and the ITC-04
 	periods with movements and whether each is marked filed."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.other import itc04
 
-	return itc04.view(gstin or None)
+	return breakup.mark_jobwork(itc04.view(gstin or None))
 
 
 @frappe.whitelist(methods=["POST"])
@@ -801,14 +857,16 @@ def mark_itc04_filed(gstin: str, period: str, filed: str | int = 1) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
 def annual(gstin: str, fy: str) -> dict:
 	"""GSTR-9 and GSTR-9C of the GSTIN's financial year ("2026-2027") as stored: every line with its source, the
 	checks (Y1, Y2), whether the year is complete and what it is missing. Never worked out here (annual_recompute)."""
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.annual import year
 
-	return year.view(gstin, fy)
+	return breakup.mark_annual(year.view(gstin, fy), gstin, fy)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -849,4 +907,53 @@ def annual_csv(gstin: str, fy: str):
 	content = year.csv_content(gstin, fy)
 	frappe.response["filename"] = f"GSTR-9 {gstin} {fy_label(parse_fy(fy))}.csv"
 	frappe.response["filecontent"] = content
+	frappe.response["type"] = "download"
+
+
+# ── drill-down: the documents behind a figure (gst/breakup.py) ───────────────
+
+
+@fresh.cached(_view_any)
+def _breakup(figure: str, gstin: str | None = None, period: str | None = None, head: str | None = None,
+			 extra: str | None = None) -> dict:  # fmt: skip
+	"""The breakup as worked out, cached (api.breakup checks the figure the page showed against it, after the cache)."""
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import breakup as figures
+
+	return figures.worked_out(figure, gstin or None, period or None, head or None, extra or None)
+
+
+@frappe.whitelist(methods=["GET"])
+def breakup(figure: str, gstin: str | None = None, period: str | None = None, head: str | None = None,
+			extra: str | None = None, shown: str | float | dict | None = None, shown_at: str | None = None,
+			refresh: str | int | None = None, live: str | int | None = None) -> dict:  # fmt: skip
+	"""The documents behind one figure a GST page shows (its "drill" entry): {title, figure, gstin, period, head, source,
+	total, rows (each with its key), count, truncated, rows_total, reconcile (each line with its kind), adds_up}; rows +
+	reconcile lines = total. Served from _breakup's cache; shown (the figure as the page showed it: heads as JSON, or a
+	number) and shown_at (when the page's answer was worked out) are checked against it after, outside the cache key:
+	differing beyond the tolerance, a difference line says so and adds_up is false (breakup.compare_shown)."""
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import breakup as figures
+
+	flags = {k: v for k, v in (("refresh", refresh), ("live", live)) if v not in (None, "")}
+	return figures.compare_shown(_breakup(figure, gstin, period, head, extra, **flags), shown, shown_at)
+
+
+# served from _breakup's cache: it is the cached GET (gst/fresh.py), the figure shown is compared after it
+breakup.fresh_path = _breakup.fresh_path
+breakup.fresh_live = getattr(_breakup, "fresh_live", False)
+
+
+@frappe.whitelist(methods=["GET"])
+def breakup_csv(figure: str, gstin: str | None = None, period: str | None = None, head: str | None = None,
+				extra: str | None = None):  # fmt: skip
+	"""The same breakup as a CSV file download: every document, up to breakup.CSV_CAP (a last line says so when it
+	stops there); worked out live."""
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import breakup as figures
+
+	result = figures.worked_out(figure, gstin or None, period or None, head or None, extra or None, cap=figures.CSV_CAP)
+	name = " ".join(x for x in (result["title"], result["gstin"], result["period"]) if x)
+	frappe.response["filename"] = f"{re.sub(r'[^A-Za-z0-9 ._()-]+', ' ', name).strip()}.csv"
+	frappe.response["filecontent"] = figures.csv_content(result)
 	frappe.response["type"] = "download"
