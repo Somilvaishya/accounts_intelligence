@@ -46,9 +46,13 @@ def _gstins(gstin=None) -> list[str]:
 	return [gstin] if gstin in own else own
 
 
+SETTINGS_ROUTE = "/app/accounts-intelligence-settings"
+
+
 def boot() -> dict:
 	"""What the pages need before anything else: mode, company, GSTINs, periods and what the user may do."""
 	from accounts_intelligence import roles
+	from accounts_intelligence.gst import codes
 	from accounts_intelligence.gst.api import ACT_ROLES, EXPLAIN_ROLES
 
 	settings = frappe.get_cached_doc(gst.SETTINGS)
@@ -68,6 +72,10 @@ def boot() -> dict:
 		"can_act": bool(user_roles & set(ACT_ROLES)) or frappe.session.user == "Administrator",
 		"server_url": roles.dashboard_url() if settings.mode == "Client" else None,
 		"pull_enabled": bool(cint(settings.gst_pull_enabled)),
+		# round 3: the same flag under the contract's name, every issue code's title, and where pulls are turned on
+		"pulls_enabled": bool(cint(settings.gst_pull_enabled)),
+		"codes": dict(codes.TITLES),
+		"settings_route": SETTINGS_ROUTE,
 	}
 
 

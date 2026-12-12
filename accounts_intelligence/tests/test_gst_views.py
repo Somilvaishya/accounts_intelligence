@@ -33,6 +33,26 @@ class TestViews(GSTTestCase):
 		self.assertEqual(boot["latest_period"], this_period())
 		self.assertTrue(boot["can_act"])
 
+	def test_boot_titles_every_issue_code_and_says_where_pulls_are_turned_on(self):
+		"""Round 3, B4: every code the GST code can raise has a one-line title; pulls on or off and where to turn them on."""
+		import os
+		import re
+
+		root = os.path.dirname(gst.__file__)
+		raised = set()
+		for folder, _dirs, files in os.walk(root):
+			for name in files:
+				if name.endswith(".py"):
+					with open(os.path.join(folder, name)) as source:
+						raised |= set(re.findall(r'"([RDSEHLVJITAY][0-9]{1,2})"', source.read()))
+		boot = views.boot()
+		self.assertTrue(raised)
+		self.assertEqual(raised - set(boot["codes"]), set())
+		self.assertTrue(all(isinstance(t, str) and t and "\n" not in t for t in boot["codes"].values()))
+		self.assertEqual(boot["codes"]["D2"], "Filing status not known")
+		self.assertIsInstance(boot["pulls_enabled"], bool)
+		self.assertEqual(boot["settings_route"], "/app/accounts-intelligence-settings")
+
 	def test_unclaimed_row_ready_for_this_period(self):
 		bill = self.ready()
 		row = self.row("Unclaimed", bill.name)
