@@ -425,7 +425,7 @@ class TestNextYearAndHSN(SalesCreditCase):
 	"""Task 3: Tables 10–14, 17 and 18."""
 
 	def test_tables_10_and_11_from_the_next_years_gstr1_amendments(self):
-		self.gstr1("052027")
+		self.gstr1("042027")  # the next year's first return: what it amends was reported before it, in this year
 		result = self.compute()
 		self.assertEqual(self.values(result, "10", "10"), self.heads(75, 0, 4.5, 4.5))
 		self.assertEqual(self.values(result, "11", "11"), self.heads(-20, 0, -1.8, -1.8))
@@ -436,6 +436,18 @@ class TestNextYearAndHSN(SalesCreditCase):
 		self.assertTrue(any(m.startswith("Tables 8C and 10–14 are not final until 30 Nov 2027") for m in result["missing"]))
 		# amendments in this year's own returns are 4K / 4L, not 10 / 11
 		self.assertEqual(self.line(result, "4", "4K")["taxable"], None)
+
+	def test_10_and_11_not_known_when_a_later_return_of_the_next_year_amends(self):
+		"""Round 3, R11: an amendment filed in May 2027 may be of a document of April 2027 (next year's, not this year's);
+		India Compliance keeps a filed GSTR-1's amendments as summary rows per section, with no document dates, so which
+		year's documents they amend is not known: Tables 10, 11 and 14 are not worked out, never counted in full."""
+		self.gstr1("042027")
+		self.gstr1("052027")
+		result = self.compute()
+		self.assertIsNone(self.line(result, "10", "10")["taxable"])
+		self.assertIsNone(self.line(result, "11", "11")["cgst"])
+		self.assertIsNone(self.line(result, "14", "14-payable")["cgst"])
+		self.assertTrue(any("May 2027" in m and "which year" in m for m in result["missing"]), result["missing"])
 
 	def test_10_and_11_take_the_next_years_notes_on_this_years_invoices(self):
 		"""Final review M11 2: GSTR-9 Tables 10 and 11 take the next year's credit and debit notes (to October) on the

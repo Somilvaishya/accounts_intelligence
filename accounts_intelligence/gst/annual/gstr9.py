@@ -307,7 +307,8 @@ def notes_on_the_year(gstin: str, year: int) -> tuple[dict | None, dict | None]:
 
 def next_year_side(gstin: str, year: int, day) -> dict:
 	"""Tables 10 and 11: what the next year's returns up to October (sections 34(2) and 37(3) end them on 30 November)
-	change of the year's supplies: GSTR-1 amendments, net per section as the summaries give them, and debit / credit
+	change of the year's supplies: GSTR-1 amendments of the year's documents (net per section as the summaries give
+	them: the next year's first return's; any later return's amendment makes them not known, R11), and debit / credit
 	notes on the year's invoices (the books, notes_on_the_year): increases to 10, reductions to 11 ({"10", "11":
 	figures | None, "sources": {"10", "11": source}, "complete", "missing"})."""
 	window = next_window(year)
@@ -320,10 +321,18 @@ def next_year_side(gstin: str, year: int, day) -> dict:
 		if periods.key(p) <= periods.key(window[-1]) and (not logs.get(p) or logs[p].filing_status != "Filed")
 	]  # fmt: skip
 	complete = complete and not unfiled_3b
-	lines = outward_lines(found["data"])
+	# round 3, R11: India Compliance keeps a filed GSTR-1's amendments as summary rows per section, with no document
+	# dates. What the next year's first return (April: monthly, or a quarterly filer's IFF) amends was reported before
+	# it, in this year; a later return may amend a next-year document: when one does, 10 and 11 are not known
+	first = window[0]
+	unsure = [
+		p for p in sorted(found["data"], key=periods.key)
+		if p != first and any(True for _ in _amendments(found["data"][p].get("summary")))
+	]  # fmt: skip
+	lines = outward_lines({p: d for p, d in found["data"].items() if p == first})
 	up = down = None
 	sources = {"10": [], "11": []}
-	if found["data"]:
+	if first in found["data"]:
 		up = add(add(zero(), lines["4K"]), {"taxable": lines["5J"]["taxable"]})
 		down = add(add(zero(), lines["4L"]), {"taxable": lines["5K"]["taxable"]})
 		sources = {"10": [GSTR1_FILED], "11": [GSTR1_FILED]}
@@ -335,6 +344,13 @@ def next_year_side(gstin: str, year: int, day) -> dict:
 		down = add(down or zero(), credit_notes)
 		sources["11"].append(BOOKS)
 	missing = []
+	if unsure:
+		up = down = None
+		complete = False
+		missing.append(
+			f"Tables 10, 11 and 14: GSTR-1 {', '.join(month_label(p) for p in unsure)} amend documents, and the filed "
+			"summary does not say which year's: not worked out (only amendments of this year's documents belong here)."
+		)
 	if getdate(day) <= getdate(f"{year + 1}-11-30"):
 		missing.append(
 			f"Tables 8C and 10–14 are not final until 30 Nov {year + 1}: they take in the next year's returns up to "
