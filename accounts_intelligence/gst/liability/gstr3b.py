@@ -402,23 +402,24 @@ def periods_list(gstin: str | None = None) -> list[dict]:
 	return rows
 
 
-def stored_statuses(gstins) -> dict:
-	"""{(gstin, return period): status} of the GSTINs' GSTR-3B periods from the start period, read from what is stored
-	and nothing worked out (the group sync): Not filed while India Compliance does not show the return filed; else
-	the period's record status while it is fresh (not stale, worked out after its filed figures were last fetched,
-	and not "Awaiting filed data" once figures are here); else Not worked out yet when the filed figures (or tables
-	typed by hand) are here, Awaiting filed data when they are not."""
-	if not gstins:
+def stored_statuses(wanted) -> dict:
+	"""{(gstin, return period): status} of the wanted GSTR-3B periods (those from the start period to the open one; any
+	other is left out), read from what is stored and nothing worked out (the group sync): Not filed while India
+	Compliance does not show the return filed; else the period's record status while it is fresh (not stale, worked out
+	after its filed figures were last fetched, and not "Awaiting filed data" once figures are here); else Not worked out
+	yet when the filed figures (or tables typed by hand) are here, Awaiting filed data when they are not."""
+	wanted = {(g, p) for g, p in wanted or () if g and periods.is_valid(p)}
+	if not wanted:
 		return {}
+	gstins, months = list({g for g, _p in wanted}), list({p for _g, p in wanted})
+	filters = {"gstin": ["in", gstins], "period": ["in", months]}
 	records = {
 		(r.gstin, r.period): r
 		for r in frappe.get_all(
-			DOCTYPE,
-			filters={"gstin": ["in", list(gstins)], "return_type": RETURN_TYPE},
+			DOCTYPE, filters={**filters, "return_type": RETURN_TYPE},
 			fields=["gstin", "period", "status", "stale", "checked_on", "hand_tables"],
 		)
-	}
-	filters = {"gstin": ["in", list(gstins)]}
+	}  # fmt: skip
 	fetched = {
 		(r.gstin, r.period): r.last_fetch
 		for r in frappe.get_all(tieout.DOCTYPE, filters=filters, fields=["gstin", "period", "last_fetch"])
@@ -433,6 +434,8 @@ def stored_statuses(gstins) -> dict:
 	with periods.cached():
 		for gstin in gstins:
 			for period in return_periods(gstin, day):
+				if (gstin, period) not in wanted:
+					continue
 				if not periods.is_filed(gstin, period):
 					out[(gstin, period)] = NOT_FILED
 					continue

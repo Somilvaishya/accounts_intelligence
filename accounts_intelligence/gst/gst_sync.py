@@ -31,6 +31,8 @@ CHECK_EVERY_MINUTES = 30
 MONTHS = 24
 MAX_CHAIN = 1500
 MAX_SUMMARY = 60 * MONTHS
+# What one send may weigh, as JSON: under the server's 1 MB request limit with room for the rest of the request.
+MAX_BYTES = 900_000
 HEADS = bills.HEADS
 TIE = {None, "Awaiting filed data", "Unreadable", "Gap", "Tied", "Explained", "Reopened"}
 # Issue areas, in the Issues page's order; "data" is missing data (D-codes), counted apart from the rest.
@@ -65,9 +67,11 @@ def _returns(company, keys) -> tuple[dict, dict]:
 	quarter), as the GSTR-1 and GSTR-3B pages read them from what is stored: nothing is worked out here."""
 	gstins = gst.company_gstins(company)
 	with periods.cached():
-		one = {(r["gstin"], r["period"]): r["status"] for r in gstr1.periods_list()}
-		three = gstr3b.stored_statuses(gstins)
 		months = {key: periods.return_period(*key) for key in keys if key[0] in gstins}
+		wanted = {(key[0], period) for key, period in months.items()}
+		# the summary's own return periods only, from records and logs: no JSON field, no file
+		one = gstr1.stored_statuses(wanted)
+		three = gstr3b.stored_statuses(wanted)
 	return (
 		{key: one.get((key[0], period)) for key, period in months.items()},
 		{key: three.get((key[0], period)) for key, period in months.items()},
@@ -98,7 +102,10 @@ def snapshot(company, parties) -> dict:
 		keys.add((row["gstin"], row["claimed_in"]))
 	for row in unclaimed:
 		keys.add((row["gstin"], periods.period_of(row["posting_date"])))
-	keys = {k for k in keys if periods.key(first) <= periods.key(k[1]) <= periods.key(latest)}
+	keys = {
+		k for k in keys
+		if k[0] and periods.is_valid(k[1]) and periods.key(first) <= periods.key(k[1]) <= periods.key(latest)
+	}  # fmt: skip
 	one, three = _returns(company, keys)
 
 	summary = []
@@ -183,9 +190,35 @@ def send(settings, state, companies, parties, post) -> list:
 	# Only this company's own GSTINs (the server refuses any other PAN's).
 	payload["summary"] = [r for r in payload["summary"] if (r["gstin"] or "")[2:12] == pan]
 	payload["chain"] = [r for r in payload["chain"] if (r["buyer_gstin"] or "")[2:12] == pan]
+	_cap(payload)
 	notes = post(settings, gst=payload)
 	state.update(gst=digest, gst_on=today())
 	return notes
+
+
+def _size(payload) -> int:
+	return len(json.dumps(payload, default=str, separators=(",", ":")).encode())
+
+
+def _cap(payload):
+	"""Keep the payload under MAX_BYTES: drop chain rows, the ones not red first (the oldest of each kind first: rows are
+	newest first), and set truncated. The summary is never cut."""
+	size = _size(payload)
+	if size < MAX_BYTES or not payload["chain"]:
+		return
+	rows = payload["chain"]
+	drop = [i for i, r in enumerate(rows) if r.get("state") != "red"][::-1] + [
+		i for i, r in enumerate(rows) if r.get("state") == "red"
+	][::-1]
+	weights = {i: len(json.dumps(rows[i], default=str, separators=(",", ":")).encode()) + 1 for i in drop}
+	gone = set()
+	for i in drop:
+		if size < MAX_BYTES:
+			break
+		gone.add(i)
+		size -= weights[i]
+	payload["chain"] = [r for i, r in enumerate(rows) if i not in gone]
+	payload["truncated"] = True
 
 
 # ── group server ────────────────────────────────────────────────────────────
@@ -213,7 +246,7 @@ def _count(value) -> int:
 
 def _areas(value) -> dict:
 	"""{area: {"red", "amber", "explained"}} of the known areas the site sent; unknown areas, and unknown keys in an
-	area, are dropped."""
+	area, are dropped; an area without one of the three counts is refused (a site sends all three)."""
 	if not isinstance(value, dict):
 		raise ValueError("areas is not a mapping")
 	out = {}
@@ -223,7 +256,9 @@ def _areas(value) -> dict:
 		counts = value[area]
 		if not isinstance(counts, dict):
 			raise ValueError(f"area {area} is not a mapping")
-		out[area] = {key: _count(counts.get(key)) for key in ("red", "amber", "explained")}
+		if any(key not in counts for key in ("red", "amber", "explained")):
+			raise ValueError(f"area {area} lacks a count")
+		out[area] = {key: _count(counts[key]) for key in ("red", "amber", "explained")}
 	return out
 
 

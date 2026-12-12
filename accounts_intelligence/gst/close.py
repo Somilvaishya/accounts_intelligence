@@ -468,7 +468,8 @@ def _reversals(gstin: str, found: list[dict]) -> list[dict]:
 		filters={"gstin": gstin, "rule": ["in", [RULE_42, RULE_43]], "status": DRAFT},
 		fields=["due_period"],
 	):
-		due.append({"code": "V4", "period": row.due_period})
+		if periods.is_valid(row.due_period):
+			due.append({"code": "V4", "period": row.due_period})
 	return due
 
 

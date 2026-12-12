@@ -560,6 +560,49 @@ def _records(gstins, period=None) -> dict:
 	return {(r.gstin, r.period): r for r in frappe.get_all(DOCTYPE, filters=filters, fields=RECORD_FIELDS)}
 
 
+def stored_statuses(wanted) -> dict:
+	"""{(gstin, return period): status} of the wanted GSTR-1 periods (those from the start period to the open one; any
+	other is left out), as periods_list reads them but from records and logs alone (the group sync): no JSON field and
+	no file is read. A filed log with a "filed" link counts as having its data unless the period was last worked out as
+	Filed – no data after the log last changed (so a link to a file gone from disk shows once it was worked out)."""
+	wanted = {(g, p) for g, p in wanted or () if g and periods.is_valid(p)}
+	if not wanted:
+		return {}
+	gstins, months = list({g for g, _p in wanted}), list({p for _g, p in wanted})
+	records = {
+		(r.gstin, r.period): r
+		for r in frappe.get_all(
+			DOCTYPE, filters={"gstin": ["in", gstins], "return_type": RETURN_TYPE, "period": ["in", months]},
+			fields=["gstin", "period", "status", "stale", "due_date", "checked_on"],
+		)
+	}  # fmt: skip
+	logs = {
+		(r.gstin, r.return_period): r
+		for r in frappe.get_all(
+			IC_LOG, filters={"gstin": ["in", gstins], "return_type": GSTR1, "return_period": ["in", months]},
+			fields=["gstin", "return_period", "filing_status", "filing_preference", "filed", "modified"],
+		)
+	}  # fmt: skip
+	out, day = {}, _today()
+	with periods.cached():
+		for gstin in gstins:
+			for period in return_periods(gstin, day):
+				if (gstin, period) not in wanted:
+					continue
+				record, log = records.get((gstin, period)), logs.get((gstin, period))
+				if log:
+					found_empty = bool(
+						record and not record.stale and record.status == FILED_NO_DATA and record.checked_on
+						and log.modified and get_datetime(record.checked_on) >= get_datetime(log.modified)
+					)  # fmt: skip
+					log.has_data = bool(log.filed) and not found_empty
+				due = record.due_date if record and record.due_date else due_date(
+					gstin, period, log.filing_preference if log else None
+				)
+				out[(gstin, period)] = live_status(record, log, period, due, day)
+	return out
+
+
 def periods_list(gstin: str | None = None) -> list[dict]:
 	"""Every GSTR-1 period of the company's GSTINs (or one), newest first, from the stored records."""
 	if not gst.enabled():

@@ -35,7 +35,7 @@ def _areas_of(data) -> dict:
 	counts as ITC claims'."""
 	if data.get("areas") is not None:
 		return data["areas"]
-	return {"itc": {k: data[k] for k in ZERO}}
+	return {"itc": {k: data.get(k, 0) for k in ZERO}}
 
 
 def _counts(data, area=None) -> tuple[str, dict]:
@@ -43,7 +43,7 @@ def _counts(data, area=None) -> tuple[str, dict]:
 	(whose codes make a month "missing")."""
 	areas = _areas_of(data)
 	if area is None:
-		counts = {k: sum(n[k] for a, n in areas.items() if a != "data") for k in ZERO}
+		counts = {k: sum(n.get(k, 0) for a, n in areas.items() if a != "data") for k in ZERO}
 		return _status(counts["red"], data["missing"], counts["amber"]), counts
 	if data.get("areas") is None and area != "itc":
 		return "none", dict(ZERO)  # an older site cannot tell this area apart
@@ -61,8 +61,8 @@ def _months(latest=None) -> list[str]:
 @frappe.whitelist(methods=["GET"])
 def grid(latest: str | None = None, area: str | None = None) -> dict:
 	"""Company rows x GSTIN rows x the last twelve months: each cell's worst status and counts, of every area or of
-	area; each cell also has every area's counts (areas, from sites that send them) and the period's GSTR-1 and
-	GSTR-3B status."""
+	area; each cell also has every area's counts (areas, from sites that send them), the period's GSTR-1 and GSTR-3B
+	status and its reversals due (None when not known)."""
 	roles.check()
 	if area and area not in AREAS:
 		frappe.throw(_("{0} is not a GST area ({1}).").format(area, ", ".join(AREAS)))
@@ -100,6 +100,7 @@ def grid(latest: str | None = None, area: str | None = None) -> dict:
 			**({"areas": data["areas"]} if data.get("areas") is not None else {}),
 			"gstr1": data.get("gstr1"),
 			"gstr3b": data.get("gstr3b"),
+			"reversals_due": data.get("reversals_due"),  # None from an older site: not known
 		}
 	empty = {"count": 0, **dict.fromkeys(HEADS, 0)}
 	result = []
@@ -116,7 +117,7 @@ def grid(latest: str | None = None, area: str | None = None) -> dict:
 					"cells": [
 						gstin["cells"].get(m)
 						or {"period": m, "status": "none", "red": 0, "amber": 0, "missing": 0, "claimed": empty, "unclaimed": empty,
-							"tie": None, "gstr1": None, "gstr3b": None}
+							"tie": None, "gstr1": None, "gstr3b": None, "reversals_due": None}
 						for m in months
 					],
 				}

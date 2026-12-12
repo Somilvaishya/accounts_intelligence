@@ -259,7 +259,7 @@ def due_counts(found: list[dict], gstins) -> dict:
 	rows still in draft (one query). V2, a reclaim without payment, is not a reversal due."""
 	counts = {}
 	for item in found:
-		if item.get("reversal_due") and item.get("gstin") in gstins:
+		if item.get("reversal_due") and item.get("gstin") in gstins and periods.is_valid(item.get("period")):
 			key = (item["gstin"], item["period"])
 			counts[key] = counts.get(key, 0) + 1
 	if gstins:
@@ -268,6 +268,8 @@ def due_counts(found: list[dict], gstins) -> dict:
 			filters={"gstin": ["in", list(gstins)], "rule": ["in", [RULE_42, RULE_43]], "status": DRAFT},
 			fields=["gstin", "due_period"],
 		):
+			if not periods.is_valid(row.due_period):
+				continue  # a row with no due period (or not MMYYYY) has no period to count in
 			key = (row.gstin, row.due_period)
 			counts[key] = counts.get(key, 0) + 1
 	return counts

@@ -197,7 +197,7 @@ class TestSnapshot(GSTTestCase):
 		).insert(ignore_permissions=True)  # fmt: skip
 
 		def status(period=filed):
-			return gstr3b.stored_statuses([COMPANY_GSTIN]).get((COMPANY_GSTIN, period))
+			return gstr3b.stored_statuses({(COMPANY_GSTIN, period)}).get((COMPANY_GSTIN, period))
 
 		self.assertEqual((status(), status(unfiled)), ("Differs", "Not filed"))
 		record.db_set("stale", 1)
@@ -213,6 +213,56 @@ class TestSnapshot(GSTTestCase):
 		self.assertEqual(status(), "Not worked out yet")  # fetched again after it was worked out
 		record.db_set({"status": "Awaiting filed data", "checked_on": add_to_date(now_datetime(), hours=1)})
 		self.assertEqual(status(), "Not worked out yet")  # figures came after "awaiting" was worked out
+
+	def test_a_draft_row_without_a_valid_due_period_does_not_stop_the_snapshot(self):
+		"""M12 final review 1: a draft Rules 42 / 43 register row whose due period is empty or not MMYYYY is not
+		counted, and the snapshot is still made."""
+		from accounts_intelligence.gst.reversal import DOCTYPE, view
+
+		for due in (None, "2026-11"):
+			doc = frappe.get_doc({"doctype": DOCTYPE, "rule": "Rule 42", "status": "Draft", "gstin": COMPANY_GSTIN,
+								  "due_period": due}).insert(ignore_permissions=True)  # fmt: skip
+			self.addCleanup(frappe.db.delete, DOCTYPE, doc.name)
+		self.assertEqual(view.due_counts([], [COMPANY_GSTIN]), {})
+		snap = gst_sync.snapshot(gst.site_company(), PARTIES)
+		self.assertTrue(all(periods.is_valid(r["period"]) for r in snap["summary"]))
+
+	def test_the_payload_stays_under_the_byte_cap(self):
+		"""M12 final review 2: the site measures what it sends and drops chain rows, the ones not red first, until it is
+		under the cap; truncated says so."""
+		sent = []
+		post = lambda settings, **data: sent.append(data) or []  # noqa: E731
+		row = {"seller_pan": OTHER_PAN, "bill_no": "X" * 400, "bill_date": "2026-11-05", "supplier_gstin": "",
+			   "buyer_gstin": COMPANY_GSTIN, "state": "ok"}  # fmt: skip
+		chain = [{**row, "bill": f"B{i}", "state": "red" if i < 5 else "ok"} for i in range(60)]
+		with patch.object(gst_sync, "snapshot", return_value={"summary": [], "chain": chain, "truncated": False}), \
+				patch.object(gst_sync, "MAX_BYTES", 8000):  # fmt: skip
+			gst_sync.send(None, {}, {gst.site_company(): COMPANY_GSTIN[2:12]}, PARTIES, post)
+		payload = sent[0]["gst"]
+		self.assertLess(len(frappe.as_json(payload, indent=None).encode()), 8000)
+		self.assertTrue(payload["truncated"])
+		self.assertEqual(sum(1 for r in payload["chain"] if r["state"] == "red"), 5)  # red rows kept
+		self.assertLess(len(payload["chain"]), 60)
+
+	def test_return_statuses_read_only_the_wanted_periods_without_files(self):
+		"""M12 final review 3 and 4: the GSTR-1 and GSTR-3B statuses the snapshot reads are of its own periods only,
+		from records and logs: no filed JSON, no file looked at."""
+		filed = periods.shift(this_period(), -2)
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})
+		frappe.db.delete(gstr1.DOCTYPE, {"gstin": COMPANY_GSTIN})
+		frappe.get_doc(
+			{"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR1", "company": COMPANY,
+			 "return_period": filed, "filing_status": "Filed", "filing_date": periods.to_date(this_period()),
+			 "filing_preference": "Monthly"}
+		).insert(ignore_permissions=True)  # fmt: skip
+		wanted = {(COMPANY_GSTIN, filed), (COMPANY_GSTIN, this_period())}
+		refuse = AssertionError("a file or the whole list was read")
+		with patch.object(gstr1, "has_filed_data", side_effect=refuse), patch.object(gstr1, "periods_list", side_effect=refuse):
+			one = gstr1.stored_statuses(wanted)
+		self.assertEqual(one, {(COMPANY_GSTIN, filed): "Filed – no data", (COMPANY_GSTIN, this_period()): "Not due"})
+		three = gstr3b.stored_statuses(wanted)
+		self.assertEqual(set(three), wanted)
+		self.assertEqual(three[(COMPANY_GSTIN, this_period())], "Not filed")
 
 	def test_reversals_due_per_period(self):
 		"""M12 Task 1: reversals due (issues marked reversal_due, explained or not) counted in their period's row;
@@ -286,8 +336,8 @@ class TestStore(ServerCase):
 		"""M12 Task 2: known areas kept with their counts, an unknown area dropped (and unknown keys inside an
 		area), statuses from the lists kept, reversals due kept."""
 		data = self._stored(
-			areas={"sales": {"red": 2, "amber": 1, "explained": 0, "rows": 9}, "liability": {"amber": 3},
-				   "bogus": {"red": 5}},
+			areas={"sales": {"red": 2, "amber": 1, "explained": 0, "rows": 9},
+				   "liability": {"red": 0, "amber": 3, "explained": 0}, "bogus": {"red": 5}},
 			gstr1="Overdue", gstr3b="Not worked out yet", reversals_due=4,
 		)  # fmt: skip
 		self.assertEqual(
@@ -316,6 +366,7 @@ class TestStore(ServerCase):
 			{"areas": {"sales": {"red": float("nan")}}},
 			{"areas": {"sales": 3}},
 			{"areas": [["sales", {"red": 1}]]},
+			{"areas": {"sales": {"red": 1, "amber": 0}}},  # M12 final review, minors: a count missing in an area
 			{"gstr1": "Filed"},
 			{"gstr1": "Differs "},
 			{"gstr3b": "Overdue"},
@@ -391,6 +442,9 @@ EMPTY = {"count": 0, "igst": 0, "cgst": 0, "sgst": 0, "cess": 0}
 
 
 def _summary(gstin, period, **values):
+	"""A summary row as a site sends it: every area with all three counts (gst_sync._area_counts)."""
+	if values.get("areas") is not None:
+		values["areas"] = {area: {"red": 0, "amber": 0, "explained": 0, **n} for area, n in values["areas"].items()}
 	return {"gstin": gstin, "period": period, "claimed": EMPTY, "ready": EMPTY, "unclaimed": EMPTY, "red": 0,
 			"amber": 0, "explained": 0, "missing": [], "tie": None, "locked": 0, **values}  # fmt: skip
 
@@ -447,6 +501,26 @@ class TestGroup(ServerCase):
 		self.assertNotIn("areas", old)
 		none = self.cell(data, OWN_PAN, OWN_GSTIN, periods.shift(self.latest, -3))
 		self.assertEqual((none["status"], none["gstr1"], none["gstr3b"]), ("none", None, None))
+
+	def test_grid_cells_carry_reversals_due(self):
+		"""M12 final review, minors: a cell carries the reversals due its site sent (None from an older site or with no
+		row)."""
+		self._sync({"entity": OWN_PAN, "summary": [_summary(OWN_GSTIN, self.p1, reversals_due=3, areas={})],
+					"chain": [], "truncated": False})  # fmt: skip
+		data = group.grid()
+		self.assertEqual(self.cell(data, OWN_PAN, OWN_GSTIN, self.p1)["reversals_due"], 3)
+		self.assertIsNone(self.cell(data, OTHER_PAN, OTHER_GSTIN, self.p2)["reversals_due"])
+		self.assertIsNone(self.cell(data, OWN_PAN, OWN_GSTIN, periods.shift(self.latest, -3))["reversals_due"])
+
+	def test_a_stored_area_without_a_count_reads_as_zero(self):
+		"""M12 final review, minors: the grid sums with .get(k, 0) (rows stored before the server refused a missing
+		count)."""
+		name = frappe.db.get_value(gst_sync.SUMMARY, {"entity": OWN_PAN, "period": self.p1})
+		data = frappe.parse_json(frappe.db.get_value(gst_sync.SUMMARY, name, "data"))
+		data["areas"]["sales"] = {"red": 2}
+		frappe.db.set_value(gst_sync.SUMMARY, name, "data", frappe.as_json(data))
+		cell = self.cell(group.grid(), OWN_PAN, OWN_GSTIN, self.p1)
+		self.assertEqual(cell["red"], 3)
 
 	def test_grid_of_one_area(self):
 		sales = group.grid(area="sales")
