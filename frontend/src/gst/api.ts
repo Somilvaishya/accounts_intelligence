@@ -1214,8 +1214,8 @@ export interface AutopilotAction {
   /** "<GSTIN>: what was done". */
   message: string | null;
   undone: boolean;
-  /** Undo can still take it back. */
-  undo_ok: boolean;
+  /** Undo can still take it back; null when not checked (a row read from the log itself): Undo asks the server. */
+  undo_ok: boolean | null;
   /** Why it cannot be undone (or "Undone."). */
   why: string | null;
 }
@@ -1231,9 +1231,47 @@ export interface AutopilotRunOne extends AutopilotDid {
 }
 
 export const getAutopilotStatus = (gstin?: string) => call<AutopilotStatus>(m("autopilot_status"), { gstin });
-/** The autopilot's actions, newest first. */
+/** The autopilot's actions, newest first (the server lists 500 at most). */
 export const getAutopilotActivity = (gstin?: string, limit = 200) =>
   call<AutopilotAction[]>(m("autopilot_activity"), { gstin, limit: String(limit) });
+
+/** The most rows autopilot_activity lists; older rows are read from the GST Log itself. */
+export const ACTIVITY_CAP = 500;
+const LOG_DOCTYPE = "Accounts Intelligence GST Log";
+
+/** Autopilot rows past the first `start`, newest first, read from the GST Log (readable by whoever may undo):
+ * the same rows and order autopilot_activity lists, without its undo check (undo_ok null: Undo asks the server). */
+export async function getAutopilotLog(gstin: string | undefined, start: number, limit: number): Promise<AutopilotAction[]> {
+  const filters: [string, string, string][] = [["source", "=", "Autopilot"]];
+  if (gstin) filters.push(["message", "like", `${gstin}:%`]);
+  const query = new URLSearchParams({
+    fields: JSON.stringify(["name", "creation", "action", "period", "documents", "document_count", "message", "details", "undone"]),
+    filters: JSON.stringify(filters), order_by: "creation desc", limit_start: String(start), limit_page_length: String(limit),
+  });
+  const response = await fetch(`/api/resource/${encodeURIComponent(LOG_DOCTYPE)}?${query}`, { headers: { Accept: "application/json" }, credentials: "same-origin" });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(`The GST Log could not be read (the server answered ${response.status}).`);
+  const parse = <T,>(text: unknown, empty: T): T => {
+    try {
+      return typeof text === "string" && text ? (JSON.parse(text) as T) : empty;
+    } catch {
+      return empty;
+    }
+  };
+  return ((body.data ?? []) as Record<string, unknown>[]).map((row) => {
+    const details = parse<Record<string, unknown>>(row.details, {});
+    const undone = !!Number(row.undone);
+    const kind = typeof details.kind === "string" ? details.kind : null;
+    return {
+      name: String(row.name), at: typeof row.creation === "string" ? row.creation : null, kind, action: String(row.action ?? ""),
+      gstin: typeof details.gstin === "string" ? details.gstin : null, period: typeof row.period === "string" ? row.period : null,
+      documents: parse<string[]>(row.documents, []), count: Number(row.document_count) || 0,
+      message: typeof row.message === "string" ? row.message : null, undone,
+      undo_ok: undone || kind === "upload" || kind === "error" ? false : null,
+      why: undone ? "Undone." : kind === "upload" ? "An upload cannot be taken back: it is on the portal." : null,
+    };
+  });
+}
 /** Run autopilot now: link and accept exact matches, upload its own acceptances (with a valid session), claim ready
  * bills, draft reversals. It never pulls from the portal (the pull is its own job, and Portal data's Pull now). */
 export const autopilotRun = (gstin?: string) =>
@@ -1253,7 +1291,10 @@ export interface HomeCompareRow {
   ims: number | null;
   gap: number | null;
   state: CompareState;
+  /** One short line (80 characters at most). */
   note: string | null;
+  /** The longer why, per GSTIN; absent on an older server (its `note` may then be the whole paragraph). */
+  note_detail?: string | null;
   /** erp, portal, ims, gap: the documents behind each figure. */
   drill?: Drill;
   link: PageLink | null;
@@ -1293,6 +1334,9 @@ export interface HomeHeader {
   /** "unknown": not shown filed, and not checked since the due date. */
   gstr3b_filed?: boolean | "unknown" | null;
   due_date?: string | null;
+  /** What the buckets and Needs you cover, said once: "Open up to Nov 2026 (from Apr 2026)" (cumulative). Absent on
+   * an older server, whose buckets are of the period alone. */
+  scope_label?: string | null;
 }
 
 /** A banner on Home: gstr2b_stale, itc_over_2b (DRC-01C risk), document_changed, due_soon. */
@@ -1319,6 +1363,8 @@ export interface HomeBucket {
   itc: Partial<Heads> | number | null;
   filter: Record<string, string | null | undefined> | null;
   drill?: Drill;
+  /** What the bucket covers (the same for each: header.scope_label). */
+  note?: string | null;
 }
 
 export interface Home {
@@ -1402,6 +1448,8 @@ export interface CompareRow {
   why: string | null;
   /** Autopilot handled the row. */
   auto: boolean;
+  /** Autopilot (on) accepts the row's IMS document on its next run: not a person's to decide. */
+  autopilot_next?: boolean;
   /** Reversals: the rule, temporary (37, 37A: 4(B)(2)) or permanent (42 / 43, 17(5): 4(B)(1)), the period due,
    * day 180 (Rule 37) and the journal entry. */
   rule?: string | null;
@@ -1436,6 +1484,9 @@ export interface CompareResult {
   /** More rows than the server lists: narrow the filters. */
   truncated: boolean;
   note?: string | null;
+  /** The scope answered ("period" or "open") and what it covers, such as "Open up to Nov 2026 (from Apr 2026)". */
+  scope?: string | null;
+  scope_label?: string | null;
 }
 
 /** Compare grouped by supplier (group_by=supplier): one row per party. */
@@ -1460,6 +1511,14 @@ export interface CompareSupplierRow {
   gstr1_filed: boolean | null;
   gstr3b_filed: boolean | null;
   last_followup: string | null;
+  /** Bills whose GSTR-2B is not out yet (status 2b_not_out): not missing yet. */
+  "2b_not_out"?: number;
+  /** Where the follow-up goes: the supplier's email, else its primary contact's; null when it has none. Absent on an
+   * older server. */
+  followup_to?: string | null;
+  /** Why the follow-up cannot be sent now (no GSTIN picked, GSTR-2B not out yet, nothing missing, sent in the last
+   * 24 hours, no email); null when it can. Absent on an older server. */
+  followup_why?: string | null;
   /** erp, portal, ims: the documents behind each. */
   drill?: Drill;
   /** Compare's filters for this party's documents. */
@@ -1473,6 +1532,9 @@ export interface CompareFilters {
   head?: string;
   min_gap?: string;
   preset?: string;
+  /** Purchases: "period" (the return period's grid, the default) or "open" (what is still open up to the period, from
+   * the GST start period: Home's buckets and Needs you). */
+  scope?: string;
 }
 
 export const getHome = (gstin?: string, period?: string) => call<Home>(m("home"), { gstin, period });
@@ -1483,7 +1545,7 @@ export const getCompareBySupplier = (kind: CompareKind, gstin: string | undefine
 
 /** Email the supplier its bills missing in GSTR-2B of the period, at its primary contact (logged). */
 export const supplierFollowup = (gstin: string, supplierGstin: string, period: string) =>
-  call<{ sent_to?: string; documents?: number; supplier?: string; message?: string }>(m("supplier_followup"),
+  call<{ sent_to?: string; documents?: number; supplier?: string; contact?: string; message?: string }>(m("supplier_followup"),
     { gstin, supplier_gstin: supplierGstin, period }, true);
 
 /** A Needs-you action: only the app's GST methods are called; the arguments go as the server gave them. */

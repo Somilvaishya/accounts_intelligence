@@ -32,7 +32,7 @@ const PAGE = 100;
 /** Status chips shown at once; the rest are in the "More statuses" list. */
 const CHIPS_SHOWN = 6;
 const STATUSES: Record<CompareKind, string[]> = {
-  purchases: ["matched", "probable", "mismatch", "missing_in_2b", "missing_in_books", "period_mismatch", "amended", "ims_rejected"],
+  purchases: ["matched", "probable", "mismatch", "missing_in_2b", "2b_not_out", "missing_in_books", "period_mismatch", "amended", "ims_rejected"],
   sales: ["matched", "mismatch", "missing_in_gstr1", "missing_in_books", "missing_irn", "in_summary", "not_filed", "filed_no_data"],
   reversals: ["warning", "due", "draft", "booked", "reclaim_due", "reclaimed"],
 };
@@ -41,6 +41,7 @@ const PRESETS: [string, string, string, CompareKind][] = [
   ["claimable", "Claimable", "Matched, and accepted in IMS or not in IMS: ready to claim", "purchases"],
   ["needs_fix", "Needs fix", "Mismatch, Probable, Period mismatch, Amended or IMS rejected: fix the bill or the match first", "purchases"],
   ["follow_up", "Follow up", "Missing in 2B: the supplier has not reported the bill yet", "purchases"],
+  ["ims_decide", "IMS to decide", "Pending or not decided in IMS, and not what autopilot accepts next: accept, keep pending or reject each", "purchases"],
   ["reversal_due", "Reversal due", "Rule 37 bills near or past day 180, reversals due or in draft", "reversals"],
 ];
 const DECISION_VERB: Record<ImsDecision, string> = { Accepted: "Accept", Rejected: "Reject", Pending: "Keep pending", "No Action": "No action" };
@@ -65,6 +66,8 @@ export default function Compare() {
   const head = (HEADS as readonly string[]).includes(headParam) ? (headParam as Head) : "";
   const minGap = Math.max(0, Number(params.get("gap") ?? params.get("min_gap")) || 0);
   const rule = params.get("rule") ?? "";
+  // Home's buckets and Needs you open the documents still open up to the period (scope "open").
+  const scope = tab === "purchases" && params.get("scope") === "open" ? "open" : "";
   const { gstin, range } = shell;
   // One return period: the one asked for here, else the shared range when it is one month, else the open one.
   const rangeMonth = range.from && range.from === range.to ? range.from : "";
@@ -84,9 +87,9 @@ export default function Compare() {
 
   const filters: CompareFilters = {
     supplier: q || undefined, status: status || undefined, head: head || undefined, min_gap: minGap ? String(minGap) : undefined,
-    preset: preset || undefined,
+    preset: preset || undefined, scope: scope || undefined,
   };
-  const base = `${tab}|${by}|${gstin}|${period}|${view}|${q}|${head}|${minGap}|${preset}`;
+  const base = `${tab}|${by}|${gstin}|${period}|${view}|${q}|${head}|${minGap}|${preset}|${scope}`;
   const key = `${base}|${status}`;
   const loaded = useGstLoad<Loaded>(() => whenBoot(shell, () => (by === "supplier"
     ? getCompareBySupplier(tab, gstin || undefined, period || undefined, view, filters).then((data) => ({ key, mode: "suppliers" as const, data }))
@@ -106,6 +109,7 @@ export default function Compare() {
 
   const chipFilters: ActiveFilter[] = [
     ownPeriod ? { key: "period", label: <>Period: {periodLabel(ownPeriod)}</>, params: ["period"], title: "The open period" } : null,
+    scope ? { key: "scope", label: <>{humanize(fresh?.data.scope_label || `Open up to ${periodLabel(shownPeriodOf(fresh, period)) || "the period"}`)}</>, params: ["scope"], title: "The return period alone" } : null,
     q ? { key: "q", label: <>{tab === "sales" ? "Customer" : "Supplier"}: <span className="break-all">{q}</span></>, params: ["q", "supplier"], title: "Every party" } : null,
     preset ? { key: "preset", label: <>{PRESETS.find(([k]) => k === preset)?.[1]}</>, params: ["preset"], title: "Every document" } : null,
     status ? { key: "status", label: <>{IMS_FILTERS.find(([k]) => k === status)?.[1] ?? status.split(",").map(statusLabel).join(", ")}</>, params: ["status"], title: "Every status" } : null,
@@ -138,7 +142,7 @@ export default function Compare() {
     <div className="space-y-4">
       <PageHead title="Compare" filters={chipFilters} range={!ownPeriod && !!rangeMonth}
         caption={tab === "reversals" ? <>Reversals due up to {periodLabel(shownPeriod) || "the open period"}, against what the books have</>
-          : <>{periodLabel(shownPeriod) || "The open period"} · the books against {tab === "sales" ? "GSTR-1" : "GSTR-2B and IMS"}, document by document</>} />
+          : <>{scope ? humanize(fresh?.data.scope_label || `Open up to ${periodLabel(shownPeriod) || "the open period"}`) : periodLabel(shownPeriod) || "The open period"} · the books against {tab === "sales" ? "GSTR-1" : "GSTR-2B and IMS"}, document by document</>} />
 
       <Tabs label="What to compare" value={tab}
         onChange={(t) => set({ tab: t === "purchases" ? undefined : t, status: undefined, preset: undefined, rule: undefined, by: undefined })}
@@ -181,6 +185,8 @@ export default function Compare() {
     </div>
   );
 }
+
+const shownPeriodOf = (fresh: Loaded | undefined, period: string) => fresh?.data.period ?? period;
 
 /** Row click: the bill drawer, else the supplier document in IMS & matching; a sales row opens its GSTR-1 period. */
 function openRow(r: CompareRow, tab: CompareKind, shell: GstShell, navigate: (to: string) => void) {
@@ -457,7 +463,9 @@ function ImsCell({ r, inline = false }: { r: CompareRow; inline?: boolean }) {
           {waiting ? `portal: ${portal} · not uploaded` : "on the portal"}
         </span>
       </div>
-      {suggestion && suggestion !== r.ims.action && (
+      {r.autopilot_next ? (
+        <div className="text-[11px] font-medium text-accent" title="An exact match: autopilot accepts it in IMS on its next run, so it is not listed to decide">autopilot accepts it next run</div>
+      ) : suggestion && suggestion !== r.ims.action && (
         <div className="text-[11px] font-medium text-accent" title="The IMS action this document should have">suggested: {DECISION_VERB[suggestion]}</div>
       )}
     </div>
@@ -571,22 +579,48 @@ function Suppliers({ shell, boot, tab, data, view, set }: {
   // The follow-up is per own GSTIN: the one picked, or the only one.
   const own = shell.gstin || (boot.gstins.filter((g) => !g.isd).length === 1 ? boot.gstins.find((g) => !g.isd)!.gstin : "");
   const canFollow = !!boot.can_act && purchases;
+  const notOut = data.counts.by_status?.["2b_not_out"] ?? 0;
   const word = tab === "sales" ? "customer" : "supplier";
   const open = (r: CompareSupplierRow) => set({ by: undefined, q: r.party_gstin || r.party || undefined });
   const fig = (r: CompareSupplierRow, field: "erp" | "portal", label: string) => {
     const d = drillOf(r.drill, field);
     return d ? <Figure drill={d} shown={r[field]} label={`${r.party ?? r.party_gstin}: ${label}`}>{rupees(r[field])}</Figure> : rupees(r[field]);
   };
-  const followButton = (r: CompareSupplierRow, extra = "") => canFollow && r.missing_in_2b > 0 && r.party_gstin && (
-    <button type="button" className={`btn h-7 whitespace-nowrap px-2 text-xs ${extra}`} disabled={!own}
-      title={own ? `Email ${r.party ?? r.party_gstin} its bills missing in GSTR-2B` : "Pick a GSTIN first"}
-      onClick={(e) => { e.stopPropagation(); setFollow(r); }}>
-      Email missing list
-    </button>
-  );
+  // A supplier with bills missing in GSTR-2B, or (while a GSTR-2B is not out) with books ITC the portal does not show:
+  // the button stays, disabled with the server's reason.
+  const followable = (r: CompareSupplierRow) => canFollow && !!r.party_gstin
+    && (r.missing_in_2b > 0 || Number(r["2b_not_out"]) > 0 || (notOut > 0 && r.erp - r.portal >= 1));
+  const whyNot = (r: CompareSupplierRow) =>
+    !own ? { short: "Pick a GSTIN first", long: "The follow-up is per own GSTIN: pick one first." } : followRefusal(r, data.period);
+  // One reason for every supplier (GSTR-2B not downloaded, no GSTIN picked): said once above, not on each row.
+  const reasons = rows.filter(followable).map((r) => whyNot(r)?.long ?? "");
+  const shared = reasons.length > 1 && reasons[0] && reasons.every((x) => x === reasons[0]) ? reasons[0] : null;
+  const followButton = (r: CompareSupplierRow, extra = "") => {
+    if (!followable(r)) return null;
+    const why = whyNot(r);
+    return (
+      <div className={`flex flex-col items-start gap-0.5 ${extra}`}>
+        <button type="button" className="btn h-7 whitespace-nowrap px-2 text-xs disabled:cursor-not-allowed disabled:opacity-50" disabled={!!why}
+          title={why ? why.long : `Email ${r.party ?? r.party_gstin} its bills missing in GSTR-2B`}
+          onClick={(e) => { e.stopPropagation(); setFollow(r); }}>
+          Email missing list
+        </button>
+        {why && !shared && <span className="max-w-[12rem] text-[11px] leading-tight text-ink-3" title={why.long}>{why.short}</span>}
+      </div>
+    );
+  };
   return (
     <>
       <Listed shown={rows.length} matched={data.counts.matched} view={view} truncated={data.truncated} noun={[word, `${word}s`]} set={set} />
+      {shared && (
+        <p className="text-sm text-amber-700 dark:text-amber-400">Email missing list is off for every {word} here: {humanize(shared)}</p>
+      )}
+      {purchases && notOut > 0 && (
+        <p className="text-sm text-ink-2">
+          <span className="tabular-nums">{count(notOut)}</span> {notOut === 1 ? "bill waits" : "bills wait"} for a GSTR-2B that is not out yet: not
+          missing, and no follow-up goes for {notOut === 1 ? "it" : "them"} until the GSTR-2B is out and downloaded.
+        </p>
+      )}
       {!rows.length && <Message>{view === "gaps" ? `Every ${word}'s documents match.` : `No ${word} matches these filters.`}</Message>}
       {rows.length > 0 && (
         <section className="card overflow-hidden">
@@ -653,23 +687,89 @@ function Suppliers({ shell, boot, tab, data, view, set }: {
           )}
         </section>
       )}
-      {follow && own && data.period && (
-        <ConfirmDialog title={`Email ${follow.party ?? follow.party_gstin}`} confirm="Send the email" onClose={() => setFollow(null)}
-          run={async () => {
-            const result = await supplierFollowup(own, follow.party_gstin!, data.period!);
-            shell.notify({ tone: "good", text: result?.message || `${count(result?.documents ?? follow.missing_in_2b)} bills sent to ${result?.sent_to ?? follow.party ?? follow.party_gstin}.` });
-            shell.refresh();
-          }}>
-          <p>
-            Email <b>{follow.party ?? follow.party_gstin}</b> <span className="tabular-nums">({follow.party_gstin})</span> its{" "}
-            <b>{count(follow.missing_in_2b)}</b> {follow.missing_in_2b === 1 ? "bill" : "bills"} to <span className="tabular-nums">{own}</span> that are not in
-            GSTR-2B {periodLabel(data.period)}: invoice number, date, taxable value and tax of each, asking it to report them in its GSTR-1.
-          </p>
-          <p className="mt-2 text-ink-2">To: the email on the supplier's record, or its primary contact's. The email is logged; the last follow-up shows here.</p>
-          {follow.last_followup && <p className="mt-1 text-ink-3">Last sent {clock(follow.last_followup)}.</p>}
-        </ConfirmDialog>
-      )}
+      {follow && own && data.period && <FollowUpDialog shell={shell} own={own} period={data.period} row={follow} onClose={() => setFollow(null)} />}
     </>
+  );
+}
+
+const DAY_MS = 86_400_000;
+const when = (iso: string) => new Date(iso.replace(" ", "T")).getTime();
+
+/** Why the supplier's follow-up cannot go now: the server's reason when it gives one; else GSTR-2B not out yet (only
+ * not-out bills), or one sent in the last 24 hours. Null when it can go. */
+function followRefusal(r: CompareSupplierRow, period: string | undefined): { short: string; long: string } | null {
+  if ("followup_why" in r) {
+    if (!r.followup_why) return null;
+    const text = humanize(r.followup_why);
+    return { short: text.length > 60 ? `${text.slice(0, 57).trimEnd()}…` : text, long: text };
+  }
+  if (r.missing_in_2b <= 0 && Number(r["2b_not_out"]) > 0) {
+    return { short: "GSTR-2B not out yet", long: `GSTR-2B ${period ? periodLabel(period) : "of the period"} is not out yet: no bill is missing in it until it is.` };
+  }
+  const last = r.last_followup ? when(r.last_followup) : NaN;
+  if (!Number.isNaN(last) && Date.now() - last < DAY_MS) {
+    const next = clock(last + DAY_MS);
+    return { short: `Sent ${clock(r.last_followup!)}; again after ${next}`, long: `A follow-up went to this supplier at ${clock(r.last_followup!)}: one a day per supplier and period. The next can go after ${next}.` };
+  }
+  return null;
+}
+
+/** The follow-up's confirm: who it goes to and the very bills it lists, before anything is sent. */
+function FollowUpDialog({ shell, own, period, row, onClose }: { shell: GstShell; own: string; period: string; row: CompareSupplierRow; onClose: () => void }) {
+  const loaded = useGstLoad(() => getCompare("purchases", own, period, "all", { supplier: row.party_gstin!, status: "missing_in_2b" }),
+    `${own}|${period}|${row.party_gstin}|${shell.version}`, { track: false });
+  const bills = (loaded.data?.rows ?? []).filter((r) => r.status === "missing_in_2b" && (!r.party_gstin || r.party_gstin === row.party_gstin));
+  const known = "followup_to" in row;
+  const to = row.followup_to ?? null;
+  const party = row.party ?? row.party_gstin;
+  const blocked = known && !to;
+  return (
+    <ConfirmDialog title={`Email ${party}`} confirm={bills.length ? `Send ${count(bills.length)} ${bills.length === 1 ? "bill" : "bills"}` : "Send the email"} onClose={onClose}
+      disabled={!loaded.data || !bills.length || blocked}
+      run={async () => {
+        const result = await supplierFollowup(own, row.party_gstin!, period);
+        shell.notify({ tone: "good", text: result?.message || `${count(result?.documents ?? bills.length)} ${(result?.documents ?? bills.length) === 1 ? "bill" : "bills"} sent to ${result?.sent_to ?? to ?? party}.` });
+        shell.refresh();
+      }}>
+      <dl className="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 text-sm">
+        <dt className="text-ink-3">To</dt>
+        <dd className="min-w-0 font-medium [overflow-wrap:anywhere]">
+          {to ?? (blocked ? <span className="text-rose-700 dark:text-rose-400">no email on the supplier or its primary contact: add one first</span>
+            : <span className="font-normal text-ink-2 [overflow-wrap:normal]">the email on the supplier's record, else its primary contact's (this server does not say which before sending)</span>)}
+        </dd>
+        <dt className="text-ink-3">Supplier</dt>
+        <dd className="min-w-0">{party} <span className="tabular-nums text-ink-3">{row.party_gstin}</span></dd>
+        <dt className="text-ink-3">About</dt>
+        <dd>Bills to <span className="tabular-nums">{own}</span> not in GSTR-2B {periodLabel(period)}, asking it to report them in its GSTR-1</dd>
+      </dl>
+      <div className="mt-3">
+        {loaded.error && <p className="text-rose-700 dark:text-rose-400">The bills could not be listed: {loaded.error}</p>}
+        {!loaded.error && !loaded.data && <p className="text-ink-3">Finding the bills…</p>}
+        {loaded.data && !bills.length && <p className="text-amber-700 dark:text-amber-400">No bill of this supplier is missing in GSTR-2B {periodLabel(period)} now.</p>}
+        {bills.length > 0 && (
+          <div className="max-h-60 overflow-auto rounded-lg border border-line">
+            <table className="w-full text-xs">
+              <thead className="sticky top-0 bg-sunken text-left">
+                <tr className="caps"><th className="px-2 py-1.5 font-semibold">Invoice</th><th className="px-2 py-1.5 font-semibold">Date</th>
+                  <th className="px-2 py-1.5 text-right font-semibold">Taxable</th><th className="px-2 py-1.5 text-right font-semibold">Tax</th></tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {bills.map((b) => (
+                  <tr key={b.key}>
+                    <td className="px-2 py-1.5 font-medium">{b.document || b.erp?.bill_no}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 tabular-nums">{b.date ? date(b.date) : "—"}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{rupees(b.erp?.taxable ?? null)}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{rupees(b.erp?.tax ?? null)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+      <p className="mt-2 text-ink-3">One a day per supplier and period. The email is logged; the last follow-up shows on the supplier's row.</p>
+      {row.last_followup && <p className="mt-1 text-ink-3">Last sent {clock(row.last_followup)}.</p>}
+    </ConfirmDialog>
   );
 }
 

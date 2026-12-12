@@ -387,6 +387,7 @@ export const STATUS_VOCAB: [string, string, Tone][] = [
   ["probable", "Probable", "warn"],
   ["mismatch", "Mismatch", "bad"],
   ["missing_in_2b", "Missing in 2B", "bad"],
+  ["2b_not_out", "2B not out yet", "muted"],
   ["missing_in_books", "Missing in books", "warn"],
   ["period_mismatch", "Period mismatch", "warn"],
   ["amended", "Amended", "warn"],

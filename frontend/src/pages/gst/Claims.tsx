@@ -51,6 +51,11 @@ function tabOf(params: URLSearchParams): ClaimTab {
   return "ready";
 }
 
+/** Deferred by a person: any defer reason but "Awaiting portal" (the autopilot never claims these). */
+const AWAITING_PORTAL = "Awaiting portal";
+const isDeferred = (row: Row) => !!row.defer_reason && row.defer_reason !== AWAITING_PORTAL;
+const UNCLAIMED_TABS: ClaimTab[] = ["ready", "missed", "stuck"];
+
 /** Which rows of the server's Unclaimed tab a tab shows. */
 function inTab(row: Row, tab: ClaimTab) {
   if (tab === "ready") return !!row.ready_for && row.ready_kind !== "filed";
@@ -99,16 +104,11 @@ export default function Claims() {
   const { gstin, range } = shell;
   const boot = readyBoot(shell);
   const [params, setParams] = useSearchParams();
-  const tab = tabOf(params);
-  const serverTab = SERVER_TAB[tab];
-  // Stuck bills of one step: "group=step:1", or a server link's "step=1".
-  const step = params.get("step");
-  const group = tab === "stuck" ? params.get("group") ?? (step && /^\d+$/.test(step) ? `step:${step}` : "") : "";
-  const period = tab === "ready" || tab === "missed" ? params.get("period") ?? "" : "";
-  // Month close's "bills with no supplier document": the bills whose chain needs one and has none linked.
-  const nodoc = params.get("nodoc") === "1";
-  // Month close's "GSTR-2B documents not in IMS": Portal only documents that came with GSTR-2B alone.
-  const notims = tab === "portal_only" && params.get("notims") === "1";
+  const asked = tabOf(params);
+  // deferred=1 (Home's "deferred by a person"): only those bills, on Ready, Missed and Stuck alike; a link to
+  // "unclaimed" lands on the first of the three that has any.
+  const deferred = params.get("deferred") === "1" && UNCLAIMED_TABS.includes(asked);
+  const serverTab = SERVER_TAB[asked];
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const loaded = useGstLoad(
     () => whenBoot(shell, () => getClaims(serverTab, gstin, range.from, range.to).then((data) => ({ serverTab, data }))),
@@ -121,6 +121,17 @@ export default function Claims() {
   );
   // Another tab's rows are never shown under this one while its own load.
   const data = loaded.data?.serverTab === serverTab ? loaded.data.data : undefined;
+  const anyTab = (params.get("tab") ?? "").trim().toLowerCase() === "unclaimed";
+  const tab: ClaimTab = deferred && anyTab && data
+    ? UNCLAIMED_TABS.find((t) => data.rows.some((r) => isDeferred(r) && inTab(r, t))) ?? asked : asked;
+  // Stuck bills of one step: "group=step:1", or a server link's "step=1".
+  const step = params.get("step");
+  const group = tab === "stuck" ? params.get("group") ?? (step && /^\d+$/.test(step) ? `step:${step}` : "") : "";
+  const period = tab === "ready" || tab === "missed" ? params.get("period") ?? "" : "";
+  // Month close's "bills with no supplier document": the bills whose chain needs one and has none linked.
+  const nodoc = params.get("nodoc") === "1";
+  // Month close's "GSTR-2B documents not in IMS": Portal only documents that came with GSTR-2B alone.
+  const notims = tab === "portal_only" && params.get("notims") === "1";
   const { openBill } = shell;
   const columns = useMemo(() => (boot ? columnsFor(tab, boot, openBill) : []), [tab, boot, openBill]);
   const search = useCallback(
@@ -138,8 +149,9 @@ export default function Claims() {
   };
 
   const all = useMemo(() => data?.rows ?? [], [data]);
-  const rows = useMemo(() => all.filter((r) => inTab(r, tab) && inPeriod(r, tab, period) && (!nodoc || r.no_document === true)
-    && (!notims || r.in_ims === false)), [all, tab, period, nodoc, notims]);
+  const pool = useMemo(() => (deferred ? all.filter(isDeferred) : all), [all, deferred]);
+  const rows = useMemo(() => pool.filter((r) => inTab(r, tab) && inPeriod(r, tab, period) && (!nodoc || r.no_document === true)
+    && (!notims || r.in_ims === false)), [pool, tab, period, nodoc, notims]);
   const shown = useMemo(() => rows.filter((r) => inGroup(r, group)), [rows, group]);
   const inTabAll = useMemo(() => all.filter((r) => inTab(r, tab)), [all, tab]);
   const gate = bootGate(shell);
@@ -151,21 +163,23 @@ export default function Claims() {
   return (
     <div className="space-y-5">
       <PageHead title="Claims" caption={<>{tabCaption(tab)} · {rangeLabel(boot, range)}</>} range
-        shown={data && (period || notims || nodoc || group) ? [shown.length, inTabAll.length] : null}
+        shown={data && (period || notims || nodoc || group || deferred) ? [shown.length, inTabAll.length] : null}
         filters={[
           !!period && { key: "period", label: <>{tab === "ready" ? "Ready for" : "To claim late in"} GSTR-3B {periodLabel(period)}</>,
             params: ["period", "quarter"], title: `Every ${TAB_LABEL[tab].toLowerCase()} bill` },
           notims && { key: "notims", label: "Not in IMS", params: ["notims"], title: "Every Portal only document" },
           nodoc && { key: "nodoc", label: "No supplier document", params: ["nodoc"], title: "Every bill of the tab" },
+          deferred && { key: "deferred", label: "Deferred by a person", params: ["deferred"], title: "Every bill of the tab" },
           !!group && { key: "group", label: groupLabel(group), params: ["group", "step"], title: "Every stuck bill" },
         ]}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
         <PeriodPicker boot={boot} value={range} onChange={shell.setRange} />
       </PageHead>
 
-      <Tabs label="Bills by claim state" value={tab} onChange={(t) => set({ tab: t, group: "", step: "", period: "", nodoc: "", notims: "" })}
-        tabs={tabItems(scope, serverTab === "Unclaimed" ? all : null)} />
-      {scope && <TabTotal tiles={scope} tab={tab} />}
+      <Tabs label="Bills by claim state" value={tab}
+        onChange={(t) => set({ tab: t, group: "", step: "", period: "", nodoc: "", notims: "", deferred: deferred && UNCLAIMED_TABS.includes(t) ? "1" : "" })}
+        tabs={tabItems(deferred ? undefined : scope, serverTab === "Unclaimed" ? pool : null, deferred ? scope : undefined)} />
+      {scope && !deferred && <TabTotal tiles={scope} tab={tab} />}
 
       {loaded.error && <Message tone="error">{loaded.error}</Message>}
       {!loaded.error && !data && <Message>Loading…</Message>}
@@ -222,8 +236,10 @@ function TabTotal({ tiles, tab }: { tiles: Tiles; tab: ClaimTab }) {
 }
 
 /** Tab counts from the overview's tiles; until they arrive, Ready / Missed / Stuck from the rows when loaded. */
-function tabItems(tiles: Tiles | undefined, unclaimed: Row[] | null): TabItem<ClaimTab>[] {
-  const parts = tiles ? unclaimedParts(tiles) : undefined;
+/** `rest`: the tiles of the other tabs when Ready, Missed and Stuck count rows (deferred only) instead. */
+function tabItems(parted: Tiles | undefined, unclaimed: Row[] | null, rest?: Tiles): TabItem<ClaimTab>[] {
+  const parts = parted ? unclaimedParts(parted) : undefined;
+  const tiles = parted ?? rest;
   const fromRows = (t: ClaimTab) => (unclaimed ? unclaimed.filter((r) => inTab(r, t)).length : undefined);
   return [
     { key: "ready", label: TAB_LABEL.ready, count: parts?.ready.count ?? fromRows("ready"), tone: "good", title: "Every step passed, for an open GSTR-3B period" },
