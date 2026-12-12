@@ -2101,6 +2101,20 @@ def mark_suppliers(result: dict, gstin: str | None) -> dict:
 # ── GSTR-1 (gst/sales/gstr1.py) ─────────────────────────────────────────────
 
 
+def gstr1_subcategory():
+	"""India Compliance's GSTR-1 SubCategory enum, wherever this version keeps it: 16.10.x re-exports it as
+	gst_india.utils.gstr_1.GSTR1_SubCategory; later version-16 releases dropped that alias and keep only
+	gst_returns.fields.gstr1.SubCategory (owner's site, 2026-12-13: "cannot import name 'GSTR1_SubCategory'")."""
+	try:
+		from india_compliance.gst_returns.fields.gstr1 import SubCategory
+
+		return SubCategory
+	except ImportError:
+		from india_compliance.gst_india.utils.gstr_1 import GSTR1_SubCategory
+
+		return GSTR1_SubCategory
+
+
 def gstr1_docs(data: dict, section: str | None) -> list:
 	"""The documents of India Compliance's GSTR-1 data ({subcategory: {key: row | [rows]}}, its books or the filed
 	return it downloaded) behind the period's total (section None: what its summary counts in the total, as
@@ -2112,8 +2126,9 @@ def gstr1_docs(data: dict, section: str | None) -> list:
 		QUARTERLY_KEYS,
 		SUBCATEGORIES_NOT_CONSIDERED_IN_TOTAL_TAX,
 		SUBCATEGORIES_NOT_CONSIDERED_IN_TOTAL_TAXABLE_VALUE,
-		GSTR1_SubCategory,
 	)
+
+	GSTR1_SubCategory = gstr1_subcategory()
 
 	from accounts_intelligence.gst.sales import gstr1
 
