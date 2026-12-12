@@ -251,8 +251,33 @@ function CompareCard({ shell, rows, period }: { shell: GstShell; rows: HomeCompa
 }
 
 // Needs you ------------------------------------------------------------------------------------------------------
-function NeedsYouCard({ shell, items, showGstin }: { shell: GstShell; items: NeedsYou[]; showGstin: boolean }) {
+/** Items shown before "+N more". */
+const NEEDS_SHOWN = 6;
+const OTHER = new Set(["issues", "data_missing"]);
+
+/** Red issues and missing data as one line, "Other checks (N)", on the Issues page; red first, else the server's
+ * order. */
+function tidy(items: NeedsYou[], gstin: string): NeedsYou[] {
+  const other = items.filter((i) => OTHER.has(i.key));
+  let list = items;
+  if (other.length) {
+    const n = other.reduce((t, i) => t + i.count, 0);
+    const merged: NeedsYou = {
+      key: "other_checks", title: `Other checks (${count(n)})`, detail: other.map((i) => humanize(i.title)).join(" · "), count: n, amount: null,
+      tone: other.some((i) => i.tone === "red") ? "red" : "amber", action: null, link: { page: "issues", params: { gstin: gstin || undefined } },
+    };
+    const at = items.findIndex((i) => OTHER.has(i.key));
+    list = items.filter((i) => !OTHER.has(i.key));
+    list.splice(Math.min(at, list.length), 0, merged);
+  }
+  return [...list.filter((i) => i.tone === "red"), ...list.filter((i) => i.tone !== "red")];
+}
+
+function NeedsYouCard({ shell, items: all, showGstin }: { shell: GstShell; items: NeedsYou[]; showGstin: boolean }) {
   const [confirm, setConfirm] = useState<NeedsYou | null>(null);
+  const [more, setMore] = useState(false);
+  const items = tidy(all, shell.gstin);
+  const shown = more ? items : items.slice(0, NEEDS_SHOWN);
   // "Send OTP" opens the OTP login itself: requesting one without a place to type it would strand the person.
   const [otp, setOtp] = useState<string | null>(null);
   const act = (item: NeedsYou) => {
@@ -278,10 +303,16 @@ function NeedsYouCard({ shell, items, showGstin }: { shell: GstShell; items: Nee
         </p>
       )}
       <ul className="divide-y divide-line">
-        {items.map((item, i) => (
+        {shown.map((item, i) => (
           <NeedsItem key={`${item.key}|${item.gstin ?? ""}`} item={item} shell={shell} primary={i === 0} canAct={canAct} showGstin={showGstin} onAct={() => act(item)} />
         ))}
       </ul>
+      {items.length > NEEDS_SHOWN && (
+        <button type="button" className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken" aria-expanded={more}
+          onClick={() => setMore(!more)}>
+          {more ? "Show fewer" : `+${count(items.length - NEEDS_SHOWN)} more`}
+        </button>
+      )}
       {confirm?.action && <ActionConfirm shell={shell} item={confirm} action={confirm.action} onClose={() => setConfirm(null)} />}
       {otp && <OtpDialog shell={shell} data={{ gstin: otp, state: shell.boot?.gstins.find((g) => g.gstin === otp)?.state ?? "" }} onClose={() => setOtp(null)} />}
     </section>
@@ -351,7 +382,9 @@ function ActionConfirm({ shell, item, action, onClose }: { shell: GstShell; item
         {item.count && item.amount != null ? " · " : ""}
         {item.amount != null ? rupees(item.amount) : ""}
       </p>
-      <p className="mt-2 text-ink-3">Each document is checked first, as when done by hand; anything refused is listed afterwards with why.</p>
+      {/(pull_now|ims_upload|ims_download|regenerate_2b)$/.test(action.method)
+        ? <p className="mt-2 text-ink-3">This reaches the GST portal now, with the GSTIN's saved session.</p>
+        : <p className="mt-2 text-ink-3">Each document is checked first, as when done by hand; anything refused is listed afterwards with why.</p>}
     </ConfirmDialog>
   );
 }
