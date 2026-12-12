@@ -113,11 +113,13 @@ def _pan_of(gstin: str) -> str:
 
 
 def company_gstins(company: str) -> list[str]:
-	"""The company's own GSTINs: those on its addresses that carry its PAN. A GSTIN of another PAN on one of
-	its addresses is a setup mistake (foreign_gstins), not one of its registrations. Without a PAN on the
-	company, every address GSTIN counts."""
+	"""The company's own GSTINs: those on its addresses that carry the PAN of its Company record. A GSTIN of
+	another PAN on one of its addresses is a setup mistake (foreign_gstins), not one of its registrations.
+	Without a PAN on the company none is the company's: none is guessed (owner, 2026-12-12)."""
 	pan = company_pan(company)
-	return [g for g in address_gstins(company) if not pan or _pan_of(g) == pan]
+	if not pan:
+		return []
+	return [g for g in address_gstins(company) if _pan_of(g) == pan]
 
 
 def is_own_gstin(gstin: str | None) -> bool:

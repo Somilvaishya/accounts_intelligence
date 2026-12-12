@@ -39,6 +39,8 @@ export interface Boot {
   settings_route?: string;
   /** Every issue code with its one-line title: R1, D2, V1… */
   codes?: Record<string, string>;
+  /** No PAN on the Company record: no GSTIN is the company's until it is set. */
+  pan_missing?: boolean;
 }
 
 /** The boot data of a site with GST control on: what every company page works with. */
@@ -90,9 +92,8 @@ export interface GstinOverview extends GstinRef {
 }
 
 /** A GSTIN of another PAN on a company address: not counted as the company's. */
+/** Company addresses that carry a GSTIN of another PAN: the addresses to fix (that GSTIN is never shown). */
 export interface SetupWarning {
-  gstin: string;
-  pan: string;
   addresses: string[];
 }
 

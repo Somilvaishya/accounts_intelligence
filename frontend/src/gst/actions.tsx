@@ -196,6 +196,14 @@ export function bootGate(shell: GstShell): ReactNode | null {
   if (!readyBoot(shell)) {
     return <Message>GST control is off on this site. Turn it on in Accounts Intelligence Settings.</Message>;
   }
+  if (shell.boot.pan_missing) {
+    return (
+      <Message tone="error">
+        The company {shell.boot.company} has no PAN on its Company record. Only GSTINs that carry the company's PAN are
+        shown here, so none is until it is set: enter the PAN on the Company (India Compliance's PAN field).
+      </Message>
+    );
+  }
   return null;
 }
 

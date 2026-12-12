@@ -157,6 +157,6 @@ class TestOverviewCounts(GSTTestCase):
 		foreign = [{"gstin": "29AAAAA0000A1Z5", "pan": "AAAAA0000A", "addresses": ["Elsewhere"]}]
 		with patch.object(gst, "foreign_gstins", return_value=foreign):
 			result = api.overview()
-		self.assertEqual(result["setup"], foreign)
+		self.assertEqual(result["setup"], [{"addresses": ["Elsewhere"]}])  # never the other PAN's GSTIN
 		self.assertNotIn("D8", {i["code"] for i in result["missing"]})
 		self.assertEqual(result["overall"]["missing"], sum(g["missing"] for g in result["gstins"]))

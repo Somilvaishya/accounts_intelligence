@@ -176,9 +176,9 @@ def _foreign_items(company) -> list[dict]:
 	pan = gst.company_pan(company)
 	return [
 		_item(
-			"D8", row["gstin"], None,
-			f"GSTIN {row['gstin']} on address(es) {', '.join(row['addresses'])} belongs to PAN {row['pan']}, not "
-			f"the company's PAN {pan}: it is not counted as the company's.",
+			"D8", None, None,
+			f"Address(es) {', '.join(row['addresses'])} of the company carry a GSTIN of another PAN, not the "
+			f"company's PAN {pan}: it is left out of GST control and shown nowhere.",
 			"Remove the GSTIN from the address, or unlink the address from the company.",
 		)
 		for row in gst.foreign_gstins(company)

@@ -100,36 +100,27 @@ export default function Overview() {
 }
 
 /** GSTINs of another PAN on the company's addresses: they are left out everywhere, and the setup needs fixing. */
-function Setup({ items, boot }: { items: SetupWarning[]; boot: ReadyBoot }) {
-  const ours = boot.gstins[0]?.gstin.slice(2, 12);
+function Setup({ items }: { items: SetupWarning[]; boot: ReadyBoot }) {
+  const addresses = items.flatMap((s) => s.addresses);
   return (
     <section className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100" aria-label="Setup warning">
       <h2 className="flex items-start gap-2 font-semibold tracking-tight">
         <Icon name="alert" className="mt-0.5 h-4 w-4 shrink-0" />
-        Setup: {items.length === 1 ? "a GSTIN" : `${items.length} GSTINs`} on the company's addresses belong{items.length === 1 ? "s" : ""} to another PAN
+        Setup: {addresses.length === 1 ? "a company address carries" : `${addresses.length} company addresses carry`} a GSTIN of another PAN
       </h2>
       <p className="mt-1">
-        {items.length === 1 ? "It is" : "They are"} <b>not counted</b> as the company's: no bill, claim, return or issue of{" "}
-        {items.length === 1 ? "it" : "them"} shows on any GST page, and every count here leaves {items.length === 1 ? "it" : "them"} out.
-        {ours && <> The company's PAN is <span className="tabular-nums">{ours}</span>.</>}
+        Only GSTINs that carry the company's PAN (from its Company record) are shown or counted here; the other PAN's
+        GSTIN is left out everywhere. Remove it from the address, or unlink the address from the company.
       </p>
-      <ul className="mt-2 space-y-1">
-        {items.map((s) => (
-          <li key={s.gstin} className="flex flex-wrap items-baseline gap-x-2">
-            <b className="tabular-nums">{s.gstin}</b>
-            <span className="text-xs">PAN {s.pan} · on</span>
-            {s.addresses.map((a, i) => (
-              <a key={a} href={deskUrl("Address", a)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-xs underline hover:no-underline">
-                {a}<Icon name="external" className="h-3 w-3" />{i < s.addresses.length - 1 ? "," : ""}
-              </a>
-            ))}
+      <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
+        {addresses.map((a) => (
+          <li key={a}>
+            <a href={deskUrl("Address", a)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-xs underline hover:no-underline">
+              {a}<Icon name="external" className="h-3 w-3" />
+            </a>
           </li>
         ))}
       </ul>
-      <p className="mt-2 text-xs">
-        <b>Fix:</b> remove the GSTIN from the address, or unlink the address from the company. If the GSTIN really is
-        this company's, the company's PAN is wrong: correct it on the Company.
-      </p>
     </section>
   );
 }

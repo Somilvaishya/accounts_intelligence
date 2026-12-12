@@ -174,13 +174,15 @@ class TestMissing(GSTTestCase):
 			found = [i for i in missing.items(today="2026-12-21") if i["code"] == "D8"]
 			self.assertEqual(len(found), 1)
 			item = found[0]
-			self.assertEqual((item["gstin"], item["period"], item["severity"]), (SUPPLIER_GSTIN, None, "red"))
+			# owner 2026-12-12: only GSTINs of the company's PAN are shown: the item names the address, not the GSTIN
+			self.assertEqual((item["gstin"], item["period"], item["severity"]), (None, None, "red"))
 			pan = frappe.db.get_value("Company", COMPANY, "pan").upper()
 			self.assertEqual(
 				item["message"],
-				f"GSTIN {SUPPLIER_GSTIN} on address(es) {address} belongs to PAN {SUPPLIER_GSTIN[2:12]}, not the "
-				f"company's PAN {pan}: it is not counted as the company's.",
+				f"Address(es) {address} of the company carry a GSTIN of another PAN, not the company's PAN {pan}: it "
+				"is left out of GST control and shown nowhere.",
 			)
+			self.assertNotIn(SUPPLIER_GSTIN, frappe.as_json(item))
 			self.assertEqual(
 				item["action"], "Remove the GSTIN from the address, or unlink the address from the company."
 			)
