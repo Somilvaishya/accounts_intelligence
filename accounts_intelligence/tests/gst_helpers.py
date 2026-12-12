@@ -43,6 +43,8 @@ class GSTTestCase(FrappeTestCase):
 		# A refusal registers a callback that writes its log row after a rollback and commits it (ims_guard).
 		# The class's final rollback must not commit test rows into the test database.
 		frappe.db.after_rollback.reset()
+		# a test's returns check (returns_checked) must not make the next test's returns known
+		frappe.db.sql("update `tabAccounts Intelligence GSTIN Status` set last_returns_check=null")
 		super().tearDown()
 
 	def make_pi(self, **kwargs):

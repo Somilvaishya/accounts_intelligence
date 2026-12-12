@@ -15,6 +15,8 @@ from accounts_intelligence.tests.test_gst_gstr1 import GSTR1TestCase
 from accounts_intelligence.tests.test_gst_tieout import retsum
 
 INWARD = "GST Inward Supply"
+ACTION_KEYS = {"gstin", "state", "period", "periods", "key", "number", "title", "detail", "count", "link", "due_date",
+			   "overdue"}  # fmt: skip
 STEP_KEYS = {"key", "number", "title", "state", "count", "detail", "link", "links"}
 
 
@@ -211,7 +213,36 @@ class TestClose(GSTTestCase):
 		self.assertEqual(action["periods"][0], d1[0])
 		span = f"{close.month_label(d1[0])} – {close.month_label(d1[-1])}"
 		self.assertIn(f"GSTR-2B not downloaded for {len(d1)} periods: {span}", action["detail"])
-		self.assertEqual(len({(a["gstin"], a["key"], a["state"]) for a in actions}), len(actions))
+		self.assertEqual(len({(a["gstin"], a["key"], a["state"], a["overdue"]) for a in actions}), len(actions))
+
+	def test_next_actions_list_every_open_step_not_only_the_first(self):
+		"""Round 3 (GGIL: an overdue October was folded into "Data missing"): every open step of every period is an
+		action; missing data never hides a period's other steps."""
+		actions = close.next_actions(COMPANY_GSTIN)
+		for key in ("portal", "gstr1", "filed"):
+			self.assertTrue(any(a["key"] == key and "102026" in a["periods"] for a in actions), key)
+		for action in actions:
+			self.assertEqual(set(action), ACTION_KEYS)
+
+	def test_next_actions_carry_due_date_and_overdue_and_sort_overdue_first(self):
+		returns_checked("2026-12-01 02:00:00")  # every status checked: a return not filed after its due date is overdue
+		actions = close.next_actions(COMPANY_GSTIN)
+		filed = [a for a in actions if a["key"] == "filed"]
+		late = next(a for a in filed if a["overdue"])
+		self.assertEqual((late["period"], late["due_date"]), ("042026", "2026-05-20"))  # Apr–Oct as one action
+		self.assertIn("102026", late["periods"])
+		self.assertNotIn("112026", late["periods"])  # due 20 Dec: not overdue, its own action
+		november = next(a for a in filed if "112026" in a["periods"])
+		self.assertEqual((november["overdue"], november["due_date"]), (False, "2026-12-20"))
+		gstr1_late = next(a for a in actions if a["key"] == "gstr1" and "102026" in a["periods"])
+		self.assertTrue(gstr1_late["overdue"])
+		self.assertEqual(gstr1_late["title"][:6], "GSTR-1")
+		self.assertIn("2026-", gstr1_late["due_date"])
+		flags = [a["overdue"] for a in actions]
+		self.assertEqual(flags, sorted(flags, reverse=True))  # overdue first
+		for group in (True, False):
+			keys = [(periods.key(a["period"]), a["number"]) for a in actions if a["overdue"] == group]
+			self.assertEqual(keys, sorted(keys))  # then the oldest period, then the step number
 
 	def test_tie_out_gaps_stay_one_action_per_period(self):
 		"""Coordinator follow-up: a blocked tie-out needs work in its own period: one action each."""
@@ -245,14 +276,9 @@ class TestClose(GSTTestCase):
 		self.assertEqual(self.step(result, "filed")["state"], "done")
 
 		actions = close.next_actions(COMPANY_GSTIN)
-		oct_action = next(a for a in actions if a["period"] == "102026")
+		oct_action = next(a for a in actions if a["period"] == "102026" and a["key"] == "tieout")
 		self.assertEqual((oct_action["key"], oct_action["state"]), ("tieout", "blocked"))
-		self.assertEqual(
-			set(oct_action),
-			{"gstin", "state", "period", "periods", "key", "title", "detail", "count", "link"},
-		)
-		ranks = [("missing", "blocked", "todo").index(a["state"]) for a in actions]
-		self.assertEqual(ranks, sorted(ranks))
+		self.assertEqual(set(oct_action), ACTION_KEYS)
 		self.assertTrue(any(a["state"] == "missing" for a in actions))  # 042026 2B never downloaded
 
 	def test_tied_period_is_done(self):

@@ -560,19 +560,41 @@ def steps(gstin: str, period: str) -> dict:
 	return result
 
 
+# The return each step is about: its due date is the action's due date. Every other step is about the GSTR-3B.
+GSTR1_STEPS = frozenset({"sales", "gstr1"})
+
+
+def _due_of(gstin: str, period: str, step: dict, data, day) -> tuple:
+	"""(due date, overdue) of a step: the due date of the return it is about; overdue when that return is known not to
+	be filed after it (gst/filing.py: its status checked since). A step of a filed return, of a return whose status is
+	not known, or of the annual return (whose filing India Compliance does not keep) is never overdue."""
+	if step["key"] == "annual":
+		return f"{period[2:]}-12-31", False
+	if step["key"] in GSTR1_STEPS:
+		from accounts_intelligence.gst.sales import gstr1
+
+		row = data.gstr1.get(period) or gstr1.row_of(gstin, period)
+		return row["due_date"], row["status"] == gstr1.OVERDUE
+	due_on = due_date(gstin, period)
+	if periods.is_filed(gstin, period) or day <= due_on:
+		return str(due_on), False
+	return str(due_on), filing.checked_since(gstin, "GSTR-3B", period, due_on)
+
+
 def next_actions(gstin: str | None = None) -> list[dict]:
-	"""What to do next for every GSTIN: the first step not done of each period (start period to the open one),
-	data missing first, then blocked, then work to do; earlier periods first within each. One step left in
-	several periods of a GSTIN is one action (count: the periods, periods: which, link: the earliest's), except
-	a blocked tie-out, which needs work in its own period. Missing-data items of no period (of the GSTIN as a
-	whole) count once, on the GSTIN's latest open period."""
+	"""What to do next for every GSTIN: every open step (to do, blocked, missing) of every period from the start period
+	to the open one, each with the due date of the return it is about and whether it is overdue; overdue first, then
+	the oldest period, then the step number. One step left in several periods of a GSTIN (overdue in each, or in none)
+	is one action (count: the periods, periods: which, link: the earliest's), except a blocked tie-out, which needs
+	work in its own period. Missing-data items of no period (of the GSTIN as a whole) count once, on the GSTIN's
+	latest open period; missing data never hides a period's other steps."""
 	if not gst.enabled():
 		return []
 	from accounts_intelligence.gst import cache
 
 	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
 	issues = cache.issues_of(gstins)
-	found = []
+	found, day = [], getdate()
 	with periods.cached():
 		for g in gstins:
 			data = _data(g, issues[g])
@@ -581,38 +603,47 @@ def next_actions(gstin: str | None = None) -> list[dict]:
 			by_step = {}
 			for period in reversed(listed):  # oldest first
 				view = data if period == listed[0] else dated
-				step = next((s for s in _result(g, period, view)["steps"] if s["state"] in URGENCY), None)
-				if step:
-					months = tieout.months(g, period)
-					items = [i for i in view.missing if i["period"] is None or i["period"] in months]
-					by_step.setdefault((step["key"], step["state"]), []).append((period, step, items))
-			for (key, state), group in by_step.items():
+				months = tieout.months(g, period)
+				for step in _result(g, period, view)["steps"]:
+					if step["state"] not in URGENCY:
+						continue
+					due_on, overdue = _due_of(g, period, step, data, day)
+					items = (
+						[i for i in view.missing if i["period"] is None or i["period"] in months]
+						if step["key"] == "portal"
+						else []
+					)
+					by_step.setdefault((step["key"], step["state"], overdue), []).append(
+						(period, step, items, due_on)
+					)
+			for (key, state, overdue), group in by_step.items():
 				if len(group) == 1 or (key == "tieout" and state == BLOCKED):
 					found += [
-						_action(g, [period], step, step["detail"], step["count"])
-						for period, step, _i in group
+						_action(g, [period], step, step["detail"], step["count"], due_on, overdue)
+						for period, step, _i, due_on in group
 					]
 				else:
-					found.append(_collapsed(g, key, group))
-	found.sort(key=lambda a: (URGENCY[a["state"]], periods.key(a["period"]), a["gstin"]))
+					found.append(_collapsed(g, key, group, overdue))
+	found.sort(key=lambda a: (not a["overdue"], periods.key(a["period"]), a["number"], a["gstin"]))
 	return found
 
 
-def _action(gstin, found, step, detail, count) -> dict:
+def _action(gstin, found, step, detail, count, due_on=None, overdue=False) -> dict:
 	return {
 		"gstin": gstin, "period": found[0], "periods": found, "state": step["state"], "key": step["key"],
-		"title": step["title"], "detail": detail, "count": count, "link": step["link"],
+		"number": step["number"], "title": step["title"], "detail": detail, "count": count, "link": step["link"],
+		"due_date": str(due_on) if due_on else None, "overdue": bool(overdue),
 	}  # fmt: skip
 
 
-def _collapsed(gstin, key, group) -> dict:
-	"""One action for a step left in several periods (oldest first): the earliest's link; for missing data, each
-	kind with its periods ("GSTR-2B not downloaded for 9 periods: Apr 2026 – Dec 2026")."""
-	found = [period for period, _step, _items in group]
-	first = group[0][1]
+def _collapsed(gstin, key, group, overdue) -> dict:
+	"""One action for a step left in several periods (oldest first): the earliest's link and due date; for missing
+	data, each kind with its periods ("GSTR-2B not downloaded for 9 periods: Apr 2026 – Dec 2026")."""
+	found = [period for period, _step, _items, _due in group]
+	first, due_on = group[0][1], group[0][3]
 	if key == "portal":
 		codes = {}
-		for period, _step, items in group:
+		for period, _step, items, _due in group:
 			for item in items:
 				if period not in codes.setdefault(item["code"], []):
 					codes[item["code"]].append(period)
@@ -624,4 +655,4 @@ def _collapsed(gstin, key, group) -> dict:
 		detail = f"{first['title']}: {_plural(len(found), 'period')} to do, {_span(found)}. {month_label(found[0])}: "
 		detail += first["detail"] or ""
 	detail = detail.rstrip(" :")
-	return _action(gstin, found, first, detail if detail.endswith(".") else detail + ".", len(found))
+	return _action(gstin, found, first, detail if detail.endswith(".") else detail + ".", len(found), due_on, overdue)
