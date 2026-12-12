@@ -14,7 +14,7 @@ from frappe.utils import add_days, getdate
 from accounts_intelligence import gst
 from accounts_intelligence.gst import api, issues, missing
 from accounts_intelligence.gst.sales import gstr1
-from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase
+from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase, returns_checked
 
 PERIOD = "112026"
 NOV = "2026-11-10"
@@ -74,6 +74,7 @@ class GSTR1TestCase(GSTTestCase):
 
 class TestGSTR1Compute(GSTR1TestCase):
 	def test_books_only_not_due_due_overdue(self):
+		returns_checked("2026-12-12 02:00:00")  # the status checked since the due date: Overdue, not "Status not known"
 		self.sale()
 		self.assertEqual(gstr1.compute(COMPANY_GSTIN, PERIOD, today="2026-11-20")["status"], "Not due")
 		self.assertEqual(gstr1.compute(COMPANY_GSTIN, PERIOD, today="2026-12-05")["status"], "Due")
@@ -445,6 +446,7 @@ class TestGSTR1Issues(GSTR1TestCase):
 		self.assertEqual([i["reference_name"] for i in self.items("S2")], [invoice.name])
 
 	def test_s4_overdue_and_filed_late(self):
+		returns_checked("2026-12-12 02:00:00")
 		with patch.object(gstr1, "today", return_value=getdate("2026-12-12")):
 			overdue = [i for i in self.items("S4") if i["period"] == PERIOD]
 			self.assertEqual(len(overdue), 1)
@@ -459,6 +461,7 @@ class TestGSTR1Issues(GSTR1TestCase):
 
 class TestGSTR1Api(GSTR1TestCase):
 	def test_periods_newest_first_with_contract_shape(self):
+		returns_checked("2026-12-12 02:00:00")
 		self.sale()
 		gstr1.compute(COMPANY_GSTIN, PERIOD)
 		rows = api.gstr1_periods(COMPANY_GSTIN)
@@ -480,6 +483,7 @@ class TestGSTR1Api(GSTR1TestCase):
 		self.assertEqual(august["status"], "Filed – no data")
 
 	def test_stored_time_status_moves_on(self):
+		returns_checked("2026-12-12 02:00:00")
 		self.sale()
 		gstr1.compute(COMPANY_GSTIN, PERIOD, today="2026-12-05")  # stored as Due
 		with patch.object(gstr1, "today", return_value=getdate("2026-12-12")):

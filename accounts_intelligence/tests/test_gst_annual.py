@@ -12,7 +12,7 @@ import frappe
 from accounts_intelligence import gst
 from accounts_intelligence.gst import tieout
 from accounts_intelligence.gst.annual import DOCTYPE, year
-from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase
+from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase, returns_checked
 
 FY = "2026-2027"
 TODAY = "2026-12-12"
@@ -152,6 +152,7 @@ class TestOutwardAndTaxPaid(AnnualCase):
 		self.assertTrue(any("GSTR-1" in m and "Nov 2026" in m for m in result["missing"]))
 
 	def test_months_missing_are_listed_and_totals_still_shown(self):
+		returns_checked(frappe.utils.now_datetime())  # statuses checked: a return not filed reads "not filed"
 		self.gstr1("112026")
 		self.gstr1("102026", status="Not Filed")
 		self.gstr1("092026", data=None)  # filed, its figures not downloaded
@@ -168,6 +169,7 @@ class TestOutwardAndTaxPaid(AnnualCase):
 		self.assertIn("GSTR-3B Nov 2026: not filed", text)
 
 	def test_quarterly_filer_for_part_of_the_year(self):
+		returns_checked(frappe.utils.now_datetime())
 		b2b_only = {"B2B Regular": copy.deepcopy(GSTR1["B2B Regular"])}
 		self.gstr1("042026")  # monthly in the first quarter
 		self.gstr1("072026", data=b2b_only, preference="Quarterly")  # IFF in the second

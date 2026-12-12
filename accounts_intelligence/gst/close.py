@@ -36,7 +36,7 @@ from frappe import _
 from frappe.utils import flt, getdate
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import bills, chain, ims, missing, periods, red, tieout, views
+from accounts_intelligence.gst import bills, chain, filing, ims, missing, periods, red, tieout, views
 
 DONE, TODO, BLOCKED, MISSING, NA = "done", "todo", "blocked", "missing", "na"
 URGENCY = {MISSING: 0, BLOCKED: 1, TODO: 2}
@@ -262,6 +262,8 @@ def filed_step(ctx):
 		if late > 0:
 			detail += f" {_plural(late, 'day')} late: interest and late fee are checked in the tie-out."
 		return _step(ctx, "filed", 7, title, DONE, 0, detail, "gstr3b")
+	if not filing.is_known(ctx.gstin, "GSTR-3B", ctx.period, due, False, getdate()):
+		return _step(ctx, "filed", 7, title, MISSING, 1, filing.not_checked(ctx.gstin, "GSTR-3B", ctx.period), "portal")
 	detail = f"Due {due.strftime('%d %b %Y')}." + (" Overdue." if getdate() > due else "")
 	if ctx.get("detailed"):
 		try:
@@ -399,6 +401,8 @@ def gstr1_step(ctx):
 		return _step(ctx, "gstr1", 3, title, NA, 0, f"Not due yet: due {due}.", "gstr1")
 	if status == gstr1.NOT_COMPUTED:
 		return _step(ctx, "gstr1", 3, title, TODO, 1, "Not compared with the books yet: recompute it.", "gstr1")
+	if status == gstr1.UNKNOWN:
+		return _step(ctx, "gstr1", 3, title, MISSING, 1, filing.not_checked(ctx.gstin, "GSTR-1", ctx.period), "portal")
 	detail = f"Due {due}." + (" Overdue." if status == gstr1.OVERDUE else "")
 	return _step(ctx, "gstr1", 3, title, TODO, 1, detail, "gstr1")
 

@@ -39,7 +39,8 @@ TIE = {None, "Awaiting filed data", "Unreadable", "Gap", "Tied", "Explained", "R
 AREAS = ("itc", "reversal", "suppliers", "sales", "liability", "jobwork", "isd", "tdstcs", "annual", "data")
 GSTR1_STATUSES = {None, *gstr1.UNFILED, gstr1.FILED_NO_DATA, gstr1.TIES, gstr1.DIFFERS, gstr1.NOT_COMPUTED}
 GSTR3B_STATUSES = {
-	None, gstr3b.NOT_FILED, gstr3b.AWAITING, gstr3b.TIES, gstr3b.DIFFERS, gstr3b.PARTLY, gstr3b.NOT_WORKED_OUT
+	None, gstr3b.NOT_FILED, gstr3b.UNKNOWN, gstr3b.AWAITING, gstr3b.TIES, gstr3b.DIFFERS, gstr3b.PARTLY,
+	gstr3b.NOT_WORKED_OUT,
 }
 
 

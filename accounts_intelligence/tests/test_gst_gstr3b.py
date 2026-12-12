@@ -223,6 +223,9 @@ class TestGSTR3B(LiabilityCase):
 		self.assertEqual(self.found("L3"), [])
 
 	def test_awaiting_and_not_filed(self):
+		from accounts_intelligence.tests.gst_helpers import returns_checked
+
+		returns_checked("2026-12-01 02:00:00")  # checked since October's due date: Not filed, days late
 		self.file_3b()
 		row = self.row()
 		self.assertEqual(row["status"], "Awaiting filed data")

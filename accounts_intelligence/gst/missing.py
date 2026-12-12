@@ -1,8 +1,10 @@
 """Portal data a period needs that has not arrived: the missing-data panel (spec section 8).
 
 	D1  GSTR-2B not downloaded (a "no data" download counts), due after the 14th of the following month
-	D2  GSTR-3B filing status unknown after its due date (due.gstr3b: a due date extended by notification counts);
-	    amber "not verified" when it was marked Filed by hand, without an acknowledgement number
+	D2  a GSTR-3B or GSTR-1 not shown filed after its due date (a due date extended by notification counts) whose
+	    filing status was not checked since that date (gst/filing.py): not known, never "not filed"; amber "not
+	    verified" when a GSTR-3B was marked Filed by hand, without an acknowledgement number. Each D2 names its
+	    return_type ("GSTR-3B" / "GSTR-1")
 	D4  no IMS row received for the GSTIN in the last 24 hours
 	D5  an open period's GSTR-2B is older than the last IMS upload (regenerate and download it again)
 	D6  no valid portal session for the GSTIN: pulls stop
@@ -29,14 +31,14 @@ import frappe
 from frappe.utils import add_days, add_months, get_datetime, getdate, now_datetime
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import due, periods
+from accounts_intelligence.gst import due, filing, periods
 
 STATUS = "Accounts Intelligence GSTIN Status"
 PERIOD = "Accounts Intelligence GST Period"
 # What each code is about, in a line (next actions sum items of several periods up with it).
 LABELS = {
 	"D1": "GSTR-2B not downloaded",
-	"D2": "GSTR-3B filing status not known",
+	"D2": "Filing status not known",
 	"D3": "Filed GSTR-3B figures not downloaded",
 	"D4": "No IMS row received in the last 24 hours",
 	"D5": "GSTR-2B downloaded before the last IMS upload",
@@ -99,12 +101,14 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 	):
 		credentials.setdefault(c.gstin, c)
 
-	gstr1_logs = frappe.get_all(
+	every_gstr1 = frappe.get_all(
 		"GST Return Log",
-		filters={"gstin": ["in", gstins], "return_type": "GSTR1", "filing_status": "Filed"},
-		fields=["name", "gstin", "return_period", "filed", "modified"],
+		filters={"gstin": ["in", gstins], "return_type": "GSTR1"},
+		fields=["name", "gstin", "return_period", "filing_status", "filing_preference", "filed", "modified"],
 		order_by="return_period",
 	)
+	gstr1_logs = [log for log in every_gstr1 if log.filing_status == "Filed"]
+	gstr1_status = {(log.gstin, log.return_period): log for log in every_gstr1}
 	if gstr1_logs:
 		from accounts_intelligence.gst.sales import gstr1
 
@@ -120,6 +124,7 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 		for g in gstins:
 			for p in months:
 				_due_items(out, g, p, today, downloaded, returns, records, read)
+				_gstr1_status(out, g, p, today, gstr1_status.get((g, p)))
 			_gstin_items(out, g, now, today, status.get(g), credentials.get(g))
 		_read_tables(out, read)
 		for log in logs:
@@ -213,20 +218,51 @@ def _due_items(out, gstin, period, today, downloaded, returns, records, read):
 		else:
 			read.append((gstin, period, log))  # its tables are read once every record's filed figures are in
 	if not log or log.filing_status != "Filed":
-		out.append(
-			_item(
-				"D2", gstin, period, f"GSTR-3B {period} filing status of {gstin} is not known.",
-				"Fetch the filing status (India Compliance's returns check).",
-			)
-		)  # fmt: skip
+		if not filing.checked_since(gstin, "GSTR-3B", period, due.gstr3b(gstin, period)):
+			out.append(_not_known("GSTR-3B", gstin, period))
 	elif not log.acknowledgement_number:
 		out.append(
-			_item(
-				"D2", gstin, period,
-				f"GSTR-3B {period} of {gstin} is marked Filed by hand: not verified (no acknowledgement number).",
-				"Fetch the filing status from the portal.", severity="amber",
-			)
+			{
+				**_item(
+					"D2", gstin, period,
+					f"GSTR-3B {period} of {gstin} is marked Filed by hand: not verified (no acknowledgement number).",
+					f"Fetch the filing status on Portal data. {PULLS_OFF}", severity="amber",
+				),
+				"return_type": "GSTR-3B",
+			}
 		)  # fmt: skip
+
+
+PULLS_OFF = (
+	"With Pull from GST Portal off, a System Manager or Accounts Intelligence Manager turns it on in Accounts "
+	"Intelligence Settings."
+)
+
+
+def _not_known(return_type, gstin, period) -> dict:
+	"""D2: the return is not shown filed after its due date and its filing status was not checked since."""
+	since = filing.since_text(gstin, return_type, period)
+	return {
+		**_item(
+			"D2", gstin, period,
+			f"{return_type} {period} filing status of {gstin} is not known: not checked since {since}, after its due "
+			"date.",
+			f"Fetch the filing status on Portal data (Pull now). {PULLS_OFF}",
+		),
+		"return_type": return_type,
+	}  # fmt: skip
+
+
+def _gstr1_status(out, gstin, period, today, log):
+	"""D2 of a GSTR-1 return period (a quarterly filer's quarter end) past its due date, not shown filed and not checked
+	since."""
+	from accounts_intelligence.gst.sales import gstr1
+
+	if periods.return_period(gstin, period) != period or (log and log.filing_status == "Filed"):
+		return
+	due_on = gstr1.due_date(gstin, period, log.filing_preference if log else None)
+	if today > due_on and not filing.checked_since(gstin, "GSTR-1", period, due_on):
+		out.append(_not_known("GSTR-1", gstin, period))
 
 
 def _read_tables(out, read):

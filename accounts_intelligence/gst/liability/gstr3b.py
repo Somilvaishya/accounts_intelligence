@@ -13,7 +13,9 @@ portal's could not be read.
 Each table: books, filed, filed - books (of the table's totals) and its state: ties, differs (a line differs by
 the tolerance or more on its taxable value or a head; lines are compared one by one, so lines of opposite sign
 never hide each other), unreadable (either side could not be had), na. The period's status:
-	Not filed            India Compliance does not show the return filed
+	Not filed            India Compliance does not show the return filed: before its due date, or after it when its
+	                     status was checked on or after the due date (gst/filing.py)
+	Status not known     not shown filed after the due date, its status not checked since (no days late)
 	Awaiting filed data  filed, its figures not here
 	Differs              a table differs, or interest or late fee paid short
 	Partly unreadable    no table differs but one could not be compared
@@ -34,12 +36,13 @@ from frappe import _
 from frappe.utils import flt, get_datetime, getdate, now_datetime
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import due, periods, tieout
+from accounts_intelligence.gst import due, filing, periods, tieout
 from accounts_intelligence.gst.liability import HEADS, RETURN_TYPE, add, issue, retsum, touches_gst, zero
 
 DOCTYPE = "Accounts Intelligence GST Return"
 TIES, DIFFERS, AWAITING, PARTLY, NOT_FILED = "Ties", "Differs", "Awaiting filed data", "Partly unreadable", "Not filed"
 NOT_WORKED_OUT = "Not worked out yet"
+UNKNOWN = filing.UNKNOWN
 T_TIES, T_DIFFERS, T_UNREADABLE, T_NA = "ties", "differs", "unreadable", "na"
 TABLES = ("3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "4C", "5", "5.1", "6.1")
 LABELS = {
@@ -258,6 +261,7 @@ def work_out(gstin: str, period: str, books_tables: dict | None, raw, hand, day=
 	due_on = due.gstr3b(gstin, period)
 	end = filed_on if is_filed else day
 	days_late = max(0, (getdate(end) - due_on).days) if end else None
+	known = filing.is_known(gstin, RETURN_TYPE, period, due_on, is_filed, day)
 	row = {
 		"gstin": gstin,
 		"state": views._state(gstin),
@@ -265,8 +269,8 @@ def work_out(gstin: str, period: str, books_tables: dict | None, raw, hand, day=
 		"filed": is_filed,
 		"filing_date": str(filed_on) if filed_on else None,
 		"due_date": str(due_on),
-		"days_late": days_late,
-		"status": NOT_FILED,
+		"days_late": days_late if known else None,
+		"status": NOT_FILED if known else UNKNOWN,
 		"tables": {},
 		"interest": None,
 		"late_fee": None,
@@ -437,7 +441,8 @@ def stored_statuses(wanted) -> dict:
 				if (gstin, period) not in wanted:
 					continue
 				if not periods.is_filed(gstin, period):
-					out[(gstin, period)] = NOT_FILED
+					known = filing.is_known(gstin, RETURN_TYPE, period, due.gstr3b(gstin, period), False, day)
+					out[(gstin, period)] = NOT_FILED if known else UNKNOWN
 					continue
 				record, fetch = records.get((gstin, period)), fetched.get((gstin, period))
 				figures = (gstin, period) in with_figures or bool(record and _json(record.hand_tables))
@@ -651,7 +656,7 @@ def filed_rows(gstins) -> list[tuple[str, str, dict, dict]]:
 				if periods.return_period(gstin, period) != period:
 					continue
 				row, off = _row(gstin, period, data, day)
-				if row["status"] not in (NOT_FILED, AWAITING):
+				if row["status"] not in (NOT_FILED, UNKNOWN, AWAITING):
 					found.append((gstin, period, row, off))
 	return found
 

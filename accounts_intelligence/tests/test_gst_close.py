@@ -7,7 +7,9 @@ import frappe
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import api, close, ims, periods, tieout
-from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, SUPPLIER_GSTIN, GSTTestCase, this_period
+from accounts_intelligence.tests.gst_helpers import (
+	COMPANY, COMPANY_GSTIN, SUPPLIER_GSTIN, GSTTestCase, returns_checked, this_period,
+)
 from accounts_intelligence.gst.sales import gstr1
 from accounts_intelligence.tests.test_gst_gstr1 import GSTR1TestCase
 from accounts_intelligence.tests.test_gst_tieout import retsum
@@ -324,6 +326,9 @@ class TestCloseSales(GSTR1TestCase):
 		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})
 		gstr1.compute(COMPANY_GSTIN, "112026", today="2026-12-05")  # stored Due; read on the real date
 		with patch.object(gstr1, "today", return_value=frappe.utils.getdate("2026-12-12")):
+			step = self.step("112026", "gstr1")
+			self.assertEqual(step["state"], "missing")  # its status not checked since the due date: not known
+			returns_checked("2026-12-12 02:00:00")
 			step = self.step("112026", "gstr1")
 		self.assertEqual(step["state"], "todo")
 		self.assertIn("Overdue", step["detail"])

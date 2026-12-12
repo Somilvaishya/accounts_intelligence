@@ -397,6 +397,13 @@ def periods_list(gstin=None) -> list[dict]:
 	)
 
 
+def _unfiled_3b(gstin, period) -> str:
+	"""A GSTR-3B not shown filed whose status is known: "not filed" after its due date (checked since), else "not due"."""
+	from accounts_intelligence.gst import due
+
+	return "not filed" if periods.today() > due.gstr3b(gstin, period) else "not due"
+
+
 def portal(gstin=None) -> list[dict]:
 	"""Per GSTIN: session, stamps and a month-by-month matrix of what has arrived."""
 	from accounts_intelligence.gst import pull
@@ -434,7 +441,10 @@ def portal(gstin=None) -> list[dict]:
 				filed_in = periods.return_period(g, period)
 				log, ret = logs.get(period), returns.get(filed_in)
 				codes = sorted({i["code"] for i in gaps if i["gstin"] == g and i["period"] == period})
-				return_codes = {i["code"] for i in gaps if i["gstin"] == g and i["period"] == filed_in}
+				unknown = any(
+					i["code"] == "D2" and i.get("return_type") == "GSTR-3B" and i["gstin"] == g and i["period"] == filed_in
+					for i in gaps
+				)
 				months.append(
 					{
 						"period": period,
@@ -443,7 +453,7 @@ def portal(gstin=None) -> list[dict]:
 						"gstr3b": (
 							("filed" if ret.acknowledgement_number else "not verified")
 							if ret and ret.filing_status == "Filed"
-							else ("unknown" if "D2" in return_codes else "not due")
+							else ("unknown" if unknown else _unfiled_3b(g, filed_in))
 						),
 						"figures": records.get(filed_in),
 						"missing": codes,

@@ -12,7 +12,8 @@ Amendments" is kept apart, as it belongs to earlier periods), books − filed pe
 status:
 	Not due          not filed, the period is not over
 	Due              not filed, the period is over, the due date (11th; 13th after a quarter) not passed
-	Overdue          not filed after the due date
+	Overdue          not filed after the due date, its status checked on or after it (gst/filing.py)
+	Status not known not shown filed after the due date, its status not checked since: never "Overdue"
 	Filed – no data  filed, its figures not downloaded: never shown as tying
 	Ties             filed, every head within the tolerance and no differing row
 	Differs          filed, a head or a row differs
@@ -35,14 +36,15 @@ from frappe import _
 from frappe.utils import flt, get_datetime, get_last_day, getdate, now_datetime
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import periods
+from accounts_intelligence.gst import filing, periods
 from accounts_intelligence.gst.sales import GSTR1, HEADS, IC_LOG, filed_gstr1, invoice_heads, issue
 
 DOCTYPE = "Accounts Intelligence GST Return"
 RETURN_TYPE = "GSTR-1"
 NOT_DUE, DUE, OVERDUE = "Not due", "Due", "Overdue"
+UNKNOWN = filing.UNKNOWN
 FILED_NO_DATA, TIES, DIFFERS, NOT_COMPUTED = "Filed – no data", "Ties", "Differs", "Not computed"
-UNFILED = (NOT_DUE, DUE, OVERDUE)
+UNFILED = (NOT_DUE, DUE, OVERDUE, UNKNOWN)
 ROW_CAP = 2000
 AMENDMENTS = "Net Liability from Amendments"
 FIELDS = {
@@ -306,12 +308,15 @@ def _rows(reconciled: dict) -> list[dict]:
 	return rows
 
 
-def time_status(period: str, due, day) -> str:
-	"""Status of a GSTR-1 not filed: Not due while the period runs, Due until the due date, Overdue after."""
+def time_status(period: str, due, day, gstin: str | None = None) -> str:
+	"""Status of a GSTR-1 not shown filed: Not due while the period runs, Due until the due date, after it Overdue when
+	its status was checked on or after the due date (gstin given), else Status not known."""
 	day = getdate(day)
 	if day <= getdate(get_last_day(periods.to_date(period))):
 		return NOT_DUE
-	return DUE if day <= getdate(due) else OVERDUE
+	if day <= getdate(due):
+		return DUE
+	return OVERDUE if gstin and filing.checked_since(gstin, "GSTR-1", period, due) else UNKNOWN
 
 
 # ── compute and store ───────────────────────────────────────────────────────
@@ -356,7 +361,7 @@ def compute(gstin: str, period: str, save: bool = True, today=None) -> dict:
 		"checked_on": started,
 	}
 	if filed is None:
-		result["status"] = FILED_NO_DATA if is_filed else time_status(period, due, day)
+		result["status"] = FILED_NO_DATA if is_filed else time_status(period, due, day, gstin)
 	else:
 		filed_summary = summarize(filed, filing_from, True)
 		filed_totals = totals(filed_summary)
@@ -527,12 +532,12 @@ def _parse(value):
 	return value
 
 
-def live_status(record, log, period, due, day) -> str:
+def live_status(record, log, period, due, day, gstin: str | None = None) -> str:
 	"""The period's status now: a GSTR-1 not filed by India Compliance's log moves on with the date (Not due → Due
-	→ Overdue) without a compute; filed without its figures is Filed – no data; filed with figures, the stored
+	→ Overdue, or Status not known when not checked since its due date) without a compute; filed without its figures is Filed – no data; filed with figures, the stored
 	comparison (Ties / Differs), or Not computed while it has not been worked out since or is stale."""
 	if not (log and log.filing_status == "Filed"):
-		return time_status(period, due, day)
+		return time_status(period, due, day, gstin or (log or record or {}).get("gstin"))
 	if not log.get("has_data"):
 		return FILED_NO_DATA
 	if record and not record.stale and record.status in (TIES, DIFFERS):
@@ -549,7 +554,7 @@ def period_row(gstin, period, record, log, day) -> dict:
 		"gstin": gstin,
 		"state": views._state(gstin),
 		"period": period,
-		"status": live_status(record, log, period, due, day),
+		"status": live_status(record, log, period, due, day, gstin),
 		"due_date": str(due) if due else None,
 		"filing_date": str(when) if when else None,
 		"books": _parse(record.books) if record else None,
@@ -601,7 +606,7 @@ def stored_statuses(wanted) -> dict:
 				due = record.due_date if record and record.due_date else due_date(
 					gstin, period, log.filing_preference if log else None
 				)
-				out[(gstin, period)] = live_status(record, log, period, due, day)
+				out[(gstin, period)] = live_status(record, log, period, due, day, gstin)
 	return out
 
 
@@ -613,9 +618,10 @@ def periods_list(gstin: str | None = None) -> list[dict]:
 	if not gstins:
 		return []
 	records, logs, day = _records(gstins), _logs(gstins), _today()
-	rows = [
-		period_row(g, p, records.get((g, p)), logs.get((g, p)), day) for g in gstins for p in return_periods(g, day)
-	]
+	with periods.cached():
+		rows = [
+			period_row(g, p, records.get((g, p)), logs.get((g, p)), day) for g in gstins for p in return_periods(g, day)
+		]
 	rows.sort(key=lambda r: r["gstin"])
 	rows.sort(key=lambda r: periods.key(r["period"]), reverse=True)
 	return rows
@@ -784,34 +790,43 @@ def _s2(gstins) -> list[dict]:
 
 
 def _s4(gstins) -> list[dict]:
-	"""GSTR-1 not filed after its due date (red), or filed after it (amber: a late fee is due)."""
+	"""GSTR-1 not filed after its due date, its status checked since (red), or filed after it (amber: a late fee is
+	due)."""
 	day = _today()
 	out = []
-	for gstin in gstins:
-		logs = _logs([gstin])
-		filed = filed_gstr1(gstin)
-		for period in return_periods(gstin, day):
-			log = logs.get((gstin, period))
-			due = due_date(gstin, period, log.filing_preference if log else None)
-			when = due.strftime("%d %b %Y")
-			if period in filed:
-				on = filed[period]
-				if on and on > due:
-					out.append(
-						issue(
-							"S4", gstin, period,
-							f"GSTR-1 {period} of {gstin} was filed on {on.strftime('%d %b %Y')}, after its due date "
-							f"{when}: a late fee is due.",
-							"Check the late fee in the next GSTR-3B.", severity="amber", section="earlier",
-							reference_doctype=IC_LOG, reference_name=log_name(gstin, period),
-						)
-					)  # fmt: skip
-			elif day > due:
+	with periods.cached():
+		for gstin in gstins:
+			out += _s4_of(gstin, day)
+	return out
+
+
+def _s4_of(gstin, day) -> list[dict]:
+	out = []
+	logs = _logs([gstin])
+	filed = filed_gstr1(gstin)
+	for period in return_periods(gstin, day):
+		log = logs.get((gstin, period))
+		due = due_date(gstin, period, log.filing_preference if log else None)
+		when = due.strftime("%d %b %Y")
+		if period in filed:
+			on = filed[period]
+			if on and on > due:
 				out.append(
 					issue(
-						"S4", gstin, period, f"GSTR-1 {period} of {gstin} is not filed; it was due {when}.",
-						f"File GSTR-1 {period} (a late fee runs every day), then fetch the filing status.",
+						"S4", gstin, period,
+						f"GSTR-1 {period} of {gstin} was filed on {on.strftime('%d %b %Y')}, after its due date "
+						f"{when}: a late fee is due.",
+						"Check the late fee in the next GSTR-3B.", severity="amber", section="earlier",
 						reference_doctype=IC_LOG, reference_name=log_name(gstin, period),
 					)
 				)  # fmt: skip
+		elif day > due and filing.checked_since(gstin, "GSTR-1", period, due):
+			# not checked since its due date: its status is not known (D2), never "not filed"
+			out.append(
+				issue(
+					"S4", gstin, period, f"GSTR-1 {period} of {gstin} is not filed; it was due {when}.",
+					f"File GSTR-1 {period} (a late fee runs every day), then fetch the filing status on Portal data.",
+					reference_doctype=IC_LOG, reference_name=log_name(gstin, period),
+				)
+			)  # fmt: skip
 	return out

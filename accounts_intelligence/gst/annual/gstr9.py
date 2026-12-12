@@ -216,7 +216,23 @@ def filed_gstr1(gstin: str, wanted: list[str], upto: str | None = None) -> dict:
 			content = gstr1.attached_json(log.name)
 			if isinstance(content, dict):
 				data[period] = content
-	return {"data": data, "expected": expected, "quarters": quarters, "logs": logs}
+	return {"data": data, "expected": expected, "quarters": quarters, "logs": logs, "gstin": gstin}
+
+
+NOT_KNOWN = "filing status not known (not checked since its due date)"
+
+
+def _unfiled(gstin: str, return_type: str, period: str, day, log) -> str:
+	"""What is known of a return not shown filed: "not filed", or after its due date with no check since, that its
+	filing status is not known (gst/filing.py)."""
+	from accounts_intelligence.gst import due, filing
+	from accounts_intelligence.gst.sales import gstr1
+
+	if return_type == "GSTR-1":
+		due_on = gstr1.due_date(gstin, period, log.filing_preference if log else None)
+	else:
+		due_on = due.gstr3b(gstin, period)
+	return "not filed" if filing.is_known(gstin, return_type, period, due_on, False, day) else NOT_KNOWN
 
 
 def gstr1_gaps(found: dict, day) -> tuple[bool, list[str]]:
@@ -229,7 +245,10 @@ def gstr1_gaps(found: dict, day) -> tuple[bool, list[str]]:
 		if not is_over(period, day):
 			continue
 		log = found["logs"].get(period)
-		what = "filed, its figures are not downloaded" if log and log.filing_status == "Filed" else "not filed"
+		if log and log.filing_status == "Filed":
+			what = "filed, its figures are not downloaded"
+		else:
+			what = _unfiled(found["gstin"], "GSTR-1", period, day, log)
 		missing.append(f"GSTR-1 {return_label(period, period in found['quarters'])}: {what}.")
 	return complete, missing
 
@@ -425,7 +444,7 @@ def gstr3b_side(gstin: str, year: int, day) -> dict:
 			continue
 		name = f"GSTR-3B {return_label(period, period in quarters)}"
 		if not log or log.filing_status != "Filed":
-			missing.append(f"{name}: not filed.")
+			missing.append(f"{name}: {_unfiled(gstin, 'GSTR-3B', period, day, log)}.")
 		elif not filed:
 			missing.append(f"{name}: filed, its figures are not downloaded.")
 		else:

@@ -90,3 +90,13 @@ def log_2a(period, when, gstin=COMPANY_GSTIN, queued=(), only=None):
 			 "classification": category.value, "last_updated_on": when,
 			 "request_id": "Q1" if category.value in queued else None}
 		).insert(ignore_permissions=True)  # fmt: skip
+
+
+def returns_checked(when, gstin=COMPANY_GSTIN):
+	"""The GSTIN's filing status fetched at when (the pull's returns check): a return not shown filed whose due date
+	is on or before it reads Overdue / Not filed, not "Status not known" (gst/filing.py)."""
+	status = "Accounts Intelligence GSTIN Status"
+	if frappe.db.exists(status, gstin):
+		frappe.db.set_value(status, gstin, "last_returns_check", when, update_modified=False)
+	else:
+		frappe.get_doc({"doctype": status, "gstin": gstin, "last_returns_check": when}).insert(ignore_permissions=True)

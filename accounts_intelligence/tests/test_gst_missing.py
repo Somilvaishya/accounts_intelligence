@@ -5,7 +5,7 @@ from frappe.utils import add_days, add_to_date, now_datetime
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import missing, stamps
-from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase
+from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase, returns_checked
 
 STATUS = "Accounts Intelligence GSTIN Status"
 
@@ -20,10 +20,11 @@ class TestMissing(GSTTestCase):
 		stamps.reset_request_cache()
 
 	def codes(self, code, period=None, today="2026-12-21"):
+		"""The items of code (D2: GSTR-3B's only; a GSTR-1's D2 is tested apart) of period, or of any."""
 		return [
 			i
 			for i in missing.items(gstin=COMPANY_GSTIN, today=today)
-			if i["code"] == code and (period is None or i["period"] == period)
+			if i["code"] == code and (period is None or i["period"] == period) and i.get("return_type", "GSTR-3B") == "GSTR-3B"
 		]
 
 	def import_log(self, period, **kw):
@@ -78,6 +79,9 @@ class TestMissing(GSTTestCase):
 	def test_d2_status_unknown_after_the_20th(self):
 		self.assertEqual(self.codes("D2", "112026", today="2026-12-20"), [])
 		self.assertEqual(self.codes("D2", "112026", today="2026-12-21")[0]["severity"], "red")
+		returns_checked("2026-12-21 02:00:00")  # checked since its due date: known not filed, not D2
+		self.assertEqual(self.codes("D2", "112026", today="2026-12-21"), [])
+		returns_checked("2026-12-01 02:00:00")
 		self.return_log("112026")
 		self.assertEqual(self.codes("D2", "112026"), [])
 
