@@ -271,6 +271,20 @@ class TestGSTR1Stale(GSTR1TestCase):
 			invoice.cancel()
 		self.assertTrue(enqueue.called)
 
+	def test_posting_date_moved_marks_the_old_period_stale_too(self):
+		"""Round 3 (deferred minor 5): an invoice moved out of a period changes that period's books as well."""
+		invoice = self.sale()
+		gstr1.compute(COMPANY_GSTIN, PERIOD)
+		name = gstr1.name_of(COMPANY_GSTIN, PERIOD)
+		self.assertEqual(frappe.db.get_value(gstr1.DOCTYPE, name, "stale"), 0)
+		invoice._doc_before_save = frappe._dict(invoice.as_dict())
+		invoice.posting_date = "2026-12-05"
+		with patch("frappe.enqueue") as enqueue:
+			gstr1.mark_stale(invoice, "on_update_after_submit")
+		self.assertEqual(frappe.db.get_value(gstr1.DOCTYPE, name, "stale"), 1)
+		self.assertEqual(frappe.db.get_value(gstr1.DOCTYPE, gstr1.name_of(COMPANY_GSTIN, "122026"), "stale"), 1)
+		self.assertEqual({c.kwargs["period"] for c in enqueue.call_args_list}, {PERIOD, "122026"})
+
 	def test_first_submit_leaves_a_stale_record(self):
 		"""Final review M7 4: a period never worked out gets a stale record at the first submit, so a submit during
 		the first compute is not lost; it reads as zero counts until worked out (review 1)."""

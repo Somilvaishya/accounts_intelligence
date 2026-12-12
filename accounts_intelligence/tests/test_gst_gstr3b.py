@@ -283,6 +283,22 @@ class TestGSTR3B(LiabilityCase):
 		self.assertEqual(frappe.db.get_value(gstr3b.DOCTYPE, name, ["stale", "status"]), (0, "Differs"))
 		self.assertIn(PERIOD, gstr3b.due_for_compute(COMPANY_GSTIN))  # the latest filed
 
+	def test_posting_date_moved_out_of_a_filed_period_marks_it_stale(self):
+		"""Round 3 (deferred minor 5): the old period of an invoice whose posting date moved is stale too."""
+		from unittest.mock import patch
+
+		invoice = self.sale(posting_date=NOV)
+		self.file_3b()
+		self.store(self.filed_from_books())
+		gstr3b.compute(COMPANY_GSTIN, PERIOD)
+		name = gstr3b.name_of(COMPANY_GSTIN, PERIOD)
+		self.assertEqual(frappe.db.get_value(gstr3b.DOCTYPE, name, "stale"), 0)
+		invoice._doc_before_save = frappe._dict(invoice.as_dict())
+		invoice.posting_date = "2026-12-05"
+		with patch("frappe.enqueue"):
+			gstr3b.mark_stale(invoice, "on_update_after_submit")
+		self.assertEqual(frappe.db.get_value(gstr3b.DOCTYPE, name, "stale"), 1)
+
 	def test_job_runs_now_in_tests_on_submit(self):
 		self.file_3b()
 		self.store(self.filed_from_books())

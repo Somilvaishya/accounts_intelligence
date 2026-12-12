@@ -426,10 +426,17 @@ def mark_stale(doc, method=None):
 	"""Sales Invoice submitted, cancelled or amended: its GSTR-1 period is worked out again in the background."""
 	if not gst.enabled() or doc.get("is_opening") == "Yes":
 		return
-	gstin = doc.get("company_gstin")
-	if not gstin or gstin not in gst.company_gstins(gst.site_company()):
-		return
-	month = periods.period_of(doc.posting_date)
+	own = gst.company_gstins(gst.site_company())
+	marks = [(doc.posting_date, doc.get("company_gstin"))]
+	if method == "on_update_after_submit" and (old := gst.moved_from(doc)):
+		marks.append(old)  # the period the invoice left changed too
+	for posting_date, gstin in marks:
+		if gstin and gstin in own and posting_date:
+			_mark_stale(gstin, posting_date)
+
+
+def _mark_stale(gstin: str, posting_date):
+	month = periods.period_of(posting_date)
 	if periods.key(month) < periods.key(gst.start_period()):
 		return
 	period = periods.return_period(gstin, month)

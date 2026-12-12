@@ -160,3 +160,15 @@ def address_gstins(company: str) -> list[str]:
 		""",
 		company,
 	)
+
+
+def moved_from(doc):
+	"""(posting_date, company_gstin) the document had before this save when either changed (a change after
+	submit), else None: the period it left is changed as well as the one it is in."""
+	before = doc.get_doc_before_save() if hasattr(doc, "get_doc_before_save") else None
+	if not before or not before.get("posting_date"):
+		return None
+	old = (before.get("posting_date"), before.get("company_gstin"))
+	if (str(old[0]), old[1]) == (str(doc.get("posting_date")), doc.get("company_gstin")):
+		return None
+	return old

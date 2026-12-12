@@ -542,9 +542,12 @@ def mark_stale(doc, method=None):
 		gstins = [gstin] if gstin else own
 	else:
 		gstins = [gstin]
-	for g in gstins:
+	marks = [(g, doc.posting_date) for g in gstins]
+	if method == "on_update_after_submit" and (old := gst.moved_from(doc)):
+		marks += [(g, old[0]) for g in ([old[1]] if old[1] else own)]  # the period it left changed too
+	for g, posting_date in marks:
 		if g and g in own:
-			_mark_stale(g, doc.posting_date)
+			_mark_stale(g, posting_date)
 
 
 def _mark_stale(gstin: str, posting_date):
