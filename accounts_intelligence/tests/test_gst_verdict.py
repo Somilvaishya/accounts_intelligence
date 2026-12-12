@@ -12,7 +12,7 @@ from accounts_intelligence.tests.gst_helpers import (
 	COMPANY, COMPANY_GSTIN, SUPPLIER_GSTIN, GSTTestCase, returns_checked, this_period,
 )
 
-LINE_KEYS = {"tone", "text", "count", "amount", "link"}
+LINE_KEYS = {"tone", "text", "count", "amount", "link", "kind"}
 HEADS = {"igst": 0, "cgst": 0, "sgst": 0, "cess": 0}
 
 

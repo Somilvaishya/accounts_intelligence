@@ -263,9 +263,9 @@ def dashboard_boot() -> dict:
 def overview(gstin: str | None = None, from_period: str | None = None, to_period: str | None = None) -> dict:
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
-	from accounts_intelligence.gst import views
+	from accounts_intelligence.gst import breakup, views
 
-	return views.overview(gstin, from_period, to_period)
+	return breakup.mark_overview(views.overview(gstin, from_period, to_period), gstin, from_period, to_period)
 
 
 @frappe.whitelist(methods=["GET"])
@@ -273,9 +273,10 @@ def verdict(gstin: str | None = None) -> dict:
 	"""Is GST in order: a summary and the lines that say why not (gst/verdict.py)."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst import verdict as answer
 
-	return answer.verdict(gstin or None)
+	return breakup.mark_verdict(answer.verdict(gstin or None), gstin)
 
 
 @frappe.whitelist(methods=["GET"])
@@ -692,9 +693,10 @@ def rule42(gstin: str, fy: str) -> dict:
 	turnover, ratio, required, booked and difference, the annual true-up, and whether the rules apply."""
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.reversal import rule42 as rules
 
-	return rules.months(gstin, fy)
+	return breakup.mark_rule42(rules.months(gstin, fy), gstin, fy)
 
 
 @frappe.whitelist(methods=["GET"])
@@ -703,9 +705,10 @@ def reversals(gstin: str | None = None, rule: str | None = None, state: str | No
 	books itself: {"rows", "counts", "notes"}."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.reversal import view
 
-	return view.reversals(gstin or None, rule or None, state or "all")
+	return breakup.mark_reversals(view.reversals(gstin or None, rule or None, state or "all"), gstin)
 
 
 def _json_list(value) -> list:

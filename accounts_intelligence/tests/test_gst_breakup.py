@@ -13,6 +13,8 @@ from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN
 from accounts_intelligence.tests.test_gst_gstr3b import LiabilityCase, books_return
 from accounts_intelligence.tests.test_gst_ledger import filed
 from accounts_intelligence.tests.test_gst_retsum import heads
+from accounts_intelligence.tests.test_gst_rule37 import Rule37Case
+from accounts_intelligence.tests.test_gst_rule42 import Rule42Case
 
 OCT, NOV = "102026", "112026"
 
@@ -21,16 +23,7 @@ def open_drill(entry: dict) -> dict:
 	return breakup.breakup(entry["figure"], entry["gstin"], entry["period"], entry.get("head"), entry.get("extra"))
 
 
-class BreakupCase(LiabilityCase):
-	def setUp(self):
-		super().setUp()
-		frappe.db.delete(ledger.STATUS, {"gstin": COMPANY_GSTIN})
-		frappe.db.sql(
-			"update `tabJournal Entry` set docstatus = 2 where company_gstin = %s and docstatus = 1", COMPANY_GSTIN
-		)
-		frappe.db.sql("update `tabGL Entry` set is_cancelled = 1 where voucher_type = 'Journal Entry' and company_gstin = %s",
-					  COMPANY_GSTIN)  # fmt: skip
-
+class Checks:
 	def adds_up(self, result: dict, shown: dict | None = None):
 		"""The breakup's total is the figure shown, and rows + reconcile lines make it on every key of the total."""
 		if shown is not None:
@@ -41,16 +34,27 @@ class BreakupCase(LiabilityCase):
 		self.assertNotIn(breakup.UNTRACED, [line["label"] for line in result["reconcile"]], result["reconcile"])
 		return result
 
-	def claimed(self, period=OCT, posting_date="2026-10-10", **kwargs):
-		bill = self.make_pi(posting_date=posting_date, set_posting_time=1, bill_date=posting_date, **kwargs)
-		frappe.db.set_value("Purchase Invoice", bill.name, {"ai_itc_status": "Claimed", "ai_itc_claimed_in": period})
-		return bill
-
 	def reversal(self, amount, posting_date="2026-10-20", reason="Others"):
 		from india_compliance.gst_india.utils.tests import create_itc_reversal_journal_entry
 
 		return create_itc_reversal_journal_entry(posting_date=posting_date, ineligibility_reason=reason,
 												 tax_amount=amount, company_gstin=COMPANY_GSTIN)  # fmt: skip
+
+
+class BreakupCase(Checks, LiabilityCase):
+	def setUp(self):
+		super().setUp()
+		frappe.db.delete(ledger.STATUS, {"gstin": COMPANY_GSTIN})
+		frappe.db.sql(
+			"update `tabJournal Entry` set docstatus = 2 where company_gstin = %s and docstatus = 1", COMPANY_GSTIN
+		)
+		frappe.db.sql("update `tabGL Entry` set is_cancelled = 1 where voucher_type = 'Journal Entry' and company_gstin = %s",
+					  COMPANY_GSTIN)  # fmt: skip
+
+	def claimed(self, period=OCT, posting_date="2026-10-10", **kwargs):
+		bill = self.make_pi(posting_date=posting_date, set_posting_time=1, bill_date=posting_date, **kwargs)
+		frappe.db.set_value("Purchase Invoice", bill.name, {"ai_itc_status": "Claimed", "ai_itc_claimed_in": period})
+		return bill
 
 	def ledger_row(self, period=OCT):
 		result = api.credit_ledger(COMPANY_GSTIN)
@@ -289,3 +293,86 @@ class TestGstr3bBreakup(BreakupCase):
 			self.adds_up(open_drill(entry), shown)
 		gap = open_drill(result["drill"]["filed.4C"])
 		self.assertEqual(gap["reconcile"][0]["heads"]["cgst"], 2)  # filed 10, register 9 - 1
+
+
+class TestClaimsAndVerdict(BreakupCase):
+	def test_every_overview_tile_opens_its_bills(self):
+		self.claimed(NOV, posting_date="2026-11-05")
+		self.make_pi(posting_date="2026-11-06", set_posting_time=1, bill_date="2026-11-06")
+		result = api.overview(COMPANY_GSTIN)
+		for tiles in (result["gstins"][0]["tiles"], result["overall"]["tiles"]):
+			self.assertEqual(set(tiles["drill"]), set(breakup.TILES))
+			for tile, entry in tiles["drill"].items():
+				found = self.adds_up(open_drill(entry), tiles[tile])
+				self.assertEqual(found["count"], tiles[tile]["count"], tile)
+		claimed = open_drill(result["overall"]["tiles"]["drill"]["claimed"])
+		self.assertEqual(claimed["gstin"], COMPANY_GSTIN)
+		self.assertTrue(all(r["doctype"] in ("Purchase Invoice", "Bill of Entry", "ISD Recipient Invoice") for r in claimed["rows"]))
+		whole = api.overview()["overall"]["tiles"]
+		self.assertEqual(whole["drill"]["claimed"]["gstin"], "")  # the company as a whole
+		self.adds_up(open_drill(whole["drill"]["claimed"]), whole["claimed"])
+
+	def test_verdict_amounts_open_the_issues_behind_them(self):
+		from accounts_intelligence.gst import cache
+
+		bill = self.make_pi(posting_date="2026-11-06", set_posting_time=1, bill_date="2026-11-06")
+		items = {COMPANY_GSTIN: [
+			{"code": "R15", "area": "itc", "severity": "red", "explained": False, "section": "current", "period": NOV,
+			 "message": "lost", "reference_doctype": "Purchase Invoice", "reference_name": bill.name,
+			 "amounts": heads(0, 9, 9)},
+			{"code": "R15", "area": "itc", "severity": "amber", "explained": False, "section": "current", "period": NOV,
+			 "message": "before", "before_start": True, "reference_doctype": "Purchase Invoice",
+			 "reference_name": bill.name, "amounts": heads(0, 1, 1)},
+			{"code": "V1", "area": "reversal", "severity": "red", "explained": True, "section": "current", "period": NOV,
+			 "message": "reverse", "reversal_due": True, "reference_doctype": "Purchase Invoice",
+			 "reference_name": bill.name, "amounts": heads(0, 4.5, 4.5)},
+		]}  # fmt: skip
+		with patch.object(cache, "issues_of", return_value=items):
+			result = api.verdict(COMPANY_GSTIN)
+			lines = {line.get("kind"): line for line in result["lines"] if line.get("drill")}
+			self.assertEqual(set(lines), {"r15", "before_start", "reversals"})
+			for line in lines.values():
+				found = self.adds_up(open_drill(line["drill"]["amount"]))
+				self.assertEqual(flt(sum(found["total"].values()), 2), line["amount"])
+				self.assertEqual(found["rows"][0]["name"], bill.name)
+
+
+class TestRule42Breakup(Checks, Rule42Case):
+	def test_every_month_figure_and_the_year_add_up(self):
+		self.sales()
+		self.common()
+		self.common(asset=True)
+		self.reversal(1, posting_date="2026-11-20", reason="As per rules 42 & 43 of CGST Rules")
+		result = api.rule42(COMPANY_GSTIN, "2026-2027")
+		month = next(m for m in result["months"] if m["period"] == NOV)
+		self.assertEqual(set(month["drill"]), set(breakup.RULE42_FIELDS))
+		for field, entry in month["drill"].items():
+			shown = month[field] if isinstance(month[field], dict) else {"taxable": month[field]}
+			self.adds_up(open_drill(entry), shown)
+		required = open_drill(month["drill"]["required"])
+		self.assertEqual(sorted(r["note"].split(":")[0] for r in required["rows"]), ["Rule 42", "Rule 43"])
+		for field, entry in result["annual"]["drill"].items():
+			self.adds_up(open_drill(entry), result["annual"][field])
+		reversals = api.reversals(COMPANY_GSTIN, "Rule 42")
+		due = next(r for r in reversals["rows"] if r["period_due"] == NOV and r["state"] == "due")
+		self.adds_up(open_drill(due["drill"]["amounts"]), due)
+		for total in reversals["totals"]:
+			found = self.adds_up(open_drill(total["drill"]["amounts"]), total)
+			self.assertEqual(found["count"], total["count"])
+
+
+class TestRule37Breakup(Checks, Rule37Case):
+	def test_a_rule_37_row_and_its_total_add_up(self):
+		bill = self.bill()
+		self.pay(bill, 59, "2026-06-01")
+		result = api.reversals(COMPANY_GSTIN, "Rule 37")
+		row = next(r for r in result["rows"] if r["reference_name"] == bill.name)
+		found = open_drill(row["drill"]["amounts"])
+		self.assertEqual(found["total"], heads(0, 4.5, 4.5))
+		self.assertEqual((found["rows"][0]["name"], found["rows"][0]["cgst"]), (bill.name, 9))
+		self.assertIn("not reversed", found["reconcile"][0]["label"])
+		self.assertEqual(found["reconcile"][0]["heads"]["cgst"], -4.5)
+		[total] = [t for t in result["totals"] if t["rule"] == "Rule 37" and t["state"] == "due"]
+		whole = open_drill(total["drill"]["amounts"])
+		self.assertEqual((whole["total"]["cgst"], whole["count"]), (total["cgst"], total["count"]))
+		self.assertIn(bill.name, [r["name"] for r in whole["rows"]])

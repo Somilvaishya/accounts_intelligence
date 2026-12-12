@@ -1119,3 +1119,396 @@ def mark_table4(result: dict) -> dict:
 		found["filed.4C"] = drill("table4.filed", gstin, period, part="4C")
 	result["drill"] = found
 	return result
+
+
+# ── Claims and Overview tiles (views.overview), the verdict (verdict.py) ────
+
+TILES = {"claimed": "Claimed", "ready": "Unclaimed", "missed": "Unclaimed", "unclaimed": "Unclaimed",
+		 "not_claimable": "Not claimable", "portal_only": "Portal only"}  # fmt: skip
+TILE_LABEL = {"claimed": "Claimed", "ready": "Ready to claim", "missed": "Missed in a filed return",
+			  "unclaimed": "Unclaimed (stuck)", "not_claimable": "Not claimable", "portal_only": "Portal only"}  # fmt: skip
+
+
+def _tile_rows(tile: str, rows: list) -> list:
+	if tile == "ready":
+		return [r for r in rows if r["ready_kind"] == "open"]
+	if tile == "missed":
+		return [r for r in rows if r["ready_kind"] == "filed"]
+	if tile == "unclaimed":
+		return [r for r in rows if not r["ready_for"]]
+	return rows
+
+
+def claim_row(r: dict, note=None) -> dict:
+	"""A row of the Claims tabs (views._bill_row) as a breakup row."""
+	return row(r["doctype"], r["name"], r.get("posting_date") or r.get("bill_date"), r, note or r.get("why"),
+			   party=r.get("supplier_name"), party_gstin=r.get("supplier_gstin"), document_no=r.get("bill_no"),
+			   keys=HEADS)  # fmt: skip
+
+
+@figure("claims.tile", "Claims", REGISTER, gstins="any", company=True, period="none")
+def claims_tile(ask):
+	"""A tile of the Overview (and the Claims tab counts): the bills of the tab in the range, as the Overview reads
+	them (cache.claims_of), from and to in extra."""
+	from accounts_intelligence.gst import cache
+
+	tile = ask.args.get("tile")
+	if tile not in TILES:
+		frappe.throw(_("{0} is not a Claims tile.").format(tile))
+	found = cache.claims_of(TILES[tile], ask.gstins, ask.args.get("from") or None, ask.args.get("to") or None)
+	rows = [r for g in ask.gstins for r in _tile_rows(tile, found[g]["rows"])]
+	out = [claim_row(r, f"Ready for {r['ready_for']}" if tile in ("ready", "missed") else None) for r in rows]
+	return {"total": total_of(out, HEADS), "rows": out, "title": f"Claims: {TILE_LABEL[tile]}"}
+
+
+VERDICT_KINDS = ("r15", "before_start", "reversals")
+
+
+def verdict_items(gstins, kind) -> list:
+	from accounts_intelligence.gst import cache
+
+	found = [i for items in cache.issues_of(gstins).values() for i in items] if gstins else []
+	if kind == "reversals":
+		return [i for i in found if i["area"] == "reversal" and i.get("reversal_due")]
+	r15 = [i for i in found if i["code"] == "R15" and not i["explained"]]
+	return [i for i in r15 if bool(i.get("before_start")) == (kind == "before_start")]
+
+
+def issue_row(item: dict) -> dict:
+	return row(item.get("reference_doctype"), item.get("reference_name"), item.get("posting_date"),
+			   heads_of(item.get("amounts")), f"{item['code']} ({item['severity']}): {item['message']}",
+			   document_no=item.get("document"))  # fmt: skip
+
+
+@figure("verdict.amount", "Is GST in order", REGISTER, gstins="any", company=True, period="none")
+def verdict_amount(ask):
+	"""The amount of a verdict line: the issues behind it (R15 bills lost or expiring, R15 bills before the start period,
+	reversals to book), each with its document and amounts."""
+	kind = ask.args.get("kind")
+	if kind not in VERDICT_KINDS:
+		frappe.throw(_("{0} is not a verdict line with an amount.").format(kind))
+	out = [issue_row(i) for i in verdict_items(ask.gstins, kind)]
+	return {"total": total_of(out, HEADS), "rows": out}
+
+
+# ── Reversals (gst/reversal/) ───────────────────────────────────────────────
+
+
+def _reversal_ref(r: dict) -> str:
+	return r["reference_name"] or r["register"] or r["period_due"] or ""
+
+
+@figure("reversal.row", "Reversal", BOOKS, gstins="any", period="none")
+def reversal_row(ask):
+	"""One row of the Reversals page: a Rule 37 / 37A bill (its ITC, less the part not reversed), a Rules 42 / 43 period
+	(required less booked) or register row (its journal entry), a period's 17(5) credit (the bills)."""
+	from accounts_intelligence.gst.reversal import RULE_17_5, RULE_37, RULE_37A, view
+
+	rule, ref = ask.args.get("rule"), ask.args.get("ref")
+	found = next((r for r in view.reversals(ask.gstin, rule, "all")["rows"] if _reversal_ref(r) == ref and r["rule"] == rule),
+				 None)  # fmt: skip
+	if not found:
+		frappe.throw(_("{0} {1} is not on the Reversals page.").format(rule, ref))
+	total = heads_of(found)
+	title = f"{rule}: {found['bill_no'] or ref}"
+	if rule in (RULE_37, RULE_37A):
+		[bill] = bill_rows("Purchase Invoice", [ref], note=f"ITC claimed in {found.get('period') or ''}".strip())
+		lines = []
+		gap = plus(total, heads_of(bill), -1)
+		if any(abs(v) >= 0.005 for v in gap.values()):
+			if found["register"] and found["register_status"] != "Draft":
+				text = f"Reversal booked (journal entry {found['journal_entry']}) less the bill's ITC"
+			elif rule == RULE_37:
+				text = (f"Part paid to the supplier by day 180 ({found['day_180']}): not reversed (unpaid "
+						f"{gst.money(flt(found['unpaid']))})")  # fmt: skip
+			else:
+				text = "Part of the ITC not to reverse"
+			lines.append(line(text, gap))
+		return {"total": total, "rows": [bill], "reconcile": lines, "title": title}
+	if rule == RULE_17_5:
+		rows = section_17_5_rows(ask.gstin, found["period_due"])
+		return {"total": total, "rows": rows, "title": title}
+	if found["register"]:
+		doctype, name = ("Journal Entry", found["journal_entry"]) if found["journal_entry"] else (
+			"Accounts Intelligence GST Reversal", found["register"])
+		return {"total": total, "rows": [row(doctype, name, None, total, f"{rule} booked for {found['period_due']} "
+											 f"({found['register_status']})")], "title": title}  # fmt: skip
+	result = rule42_month(ask, found["period_due"], "difference")
+	negative = {h: min(result["total"][h], 0.0) for h in HEADS}
+	result["reconcile"] = [*result.get("reconcile", []), line(
+		"Booked more than required on a head: nothing more to reverse there", negative, -1)]  # fmt: skip
+	result["total"], result["title"] = total, title
+	return result
+
+
+def section_17_5_rows(gstin, period) -> list:
+	from accounts_intelligence.gst.reversal.view import SECTION_17_5
+
+	start, end = _months(gstin, period)
+	start = max(start, periods.to_date(gst.start_period()))
+	values = frappe.db.sql(
+		"""
+		select pi.name, pi.posting_date, sum(item.igst_amount) as igst, sum(item.cgst_amount) as cgst,
+			sum(item.sgst_amount) as sgst, sum(ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0)) as cess,
+			sum(item.taxable_value) as taxable
+		from `tabPurchase Invoice` pi
+		join `tabPurchase Invoice Item` item on item.parent = pi.name and item.parenttype = 'Purchase Invoice'
+		where pi.company_gstin = %(gstin)s and pi.company = %(company)s and pi.docstatus = 1
+			and pi.ineligibility_reason = %(reason)s and ifnull(item.is_ineligible_for_itc, 0) = 1
+			and pi.posting_date between %(start)s and %(end)s and ifnull(pi.is_opening, 'No') != 'Yes'
+		group by pi.name, pi.posting_date order by pi.posting_date, pi.name
+		""",
+		{"gstin": gstin, "company": gst.site_company(), "reason": SECTION_17_5, "start": start, "end": end},
+		as_dict=True,
+	)
+	return [row("Purchase Invoice", v.name, v.posting_date, v, "Items blocked under section 17(5)") for v in values]
+
+
+REVERSAL_STATES = ("due", "booked", "reclaim due", "reclaimed")
+
+
+@figure("reversal.total", "Reversals", BOOKS, gstins="any", company=True, period="none")
+def reversal_total(ask):
+	"""The reversals of one rule in one state (the Reversals page's totals): each row with its amounts."""
+	from accounts_intelligence.gst.reversal import RULE_17_5, RULES, view
+
+	rule, state = ask.args.get("rule"), ask.args.get("state")
+	if rule not in (*RULES, RULE_17_5) or state not in REVERSAL_STATES:
+		frappe.throw(_("{0} {1} is not a reversals total.").format(rule, state))
+	found = [r for r in view.reversals(ask.gstin or None, rule, "all")["rows"] if r["rule"] == rule and r["state"] == state]
+	out = []
+	for r in found:
+		doctype = r["reference_doctype"] or ("Journal Entry" if r["journal_entry"] else "")
+		name = r["reference_name"] or r["journal_entry"] or r["period_due"]
+		out.append(row(doctype, name, r.get("invoice_date"), r, f"{rule} due in {r['period_due']}: {r['why']}"[:300],
+					   party=r.get("supplier_name"), party_gstin=r.get("supplier_gstin"), document_no=r.get("bill_no"),
+					   keys=HEADS))  # fmt: skip
+	return {"total": total_of(out, HEADS), "rows": out, "title": f"{rule}: {state}"}
+
+
+def _rule42(ask, fy):
+	from accounts_intelligence.gst.reversal import rule42
+
+	key = ("rule42", ask.gstin, fy)
+	if key not in ask.memo:
+		year = rule42.parse_fy(fy)
+		cache = {}
+		ask.memo[key] = (rule42.work_out(ask.gstin, year, cache), cache, year)
+	return ask.memo[key]
+
+
+RULE42_FIELDS = ("common", "required", "booked", "difference", "exempt_turnover", "total_turnover")
+
+
+def rule42_month(ask, period, field) -> dict:
+	"""One figure of a Rules 42 / 43 period (rule42.work_out, as the page's months read it)."""
+	from accounts_intelligence.gst.reversal import rule42
+
+	fy = ask.args.get("fy") or rule42.fy_label(rule42.fy_of(period))
+	result, cache, _year = _rule42(ask, fy)
+	month = next((r for r in result["rows"] if r["period"] == period), None)
+	if not month:
+		frappe.throw(_("{0} is not a period of {1}.").format(period, fy))
+	gstin = ask.gstin
+	if field in ("exempt_turnover", "total_turnover"):
+		value = _need(month[field], f"The {field.replace('_', ' ')} of {period}")
+		tables = ("3.1c", "3.1e") if field == "exempt_turnover" else ("3.1a", "3.1b", "3.1c", "3.1e")
+		docs, live = table_rows(ask, gstin, period, tables, ("taxable",))
+		if field == "exempt_turnover":
+			sales = reverse_charge_sales_rows(gstin, period)
+			docs += sales
+			live = plus(live, total_of(sales, ("taxable",)))
+		total = {"taxable": value}
+		return {"total": total, "rows": docs, "reconcile": _changed(total, live), "source": BOOKS}
+	bills_of = [b for b in rule42.common_bills(gstin) if periods.return_period(gstin, b.claimed_in) == period]
+	common = bill_rows("Purchase Invoice", [b.name for b in bills_of if any(b.inputs.values())],
+					   pick=lambda b: next(x.inputs for x in bills_of if x.name == b.name),
+					   note="Common credit (Rules 42/43): inputs and input services")  # fmt: skip
+	if field == "common":
+		return {"total": heads_of(month["common"]), "rows": common, "source": REGISTER}
+	booked = rule42_booked_rows(gstin, period)
+	if field == "booked":
+		return {"total": heads_of(month["booked"]), "rows": booked}
+	required = _need(month["required"], f"The reversal required for {period}")
+	rows = rule42_required_rows(ask, gstin, period, month, cache, result["applicable"])
+	lines = []
+	if not result["applicable"]:
+		lines.append(line("Rules 42 / 43 do not apply this year (no exempt supply): nothing is required",
+						  total_of(rows, HEADS), -1))  # fmt: skip
+	if field == "required":
+		return {"total": heads_of(required), "rows": rows, "reconcile": lines}
+	difference = _need(month["difference"], f"Required less booked for {period}")
+	for r in booked:
+		for h in HEADS:
+			r[h] = -r[h]
+	return {"total": heads_of(difference), "rows": rows + booked, "reconcile": lines}
+
+
+def reverse_charge_sales_rows(gstin, period) -> list:
+	start, end = _months(gstin, period)
+	return [row("Sales Invoice", v.name, v.posting_date, v, "Sales under reverse charge: exempt supplies here (s.17(3))")
+			for v in frappe.db.sql(
+				"""
+				select si.name, si.posting_date, si.customer_name as party, sum(item.taxable_value) as taxable
+				from `tabSales Invoice` si
+				join `tabSales Invoice Item` item on item.parent = si.name and item.parenttype = 'Sales Invoice'
+				where si.company_gstin = %(gstin)s and si.docstatus = 1 and ifnull(si.is_reverse_charge, 0) = 1
+					and ifnull(si.is_opening, 'No') = 'No' and si.posting_date between %(start)s and %(end)s
+				group by si.name, si.posting_date, si.customer_name order by si.posting_date, si.name
+				""",
+				{"gstin": gstin, "start": start, "end": end}, as_dict=True)]  # fmt: skip
+
+
+def rule42_booked_rows(gstin, period) -> list:
+	"""Rules 42 / 43 reversals booked for the period (rule42.booked, by journal entry and register row)."""
+	from accounts_intelligence.gst.reversal import DOCTYPE, REASON_RULES, REVERSAL_VOUCHER, RULE_42, RULE_43, rule42
+
+	registered = frappe.get_all(DOCTYPE, filters={"gstin": gstin, "rule": ["in", [RULE_42, RULE_43]]},
+								fields=["name", "journal_entry", "due_period", "status", "rule", *HEADS])  # fmt: skip
+	through = {r.journal_entry for r in registered if r.journal_entry}
+	start, end = _months(gstin, period)
+	found = {}
+	for entry in frappe.db.sql(
+		"""
+		select je.name, je.posting_date, jea.gst_tax_type as tax_type,
+			sum(jea.credit_in_account_currency - jea.debit_in_account_currency) as amount
+		from `tabJournal Entry` je
+		join `tabJournal Entry Account` jea on jea.parent = je.name and jea.parenttype = 'Journal Entry'
+		where je.docstatus = 1 and je.company_gstin = %(gstin)s and je.voucher_type = %(voucher)s
+			and je.ineligibility_reason = %(reason)s and je.posting_date between %(start)s and %(end)s
+			and ifnull(je.is_opening, 'No') = 'No' and ifnull(jea.gst_tax_type, '') != ''
+		group by je.name, je.posting_date, jea.gst_tax_type
+		""",
+		{"gstin": gstin, "voucher": REVERSAL_VOUCHER, "reason": REASON_RULES, "start": start, "end": end},
+		as_dict=True,
+	):
+		head = rule42.JE_HEADS.get(entry.tax_type)
+		if not head or entry.name in through:
+			continue
+		item = found.setdefault(entry.name, {"date": entry.posting_date, "values": dict.fromkeys(HEADS, 0.0)})
+		item["values"][head] = flt(item["values"][head] + flt(entry.amount), 2)
+	out = [row("Journal Entry", name, v["date"], v["values"], "Rules 42 / 43 reversal booked by hand")
+		   for name, v in found.items()]  # fmt: skip
+	for r in registered:
+		if r.status in rule42.BOOKED_STATUSES and r.due_period == period:
+			doctype, name = ("Journal Entry", r.journal_entry) if r.journal_entry else (DOCTYPE, r.name)
+			out.append(row(doctype, name, None, r, f"{r.rule} booked through the register ({r.status})"))
+	return out
+
+
+def rule42_required_rows(ask, gstin, period, month, cache, applicable) -> list:
+	"""Each common bill's part of the period's required reversal: Rule 42 its inputs' ITC × the period's E ÷ F; Rule 43
+	its capital goods' ITC ÷ 60 for each month of their life counted in the period, × that month's E ÷ F."""
+	from frappe.utils import add_months
+
+	from accounts_intelligence.gst.reversal import rule42
+
+	out = []
+	share = month["ratio"]
+	common_bills = rule42.common_bills(gstin)
+	for bill in common_bills:
+		if any(bill.inputs.values()) and periods.return_period(gstin, bill.claimed_in) == period and share is not None:
+			out.append(row("Purchase Invoice", bill.name, bill.invoice_date, {h: flt(v) * share for h, v in bill.inputs.items()},
+						   f"Rule 42: common credit × {flt(share) * 100:.4f}% (E ÷ F of {month['ratio_from']})"))  # fmt: skip
+		if not any(bill.assets.values()):
+			continue
+		claim, first = periods.return_period(gstin, bill.claimed_in), periods.period_of(bill.invoice_date)
+		values, months_in = dict.fromkeys(HEADS, 0.0), 0
+		for i in range(rule42.LIFE):
+			at = periods.period_of(add_months(periods.to_date(first), i))
+			if max(periods.return_period(gstin, at), claim, key=periods.key) != period:
+				continue
+			ratio, _from = rule42.ratio(gstin, periods.return_period(gstin, at), cache)
+			months_in += 1
+			for h in HEADS:
+				values[h] += flt(bill.assets[h]) / rule42.LIFE * flt(ratio)
+		if months_in:
+			out.append(row("Purchase Invoice", bill.name, bill.invoice_date, values,
+						   f"Rule 43: capital goods' ITC ÷ 60 × E ÷ F, {months_in} month(s) of their life"))  # fmt: skip
+	return out
+
+
+@figure("rule42.month", "Rules 42 / 43", BOOKS, gstins="any")
+def rule42_month_figure(ask):
+	"""A figure of a Rules 42 / 43 period (field: common, required, booked, difference, exempt_turnover,
+	total_turnover; fy in extra)."""
+	field = ask.args.get("field")
+	if field not in RULE42_FIELDS:
+		frappe.throw(_("{0} is not a figure of Rules 42 / 43.").format(field))
+	return rule42_month(ask, ask.period, field)
+
+
+@figure("rule42.annual", "Rules 42 / 43: the year", BOOKS, gstins="any", period="none")
+def rule42_annual(ask):
+	"""The year's common credit (every common bill claimed in it) and its Rule 42(2) required reversal (the common credit
+	× the year's E ÷ F)."""
+	from accounts_intelligence.gst.reversal import rule42
+
+	field, fy = ask.args.get("field"), ask.args.get("fy") or ""
+	if field not in ("common", "required"):
+		frappe.throw(_("{0} is not a figure of the year.").format(field))
+	result, _cache, year = _rule42(ask, fy)
+	annual = result["annual"]
+	listed = set(rule42.return_periods(ask.gstin, year))
+	found = [b for b in rule42.common_bills(ask.gstin) if periods.return_period(ask.gstin, b.claimed_in) in listed]
+	by_name = {b.name: b for b in found}
+	if field == "common":
+		rows = bill_rows("Purchase Invoice", list(by_name), pick=lambda b: by_name[b.name].inputs,
+						 note=lambda b: f"Common credit claimed in {by_name[b.name].claimed_in}")  # fmt: skip
+		return {"total": heads_of(annual["common"]), "rows": rows, "source": REGISTER}
+	required = _need(annual["required"], f"The year's required reversal ({annual['fy']})")
+	share = flt(annual["ratio"])
+	rows = [row("Purchase Invoice", b.name, b.invoice_date, {h: flt(v) * share for h, v in b.inputs.items()},
+				f"Common credit × the year's E ÷ F ({share * 100:.4f}%)") for b in found if any(b.inputs.values())]  # fmt: skip
+	lines = [] if result["applicable"] else [line("Rules 42 / 43 do not apply this year (no exempt supply)",
+												  total_of(rows, HEADS), -1)]  # fmt: skip
+	return {"total": heads_of(required), "rows": rows, "reconcile": lines}
+
+
+def mark_overview(result: dict, gstin: str | None, from_period=None, to_period=None) -> dict:
+	"""api.overview: tiles.drill {claimed, ready, missed, unclaimed, not_claimable, portal_only} of each GSTIN and of the
+	whole (overall: the GSTIN asked for, else the company)."""
+	span = {"from": from_period or "", "to": to_period or ""}
+	for g in result.get("gstins") or []:
+		g["tiles"]["drill"] = {t: drill("claims.tile", g["gstin"], "", tile=t, **span) for t in TILES}
+	if result.get("overall"):
+		result["overall"]["tiles"]["drill"] = {t: drill("claims.tile", gstin or "", "", tile=t, **span) for t in TILES}
+	return result
+
+
+def mark_verdict(result: dict, gstin: str | None) -> dict:
+	"""api.verdict: lines[].drill {amount} of the lines with an amount (R15, before the start, reversals to book)."""
+	for item in result.get("lines") or []:
+		if item.get("kind") in VERDICT_KINDS and item.get("amount") is not None:
+			item["drill"] = {"amount": drill("verdict.amount", gstin or "", "", kind=item["kind"])}
+	return result
+
+
+def mark_reversals(result: dict, gstin: str | None) -> dict:
+	"""api.reversals: rows[].drill {amounts}; and "totals": one per rule and state of the rows listed, {rule, state,
+	count, igst, cgst, sgst, cess, drill: {amounts}}."""
+	groups = {}
+	for r in result.get("rows") or []:
+		r["drill"] = {"amounts": drill("reversal.row", r["gstin"], "", rule=r["rule"], ref=_reversal_ref(r))}
+		group = groups.setdefault((r["rule"], r["state"]), {"rule": r["rule"], "state": r["state"], "count": 0,
+															 **dict.fromkeys(HEADS, 0.0)})  # fmt: skip
+		group["count"] += 1
+		for h in HEADS:
+			group[h] = flt(group[h] + flt(r[h]), 2)
+	for group in groups.values():
+		group["drill"] = {"amounts": drill("reversal.total", gstin or "", "", rule=group["rule"], state=group["state"])}
+	result["totals"] = list(groups.values())
+	return result
+
+
+def mark_rule42(result: dict, gstin: str, fy: str) -> dict:
+	"""api.rule42: months[].drill {common, required, booked, difference, exempt_turnover, total_turnover} (each when
+	known) and annual.drill {common, required}."""
+	for month in result.get("months") or []:
+		month["drill"] = {f: drill("rule42.month", gstin, month["period"], field=f, fy=fy)
+						  for f in RULE42_FIELDS if month.get(f) is not None}  # fmt: skip
+	annual = result.get("annual")
+	if annual:
+		annual["drill"] = {f: drill("rule42.annual", gstin, "", field=f, fy=fy)
+						   for f in ("common", "required") if annual.get(f) is not None}  # fmt: skip
+	return result
