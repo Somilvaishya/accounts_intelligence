@@ -149,7 +149,7 @@ class TestClose(GSTTestCase):
 			[
 				{"label": "1 IMS document with no bill", "page": "ims", "params": {**params, "view": "unmatched"}},
 				{"label": "1 GSTR-2B document not in IMS with no bill", "page": "claims",
-				 "params": {**params, "tab": "portal", **only}},
+				 "params": {**params, "tab": "portal", **only, "notims": 1}},
 			],
 		)  # fmt: skip
 		self.assertEqual(ims.rows(COMPANY_GSTIN, "unmatched", "102026")["counts"]["unmatched"], 1)
@@ -386,3 +386,52 @@ class TestNoDocument(GSTTestCase):
 		self.assertEqual(link["params"]["nodoc"], 1)
 		shown = [r for r in rows.values() if not r["ready_for"] and r["no_document"]]  # Stuck, nodoc=1
 		self.assertIn(f"{len(shown)} bill{'' if len(shown) == 1 else 's'} with no supplier document", step["detail"])
+
+
+class TestStepParts(GSTTestCase):
+	"""Browser QA, step against page: each step's parts are links with their counts, and the page they open can be
+	narrowed to the step's rows."""
+
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN})
+		frappe.db.delete(INWARD, {"company_gstin": COMPANY_GSTIN})
+
+	def ctx(self, **values):
+		return frappe._dict(gstin=COMPANY_GSTIN, period="102026", months=["102026"], **values)
+
+	def test_portal_only_rows_say_whether_in_ims_and_step_4_narrows_to_those_not(self):
+		from accounts_intelligence.gst import views
+
+		october = {"posting_date": "2026-10-15", "set_posting_time": 1}
+		alone = self.make_inward(self.make_pi(**october), link_doctype=None, link_name=None, is_downloaded_from_2b=1,
+								 return_period_2b="102026", sup_return_period="102026")  # fmt: skip
+		both = self.make_inward(self.make_pi(**october), link_doctype=None, link_name=None, is_downloaded_from_2b=1,
+								is_downloaded_from_ims=1, return_period_2b="102026", sup_return_period="102026")  # fmt: skip
+		rows = {r["name"]: r for r in views.claims("Portal only", COMPANY_GSTIN, "102026", "102026")["rows"]}
+		self.assertEqual((rows[alone.name]["in_ims"], rows[both.name]["in_ims"]), (False, True))
+		step = next(s for s in close.steps(COMPANY_GSTIN, "102026")["steps"] if s["key"] == "matched")
+		link = next(l for l in [step["link"], *step["links"]] if l["params"].get("tab") == "portal")
+		self.assertEqual(link["params"]["notims"], 1)
+		self.assertIn(f"{sum(1 for r in rows.values() if not r['in_ims'])} GSTR-2B document not in IMS", step["detail"])
+
+	def test_ims_step_links_both_parts_with_counts(self):
+		row = {"return_period_2b": "102026", "sup_return_period": "102026", "link_name": "PINV-1"}
+		ims = [{**row, "ims_action": "No Action", "pending_upload": False} for _i in range(3)]
+		ims += [{**row, "ims_action": "Accepted", "pending_upload": True} for _i in range(2)]
+		step = close.ims_step(self.ctx(ims=ims))
+		self.assertEqual((step["count"], step["link"]["params"]["view"]), (5, "decide"))
+		parts = {l["params"]["view"]: l["count"] for l in step["links"]}
+		self.assertEqual(parts, {"decide": 3, "upload": 2})
+		more = close.ims_step(self.ctx(ims=ims + [{**row, "ims_action": "Rejected", "pending_upload": True}] * 2))
+		self.assertEqual(more["link"]["params"]["view"], "upload")  # the larger part
+
+	def test_claims_step_links_ready_missed_and_reversals_with_counts(self):
+		ready = {"ready_kind": "open", "ready_for": "102026", "late_ok": False, "late_period": None}
+		missed = {"ready_kind": "filed", "ready_for": "092026", "late_ok": True, "late_period": "102026"}
+		step = close.claims_step(self.ctx(unclaimed=[ready, missed, missed], reversals=[{"code": "V1", "period": "102026"}]))
+		parts = {(l["page"], l["params"].get("tab") or l["params"].get("state")): (l["count"], l["params"]) for l in step["links"]}
+		self.assertEqual(parts[("claims", "missed")][0], 2)
+		self.assertEqual(parts[("claims", "missed")][1]["to"], "102026")
+		self.assertEqual(parts[("claims", "ready")][0], 1)
+		self.assertEqual(parts[("reversals", "due")][0], 1)

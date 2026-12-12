@@ -21,7 +21,7 @@ from frappe.utils import today
 
 TTL = 60
 PREFIX = "ai_gst"
-VERSION = "1"  # raise when what is cached changes shape: a value of the old shape is never read
+VERSION = "2"  # raise when what is cached changes shape: a value of the old shape is never read
 ALL, COMPANY = "all", "*"
 
 

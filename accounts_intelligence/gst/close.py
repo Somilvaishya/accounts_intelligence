@@ -112,7 +112,7 @@ def matched_step(ctx):
 		(len(bills_alone), _plural(len(bills_alone), "bill") + " with no supplier document", "claims",
 		 {"tab": "stuck", **months, "nodoc": 1}),
 		(len(only_2b), _plural(len(only_2b), "GSTR-2B document") + " not in IMS with no bill", "claims",
-		 {"tab": "portal", **months}),
+		 {"tab": "portal", **months, "notims": 1}),
 	]  # fmt: skip
 	if cancelled:
 		kinds.append((len(cancelled), _plural(len(cancelled), "bill") + " from a cancelled supplier GSTIN", "suppliers",
@@ -145,8 +145,19 @@ def ims_step(ctx):
 		if count
 		else "Every IMS document on a bill is decided and uploaded."
 	)
-	return _step(ctx, "ims", 5, _("IMS decided and uploaded"), TODO if count else DONE, count, detail, "ims",
-				 view="decide" if decide or not upload else "upload")  # fmt: skip
+	# the main link is the larger part (decide on a tie); links has both parts that have any, each with its count
+	step = _step(ctx, "ims", 5, _("IMS decided and uploaded"), TODO if count else DONE, count, detail, "ims",
+				 view="decide" if len(decide) >= len(upload) else "upload")  # fmt: skip
+	own = {"gstin": ctx.gstin, "period": ctx.period}
+	step["links"] = [
+		{"label": label, "page": "ims", "params": {**own, "view": view}, "count": len(rows)}
+		for label, view, rows in (
+			(_plural(len(decide), "document") + " to decide", "decide", decide),
+			(_plural(len(upload), "action") + " to upload", "upload", upload),
+		)
+		if rows
+	]
+	return step
 
 
 def claims_step(ctx):
@@ -176,18 +187,24 @@ def claims_step(ctx):
 	else:
 		detail += " No reversal to book."
 	own = {"gstin": ctx.gstin, "period": ctx.period}
-	reversal_link = {"label": _plural(len(reversals), "reversal") + " to book", "page": "reversals",
-					 "params": {**own, "state": "due"}}  # fmt: skip
+	# every part that has any, each with its count: ready and missed (the tab's range: bills posted up to the period,
+	# a bill ready for it may be posted earlier; the page narrows Ready and Missed to the period itself), reversals
+	parts = [
+		(ready, {"label": _plural(len(ready), "bill") + " ready to claim", "page": "claims",
+				 "params": {**own, "tab": "ready", "to": ctx.period}}),
+		(missed, {"label": _plural(len(missed), "bill") + " missed in a filed return to claim late", "page": "claims",
+				  "params": {**own, "tab": "missed", "to": ctx.period}}),
+		(reversals, {"label": _plural(len(reversals), "reversal") + " to book", "page": "reversals",
+					 "params": {**own, "state": "due"}}),
+	]  # fmt: skip
+	links = [{**link, "count": len(rows)} for rows, link in parts if rows]
 	if reversals and not claims:
 		step = _step(ctx, "claims", 6, _("Claims"), TODO, count, detail, "reversals")
 		step["link"]["params"]["state"] = "due"
-		return step
-	# the tab's range: bills posted up to the period (a bill ready for it may be posted earlier); the page narrows
-	# Ready and Missed to the period itself
-	step = _step(ctx, "claims", 6, _("Claims"), TODO if count else DONE, count, detail, "claims",
-				 tab="ready" if ready or not missed else "missed", to=ctx.period)  # fmt: skip
-	if reversals:
-		step["links"] = [reversal_link]
+	else:
+		step = _step(ctx, "claims", 6, _("Claims"), TODO if count else DONE, count, detail, "claims",
+					 tab="ready" if ready or not missed else "missed", to=ctx.period)  # fmt: skip
+	step["links"] = links
 	return step
 
 
@@ -445,7 +462,8 @@ def _only_2b(gstin) -> list[dict]:
 		},
 		fields=["name", "return_period_2b", "sup_return_period"],
 	):
-		found.append({"name": doc.name, "month": doc.return_period_2b or doc.sup_return_period})
+		# the month the Claims tab Portal only reads for a GSTR-2B document: its GSTR-2B period
+		found.append({"name": doc.name, "month": doc.return_period_2b})
 	return found
 
 

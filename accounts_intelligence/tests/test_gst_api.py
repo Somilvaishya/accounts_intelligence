@@ -105,6 +105,11 @@ class TestAPI(GSTTestCase):
 			checked = sales.checks(code="E1")["rows"][0]
 		self.assertEqual((listed["explained"], listed["review"]), (True, name))
 		self.assertEqual((checked["explained"], checked["review"]), (True, name))
+		# browser QA: every sales_checks row says whether it is explained (the page hides those by default)
+		with patch.object(sales, "check_sources", return_value=[e1, lambda gstin=None: [{**e1()[0], "reference_name": "x"}]]):
+			rows = api.sales_checks()["rows"]
+		self.assertEqual(sorted(r["explained"] for r in rows), [False, True])
+		self.assertTrue(all(isinstance(r["explained"], bool) for r in rows))
 		self.assertTrue(api.explain("S1", INWARD, doc.name, "Timing difference", "amended in December"))
 
 	def test_generic_explain_refuses_r13_and_d_codes(self):

@@ -232,6 +232,8 @@ def _portal_only(gstins, inside) -> list[dict]:
 				"period_2b": doc.return_period_2b if doc.is_downloaded_from_2b else None,
 				"itc_availability": doc.itc_availability, "step": None, "why": None, "ready_for": None,
 				"ready_kind": None, "late_period": None, "late_ok": False, "late_why": None, "no_document": False,
+				# not in IMS (GSTR-2B only: imports, ISD and the like): close step 4 links these with notims=1
+				"in_ims": bool(doc.is_downloaded_from_ims),
 				**red.signed(doc),
 			}
 		)  # fmt: skip

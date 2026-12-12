@@ -88,12 +88,14 @@ class TestSuppliers(SupplierCase):
 		self.assertIn(bill.name, [i["reference_name"] for i in issues.items(COMPANY_GSTIN) if i["code"] == "A1"])
 		# round 2 review, counts b: the row names the GSTR-3B periods of its A1 bills (the close step's link filters by it)
 		self.assertEqual(row["periods"], ["062026"])
+		self.assertEqual(row["bills_by_period"], {"062026": 1})  # browser QA: the step's bill count of the period
 
 	def test_a_row_without_a1_has_no_periods(self):
 		self.bill()
 		self.cancelled("2026-05-11")
 		_data, row = self.row()
 		self.assertEqual(row["periods"], [])
+		self.assertEqual(row["bills_by_period"], {})
 
 	def test_cancelled_after_the_invoice_date_is_not_a1(self):
 		"""Review Focus 5: a bill dated before the cancellation is a valid tax invoice."""
