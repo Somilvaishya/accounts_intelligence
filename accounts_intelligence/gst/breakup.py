@@ -173,11 +173,21 @@ def row(doctype, name, date=None, values=None, note=None, sign=1, party=None, pa
 		keys=KEYS) -> dict:  # fmt: skip
 	"""One document of a breakup: its amounts (values: taxable and heads, missing ones zero) times sign."""
 	values = values or {}
-	out = {"doctype": doctype or "", "name": name or "", "date": str(getdate(date)) if date else None,
+	out = {"doctype": doctype or "", "name": name or "", "date": _date(date),
 		   "party": party, "party_gstin": party_gstin, "document_no": document_no, "note": note}  # fmt: skip
 	for k in KEYS:
 		out[k] = flt(sign * flt(values.get(k)), 2) if k in keys else 0.0
 	return out
+
+
+def _date(value) -> str | None:
+	"""A document's date as YYYY-MM-DD; a date the portal wrote some other way is kept as written."""
+	if not value:
+		return None
+	try:
+		return str(getdate(value))
+	except Exception:
+		return str(value)
 
 
 def line(label, values, sign=1) -> dict:
