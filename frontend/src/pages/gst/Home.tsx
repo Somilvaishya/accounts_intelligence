@@ -1,4 +1,5 @@
-// GST Home, one calm column: is GST in order (one line); where the period stands (GSTR-2B, IMS not pushed, GSTR-3B,
+// GST Home (the Dashboard), one calm column: the compliance calendar first (gst/Calendar.tsx: what is due now, the next
+// dates, every duty by cycle); then is GST in order (one line); where the period stands (GSTR-2B, IMS not pushed, GSTR-3B,
 // due date); alerts; where the ITC stands in six buckets, each opening Compare filtered; the few things that need a
 // person (one button each); what autopilot did today; and the books (ERP) against the GST portal and IMS. Every
 // figure opens its documents. When Home cannot load (an error, a timeout) it says so with Retry, and below, labelled
@@ -15,6 +16,7 @@ import {
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { AutopilotLine, AutopilotLoader, RunAutopilotText, runOutcome } from "../../gst/Autopilot";
+import Calendar from "../../gst/Calendar";
 import { Figure, drillOf } from "../../gst/Breakup";
 import { useGstLoad } from "../../gst/fresh";
 import { PAGE_LABEL, count, humanize, periodLabel, rupees, taxOf, type Tone } from "../../gst/format";
@@ -46,10 +48,12 @@ export default function Home() {
 
   return (
     <div className="space-y-4">
-      <PageHead title="GST" range={!!period}
+      <PageHead title="Dashboard" range={!!period}
         caption={<>{boot.company}{data?.period ? <> · {periodLabel(data.period)}</> : null} · ERP against the GST portal and IMS</>}>
         <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
+
+      <Calendar shell={shell} gstin={gstin} />
 
       {fallback && <HomeError error={loaded.error!} retrying={loaded.loading} onRetry={() => loaded.reload("load")} />}
       {data && <VerdictView verdict={data.verdict} shell={shell} loading={loaded.loading} compact />}

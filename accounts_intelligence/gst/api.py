@@ -1021,6 +1021,31 @@ def home(gstin: str | None = None, period: str | None = None) -> dict:
 	return screen.home(gstin or None, period or None)
 
 
+@frappe.whitelist(methods=["POST"])
+def excel(name: str, rows: str):
+	"""The rows a GST page shows, as a real .xlsx (gst/excel.py): text stays text, numbers stay numbers. It writes
+	nothing and reads nothing but what it is sent."""
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import excel as xlsx
+
+	content = xlsx.workbook(xlsx.parse(rows))
+	frappe.response["filename"] = xlsx.filename(name)
+	frappe.response["filecontent"] = content
+	frappe.response["type"] = "binary"
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def compliance_calendar(gstin: str | None = None) -> dict:
+	"""The Dashboard's compliance calendar: every GST duty by cycle (monthly, quarterly, half-yearly, yearly), each with
+	its due date, state and page, and the one due soonest (gst/calendar.py)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import calendar
+
+	return calendar.calendar(gstin or None)
+
+
 @frappe.whitelist(methods=["GET"])
 @fresh.cached(_view_any)
 def compare(kind: str, gstin: str | None = None, period: str | None = None, view: str | None = "gaps",

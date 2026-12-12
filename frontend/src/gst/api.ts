@@ -1647,3 +1647,58 @@ export interface GroupAreas {
 }
 export const getGroupAreas = () => call<GroupAreas>("gst.group.areas", {});
 export const getChain = (a?: string, b?: string) => call<{ rows: ChainRow[]; truncated: boolean }>("gst.group.chain", { a, b });
+
+// Compliance calendar (gst/calendar.py) ------------------------------------------------------------------------------
+export type DutyCycle = "monthly" | "quarterly" | "half_yearly" | "yearly";
+/** done (known done); due (open, its date not past); overdue (open, known late); unknown (not known: status not
+ * checked, bills that cannot be judged, a filing not recorded); not_yet (not due to start); na (does not apply);
+ * info (a date to keep, not tracked here). */
+export type DutyState = "done" | "due" | "overdue" | "unknown" | "not_yet" | "na" | "info";
+
+/** One GST duty of a GSTIN: a month close step, a return, a payment or a yearly limit. */
+export interface Duty {
+  /** close.<step> for a month close step; earlier, iff, pmt06, gstr6, qrmp, itc04, rule37, rule37a, rule42, lut;
+   * gstr9.<year> and itc_16_4.<year> (one per year). */
+  key: string;
+  cycle: DutyCycle;
+  gstin: string;
+  title: string;
+  /** What it is for: "Nov 2026", "Jul – Sep 2026", "H1 2026-27", "2026-27"; null when it is the GSTIN's as a whole. */
+  period: string | null;
+  /** ISO date. */
+  due_date: string | null;
+  state: DutyState;
+  /** How many things are open. */
+  count: number;
+  detail: string | null;
+  link: PageLink | null;
+  /** The help guide's entry for it (gst/help.ts). */
+  help: string;
+}
+
+export interface ComplianceCalendar {
+  today: string;
+  /** The open duty due soonest (overdue first on the same day); null when nothing is open. */
+  now: Duty | null;
+  items: Duty[];
+}
+
+export const getCalendar = (gstin?: string) => call<ComplianceCalendar>(m("compliance_calendar"), { gstin });
+
+/** Download rows as a real Excel file (.xlsx, made on the server: text stays text, numbers stay numbers). */
+export async function downloadExcel(name: string, rows: (string | number | boolean | null | undefined)[][]) {
+  const body = new URLSearchParams({ name, rows: JSON.stringify(rows.map((r) => r.map((v) => (v === undefined ? null : v)))) });
+  const response = await fetch(`/api/method/accounts_intelligence.${m("excel")}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Frappe-CSRF-Token": window.csrf_token ?? "" },
+    body,
+    credentials: "same-origin",
+  });
+  if (!response.ok) throw new Error(`The Excel file could not be made (the server answered ${response.status}).`);
+  const blob = await response.blob();
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = name.replace(/\.(csv|xlsx)$/i, "") + ".xlsx";
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
