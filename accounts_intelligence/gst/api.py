@@ -269,6 +269,16 @@ def overview(gstin: str | None = None, from_period: str | None = None, to_period
 
 
 @frappe.whitelist(methods=["GET"])
+def verdict(gstin: str | None = None) -> dict:
+	"""Is GST in order: a summary and the lines that say why not (gst/verdict.py)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import verdict as answer
+
+	return answer.verdict(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
 def claims(
 	tab: str, gstin: str | None = None, from_period: str | None = None, to_period: str | None = None
 ) -> dict:

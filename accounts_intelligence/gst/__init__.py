@@ -172,3 +172,18 @@ def moved_from(doc):
 	if (str(old[0]), old[1]) == (str(doc.get("posting_date")), doc.get("company_gstin")):
 		return None
 	return old
+
+
+def money(amount) -> str:
+	"""An amount in a message, as the pages show money: ₹ and Indian grouping (₹12,34,567.89; -₹1,000.00)."""
+	value = round(flt(amount), 2)
+	whole, paise = f"{abs(value):.2f}".split(".")
+	head, tail = whole[:-3], whole[-3:]
+	groups = []
+	while len(head) > 2:
+		groups.insert(0, head[-2:])
+		head = head[:-2]
+	if head:
+		groups.insert(0, head)
+	text = ",".join([*groups, tail]) if groups else tail
+	return f"{'-' if value < 0 else ''}₹{text}.{paise}"
