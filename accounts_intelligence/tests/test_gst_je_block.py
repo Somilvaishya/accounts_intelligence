@@ -63,6 +63,10 @@ class TestJournalBlock(LiabilityCase):
 		self.journal()
 		tieout.reopen(COMPANY_GSTIN, PERIOD)
 		tieout.store_filed(COMPANY_GSTIN, PERIOD, retsum(full=True))
+		# round 3, R8: new figures never lock a reopened period; locking it again does
+		self.assertEqual(frappe.db.get_value(tieout.DOCTYPE, f"{COMPANY_GSTIN}-{PERIOD}", "locked"), 0)
+		self.journal()
+		tieout.relock(COMPANY_GSTIN, PERIOD)
 		self.assertEqual(frappe.db.get_value(tieout.DOCTYPE, f"{COMPANY_GSTIN}-{PERIOD}", "locked"), 1)
 		with self.assertRaises(frappe.ValidationError):
 			self.journal()
