@@ -100,6 +100,19 @@ class TestClose(GSTTestCase):
 			"GSTR-2B 042026", self.step(close.steps(COMPANY_GSTIN, "042026"), "portal")["detail"]
 		)
 
+	def test_step_1_never_says_gstr_2b_is_in_before_it_is(self):
+		"""Round 3, B6 (GGIL: November read "GSTR-2B ... in" while Portal data showed it not downloaded): with nothing
+		missing, step 1 says which GSTR-2B is downloaded, and is n/a while a month's GSTR-2B is not out yet."""
+		from accounts_intelligence.gst import issues
+
+		self.downloaded("082026")
+		with patch.object(issues, "SOURCES", []):
+			august = self.step(close.steps(COMPANY_GSTIN, "082026"), "portal")
+			november = self.step(close.steps(COMPANY_GSTIN, "112026"), "portal")
+		self.assertEqual((august["state"], august["detail"]), ("done", "GSTR-2B Aug 2026 is downloaded; nothing is missing."))
+		self.assertEqual(november["state"], "na")
+		self.assertEqual(november["detail"], "GSTR-2B Nov 2026 is not out yet: it comes on 14 Dec 2026.")
+
 	def test_purchases_ims_and_claims_steps_count_their_work(self):
 		bill = self.make_pi()
 		self.make_inward(

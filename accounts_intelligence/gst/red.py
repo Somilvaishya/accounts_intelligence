@@ -24,6 +24,7 @@ Every item carries area "itc" (missing-data items carry "data").
 	R16 bill in a locked period whose ITC Claim Period differs from the register
 """
 
+import calendar
 import json
 
 import frappe
@@ -319,12 +320,20 @@ def _section_16_4(ctx, doctype, name, row) -> list[dict]:
 		severity = "amber"
 		message = f"{name} is unclaimed; its Section 16(4) limit is {when} (GSTR-3B {last} at the latest)."
 		action = f"Claim {name} in GSTR-3B {last} filed by {when}, or record why not."
-	return [
-		_item(
-			ctx, "R15", row.company_gstin, last, doctype, name, message, action,
-			bill=name, amounts=row.itc, severity=severity,
+	# R15 judges every unclaimed bill; the Claims page (and the Overview's tiles) lists those posted from the start period
+	before_start = periods.key(periods.period_of(row.posting_date)) < ctx.start_key
+	if before_start:
+		start = gst.start_period()
+		message += (
+			f" It was posted before the GST start period ({calendar.month_abbr[int(start[:2])]} {start[2:]}): the Claims "
+			"page does not list it."
 		)
-	]  # fmt: skip
+	item = _item(
+		ctx, "R15", row.company_gstin, last, doctype, name, message, action, bill=name, amounts=row.itc,
+		severity=severity,
+	)  # fmt: skip
+	item["before_start"] = before_start
+	return [item]
 
 
 def _documents(ctx) -> list[dict]:

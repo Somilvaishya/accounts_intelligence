@@ -22,7 +22,7 @@ class TestCloseSuppliers(SupplierCase):
 						"cancelled_date": "2026-05-01"}).insert(ignore_permissions=True)  # fmt: skip
 		matched = step(close.steps(COMPANY_GSTIN, "062026"), "matched")
 		self.assertGreaterEqual(matched["count"], 1)
-		self.assertIn("1 bill from a cancelled supplier GSTIN", matched["detail"])
+		self.assertIn("1 bill from a cancelled supplier GSTIN, not explained", matched["detail"])
 		pages = [matched["link"]["page"]] + [link["page"] for link in matched["links"]]
 		self.assertIn("suppliers", pages)
 		api.explain("A1", "Purchase Invoice", bill.name, "Accepted risk", "Checked.", COMPANY_GSTIN, "062026")

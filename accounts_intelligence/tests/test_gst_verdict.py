@@ -109,6 +109,12 @@ class TestVerdict(GSTTestCase):
 			"1 data item missing",
 		)
 
+	def test_r15_line_says_how_many_bills_the_claims_page_does_not_list(self):
+		self.file_every_return()
+		result = self.run_with([_item("R15", before_start=True), _item("R15", before_start=False)])
+		line = next(l for l in result["lines"] if "16(4)" in l["text"])
+		self.assertIn("1 posted before the GST start period, not on the Claims page", line["text"])
+
 	def test_endpoint(self):
 		self.assertEqual(set(api.verdict()), {"in_order", "summary", "lines"})
 		self.assertEqual(set(api.verdict(COMPANY_GSTIN)), {"in_order", "summary", "lines"})

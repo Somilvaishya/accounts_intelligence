@@ -72,10 +72,19 @@ def _span(found: list[str]) -> str:
 
 
 def portal_step(ctx):
+	"""Missing-data items of the period (or of the GSTIN as a whole); with none, what is downloaded, and n/a while a
+	month's GSTR-2B is not out yet (it comes on the 14th of the next month): never "in" before it is."""
 	items = [i for i in ctx.missing if i["period"] is None or i["period"] in ctx.months]
 	if not items:
+		downloaded = ctx.get("downloaded_2b") or set()
+		waiting = [m for m in ctx.months if m not in downloaded]
+		names = lambda found: ", ".join(month_label(m) for m in found)  # noqa: E731
+		if waiting:
+			comes = missing._following(waiting[-1], 14).strftime("%d %b %Y")
+			return _step(ctx, "portal", 1, _("Portal session and downloads"), NA, 0,
+						 f"GSTR-2B {names(waiting)} is not out yet: it comes on {comes}.", "portal")  # fmt: skip
 		return _step(ctx, "portal", 1, _("Portal session and downloads"), DONE, 0,
-					 _("GSTR-2B, IMS and the filing status are in."), "portal")  # fmt: skip
+					 f"GSTR-2B {names(ctx.months)} is downloaded; nothing is missing.", "portal")  # fmt: skip
 	detail = " ".join(i["message"] for i in items[:3])
 	if len(items) > 3:
 		detail += f" And {len(items) - 3} more."
@@ -115,8 +124,9 @@ def matched_step(ctx):
 		 {"tab": "portal", **months, "notims": 1}),
 	]  # fmt: skip
 	if cancelled:
-		kinds.append((len(cancelled), _plural(len(cancelled), "bill") + " from a cancelled supplier GSTIN", "suppliers",
-					  {"show": "problems"}))  # fmt: skip
+		# the Suppliers page counts every A1 bill and its explained ones apart (a1_explained): here only those to work on
+		kinds.append((len(cancelled), _plural(len(cancelled), "bill") + " from a cancelled supplier GSTIN, not explained",
+					  "suppliers", {"show": "problems"}))  # fmt: skip
 	count = sum(k[0] for k in kinds)
 	detail = (
 		"; ".join(k[1] for k in kinds) + "."
@@ -517,6 +527,9 @@ def _data(gstin: str, found: list[dict] | None = None):
 		missing=[i for i in found if i["area"] == "data" and i["gstin"] == gstin],
 		unclaimed=cache.claims("Unclaimed", gstin)["rows"],
 		only_2b=_only_2b(gstin),
+		downloaded_2b=set(
+			frappe.get_all("GSTR Import Log", filters={"gstin": gstin, "return_type": "GSTR2b"}, pluck="return_period")
+		),
 		ims=ims.rows(gstin)["rows"],
 		gstr3b=gstr3b_data(gstin),
 		reversals=_reversals(gstin, found),

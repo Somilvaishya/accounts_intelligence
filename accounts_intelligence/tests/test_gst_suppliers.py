@@ -72,6 +72,21 @@ class TestSuppliersFinal(SupplierCase):
 		self.assertEqual((row["a1"], row["a1_unknown"], row["state"]), (1, 0, "cancelled"))
 
 
+class TestSuppliersRound3(SupplierCase):
+	def test_a1_explained_is_counted_apart(self):
+		"""Round 3, B6: the Suppliers row counts every A1 bill (a fact of the GSTIN) and says how many are explained;
+		close step 4 counts those not explained: a1 + a1_unknown - a1_explained of the period."""
+		bill = self.bill()
+		self.cancelled(INVOICE)
+		_data, row = self.row()
+		self.assertEqual((row["a1"], row["a1_unknown"], row["a1_explained"]), (1, 0, 0))
+		api.explain("A1", "Purchase Invoice", bill.name, "Accepted risk", "Checked.", COMPANY_GSTIN, "062026")
+		_data, row = self.row()
+		self.assertEqual((row["a1"], row["a1_unknown"], row["a1_explained"]), (1, 0, 1))
+		self.assertEqual(row["open_by_period"], {})
+		self.assertEqual(row["bills_by_period"], {"062026": 1})
+
+
 class TestSuppliers(SupplierCase):
 	def test_a1_gstin_cancelled_on_or_before_the_invoice_date(self):
 		bill = self.bill()

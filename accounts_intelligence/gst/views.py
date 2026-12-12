@@ -9,7 +9,7 @@ composition, PoS-restricted), Portal only (supplier documents in GSTR-2B or IMS 
 import re
 
 import frappe
-from frappe.utils import cint, flt
+from frappe.utils import cint, flt, get_datetime
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import bills, chain, missing, periods, red
@@ -293,6 +293,7 @@ def overview(gstin=None, from_period=None, to_period=None) -> dict:
 		}
 
 	reds = {g: [i for i in found[g] if i["area"] != "data"] for g in gstins}
+	downloads = last_downloads(gstins)
 	gaps = {g: [i for i in found[g] if i["area"] == "data" and i["code"] != "D8"] for g in gstins}
 	result = []
 	for g in gstins:
@@ -308,6 +309,7 @@ def overview(gstin=None, from_period=None, to_period=None) -> dict:
 				"last_pull": str(s.get("last_pull") or "") or None,
 				"last_pull_result": s.get("last_pull_result"),
 				"last_ims_received": str(s.get("last_ims_received") or "") or None,
+				"last_download": downloads.get(g),
 			}
 		)
 	every = lambda what: [x for g in gstins for x in what[g]]  # noqa: E731
@@ -405,6 +407,21 @@ def periods_list(gstin=None) -> list[dict]:
 	)
 
 
+def last_downloads(gstins) -> dict:
+	"""{GSTIN: when its portal data (GSTR-2B, GSTR-2A, any GSTR Import Log) was last downloaded, by the pull or by India
+	Compliance's own screens}: the pull's own time (last_pull) says nothing of downloads made outside it."""
+	if not gstins:
+		return {}
+	found = {}
+	for row in frappe.get_all(
+		"GSTR Import Log", filters={"gstin": ["in", list(gstins)]}, fields=["gstin", "last_updated_on", "modified"]
+	):
+		at = get_datetime(row.last_updated_on or row.modified)
+		if row.gstin not in found or at > found[row.gstin]:
+			found[row.gstin] = at
+	return {g: str(at) for g, at in found.items()}
+
+
 def _unfiled_3b(gstin, period) -> str:
 	"""A GSTR-3B not shown filed whose status is known: "not filed" after its due date (checked since), else "not due"."""
 	from accounts_intelligence.gst import due
@@ -418,6 +435,7 @@ def portal(gstin=None) -> list[dict]:
 
 	gaps = missing.items(gstin)
 	result = []
+	downloads = last_downloads(_gstins(gstin))
 	for g in _gstins(gstin):
 		logs = {
 			log.return_period: log
@@ -487,6 +505,7 @@ def portal(gstin=None) -> list[dict]:
 				"gstin": g, "state": _state(g), "session_valid": pull.session_valid(g),
 				"session_expiry": str(credential) if credential else None,
 				**{k: (str(v) if v else None) for k, v in status.items()},
+				"last_download": downloads.get(g),
 				"months": months,
 				"items": [i for i in gaps if i["gstin"] == g],
 			}

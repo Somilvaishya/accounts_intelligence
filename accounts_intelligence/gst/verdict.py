@@ -107,10 +107,12 @@ def work_out(gstin: str | None = None) -> dict:
 	if r15:
 		lost = [i for i in r15 if i["severity"] == RED]
 		amount = _total(r15)
+		before = sum(1 for i in r15 if i.get("before_start"))
 		line(
 			RED if lost else AMBER,
 			f"ITC lost or expiring under Section 16(4): {gst.money(amount)} on {_plural(len(r15), 'bill')} unclaimed "
-			f"({len(lost)} past the limit, {len(r15) - len(lost)} near it).",
+			f"({len(lost)} past the limit, {len(r15) - len(lost)} near it"
+			+ (f"; {before} posted before the GST start period, not on the Claims page" if before else "") + ").",
 			len(r15), amount, {"page": "issues", "params": {**own, "code": "R15"}},
 			f"ITC {gst.money(amount)} lost or expiring (Section 16(4))",
 		)  # fmt: skip

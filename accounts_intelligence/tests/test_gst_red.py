@@ -209,6 +209,16 @@ class TestRed(GSTTestCase):
 			self.reload(bill).cancel()
 			self.assertEqual(self.one("R12", bill.name)["section"], "earlier")
 
+	def test_r15_of_a_bill_posted_before_the_start_period_says_the_claims_page_does_not_list_it(self):
+		"""Round 3, B6 (GGIL: R15 311 vs Claims / Overview unclaimed 274, no bill in both): R15 judges every unclaimed
+		bill, the Claims page lists those posted from the GST start period; the item says which side it is on."""
+		before = self.make_pi(posting_date="2026-03-10", set_posting_time=1, bill_date="2025-04-10")
+		item = self.one("R15", before.name, today="2026-12-11")
+		self.assertTrue(item["before_start"])
+		self.assertIn("posted before the GST start period (Apr 2026): the Claims page does not list it", item["message"])
+		after = self.make_pi(bill_date="2025-04-10")
+		self.assertFalse(self.one("R15", after.name, today="2026-12-11")["before_start"])
+
 	def test_r15_past_section_16_4_and_amber_before_it(self):
 		old = self.make_pi(
 			supplier="_Test Unregistered Supplier",

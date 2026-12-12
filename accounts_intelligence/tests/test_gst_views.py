@@ -464,3 +464,17 @@ class TestPortalMatrix(GSTTestCase):
 		months = {m["period"]: m for m in views.portal(COMPANY_GSTIN)[0]["months"]}
 		for month in ("072026", "082026", "092026"):
 			self.assertEqual((months[month]["gstr3b"], months[month]["return_period"]), ("filed", "092026"), month)
+
+	def test_last_download_shows_downloads_made_outside_the_pull(self):
+		"""Round 3, B6 (GGIL: "Last pull: never" next to downloaded months): the pull's own time (last_pull) is kept
+		apart from the latest download of the GSTIN's portal data by anyone (India Compliance's own screens too)."""
+		frappe.db.delete("GSTR Import Log", {"gstin": COMPANY_GSTIN})
+		row = views.portal(COMPANY_GSTIN)[0]
+		self.assertIsNone(row["last_download"])
+		frappe.get_doc({"doctype": "GSTR Import Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR2b",
+						"return_period": "082026", "last_updated_on": "2026-10-16 15:18:55"}).insert(ignore_permissions=True)  # fmt: skip
+		row = views.portal(COMPANY_GSTIN)[0]
+		self.assertEqual(row["last_download"], "2026-10-16 15:18:55")
+		self.assertIsNone(row.get("last_pull"))
+		overview = views.overview(COMPANY_GSTIN)["gstins"][0]
+		self.assertEqual(overview["last_download"], "2026-10-16 15:18:55")
