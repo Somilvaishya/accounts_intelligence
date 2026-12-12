@@ -11,7 +11,7 @@ import {
 } from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  AREAS, AREA_LABEL, HEAD_LABEL, HELP, addHeads, amount, byPeriod, codeOrder, codeTitle, count, deskUrl, humanize, isBill, periodLabel,
+  AREAS, AREA_LABEL, HEAD_LABEL, HELP, addHeads, amount, byPeriod, codeOrder, codeTitle, count, deskUrl, humanize, isBill, ownPage, periodLabel,
   rupees, taxOf, zeroHeads,
 } from "../../gst/format";
 import { useGstLoad } from "../../gst/fresh";
@@ -417,11 +417,16 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
           {periodRule && item.code !== EXPLAINED_ON_PERIOD && (
             <Link className={linkClass} to={shell.link("/gst/gstr3b", { gstin: item.gstin, period: item.period ?? undefined, tab: "4" })}>GSTR-3B →</Link>
           )}
-          {!bill && !periodRule && item.reference_doctype && item.reference_name && !isBill(item.reference_doctype) && item.reference_doctype !== "GST Inward Supply" && (
-            <a className={linkClass} href={deskUrl(item.reference_doctype, item.reference_name)} target="_blank" rel="noreferrer">
-              {item.reference_name}<Icon name="external" className="h-3 w-3" />
-            </a>
-          )}
+          {!bill && !periodRule && item.reference_doctype && item.reference_name && !isBill(item.reference_doctype) && item.reference_doctype !== "GST Inward Supply" && (() => {
+            const own = ownPage(item.reference_doctype, item.reference_name);
+            return own ? (
+              <Link className={linkClass} to={shell.link(own.path, own.params)}>{own.label} →</Link>
+            ) : (
+              <a className={linkClass} href={deskUrl(item.reference_doctype, item.reference_name)} target="_blank" rel="noreferrer">
+                {item.reference_name}<Icon name="external" className="h-3 w-3" />
+              </a>
+            );
+          })()}
         </div>
       </div>
       <div className="flex shrink-0 flex-col items-end gap-1.5">

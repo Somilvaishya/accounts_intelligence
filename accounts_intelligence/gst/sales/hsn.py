@@ -126,6 +126,19 @@ def _h2(args) -> list[dict]:
 	return out
 
 
+def _hsn_label(row) -> str:
+	"""An HSN summary row as the accountant finds it in GSTR-1: "32049000 (B2B, KGS, 18%)" — one HSN can be in both
+	the B2B and the B2C table, with more than one unit or rate."""
+	hsn, unit, rate = ([*str(row.get("key") or "").split(" - "), "", ""])[:3]
+	table = "B2B" if row.get("subcategory", "").endswith("B2B") else "B2C" if row.get("subcategory", "").endswith("B2C") else None
+	try:
+		rate = f"{float(rate):g}%" if rate != "" else ""
+	except ValueError:
+		pass
+	detail = ", ".join(x for x in (table, unit, rate) if x)
+	return f"{hsn} ({detail})" if detail else hsn
+
+
 def _h3(gstins) -> list[dict]:
 	from accounts_intelligence.gst.sales import gstr1
 
@@ -135,7 +148,7 @@ def _h3(gstins) -> list[dict]:
 	out = []
 	for name, (record, rows) in records.items():
 		gross = {h: flt(sum(abs(r["books"][h] - r["filed"][h]) for r in rows), 2) for h in HEADS}
-		keys = ", ".join(r["key"].split(" - ")[0] for r in rows[:5]) + (" and more" if len(rows) > 5 else "")
+		keys = ", ".join(_hsn_label(r) for r in rows[:5]) + (" and more" if len(rows) > 5 else "")
 		out.append(
 			issue(
 				"H3", record.gstin, record.period,
