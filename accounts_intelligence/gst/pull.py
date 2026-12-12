@@ -153,8 +153,41 @@ def _ims_stale(gstin) -> bool:
 def _download_ims(gstin):
 	from india_compliance.gst_india.utils import gstr_2
 
+	before = _ims_actions(gstin)
 	gstr_2.download_ims_invoices(gstin)
+	_take_portal_actions(gstin, before)
 	stamps.stamp(gstin, "last_ims_received")  # a download with no new rows still counts as received
+
+
+def _ims_actions(gstin) -> dict:
+	return {
+		r.name: (r.ims_action, r.previous_ims_action)
+		for r in frappe.get_all(
+			"GST Inward Supply", filters={"company_gstin": gstin, "is_downloaded_from_ims": 1},
+			fields=["name", "ims_action", "previous_ims_action"],
+		)
+	}  # fmt: skip
+
+
+def _take_portal_actions(gstin, before: dict):
+	"""India Compliance's download sets only previous_ims_action (the portal's action) and keeps ims_action when one is
+	set: a document accepted or rejected on the portal stayed "No Action" here, read as waiting to be uploaded, and an
+	upload would have reset the portal. After a download the portal's action is ours, unless ours was a decision made
+	here and not uploaded yet (it differed from the portal's before this download and is not "No Action")."""
+	taken = []
+	for name, (ours, portal) in _ims_actions(gstin).items():
+		if not portal or ours == portal:
+			continue
+		old_ours, old_portal = before.get(name, (None, None))
+		waiting = ours not in (None, "", "No Action") and old_portal is not None and old_ours != old_portal
+		if not waiting:
+			frappe.db.set_value("GST Inward Supply", name, "ims_action", portal)
+			taken.append(name)
+	if taken:
+		register.log(
+			"IMS", "GST Inward Supply", taken,
+			message=f"{gstin}: {len(taken)} action(s) taken from the portal (decided there, not here)",
+		)  # fmt: skip
 
 
 def _2b_periods(gstin, today) -> list[str]:

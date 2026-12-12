@@ -193,6 +193,30 @@ class TestIMS(GSTTestCase):
 		download.assert_called_once_with(COMPANY_GSTIN)
 		rec.assert_called_once_with(COMPANY, COMPANY_GSTIN)
 
+	def test_download_takes_the_portals_action_unless_ours_waits_to_be_uploaded(self):
+		"""Owner 2026-12-12 ("ims portal accepted still shows not accepted"): India Compliance's download sets only
+		previous_ims_action (the portal's) and keeps ims_action when one is set, so a document accepted on the portal
+		stayed "No Action" here, read as waiting to be uploaded, and an upload would have reset the portal. After a
+		download the portal's action is ours, unless ours was a decision made here and not uploaded yet."""
+		from accounts_intelligence.gst import pull
+
+		accepted_there = self.doc(ims_action="No Action", previous="No Action")
+		decided_here = self.doc(ims_action="Rejected", previous="No Action")  # waits to be uploaded
+		already_wrong = self.doc(ims_action="No Action", previous="Accepted")  # a download before this fix
+
+		def ic_download(gstin):  # what India Compliance does: only the portal's action moves
+			for name in (accepted_there.name, decided_here.name):
+				frappe.db.set_value(INWARD, name, "previous_ims_action", "Accepted")
+
+		with patch("india_compliance.gst_india.utils.gstr_2.download_ims_invoices", side_effect=ic_download):
+			pull._download_ims(COMPANY_GSTIN)
+		action = lambda d: frappe.db.get_value(INWARD, d.name, "ims_action")  # noqa: E731
+		self.assertEqual(action(accepted_there), "Accepted")
+		self.assertEqual(action(already_wrong), "Accepted")
+		self.assertEqual(action(decided_here), "Rejected")
+		upload = {r["name"] for r in ims.rows(COMPANY_GSTIN, "upload")["rows"]}
+		self.assertEqual(upload, {decided_here.name})
+
 	def test_portal_calls_refused_when_pulls_are_off(self):
 		self.session()
 		frappe.db.set_single_value(gst.SETTINGS, "gst_pull_enabled", 0)
