@@ -82,6 +82,21 @@ class TestSalesBlock(SalesCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "122026"):
 			self.submit(invoice)
 
+	def test_quarterly_filer_month_whose_iff_is_filed_refuses_its_b2b_documents(self):
+		"""Round 3, R9: India Compliance logs a quarterly filer's IFF as the month's GSTR-1 (GST Return Log GSTR1 of month
+		1 or 2 of the quarter, filed through its GSTR-1 tool). The IFF carries the month's B2B documents: they cannot
+		change; a B2C one goes in the quarter's GSTR-1, still open."""
+		self.file("102026", preference="Quarterly")
+		invoice = self.draft(posting_date="2026-10-20")  # _Test Registered Customer: B2B
+		with self.assertRaisesRegex(frappe.ValidationError, "IFF 102026 of .* was filed on 10 Dec 2026"):
+			self.submit(invoice)
+		b2c = self.draft(posting_date="2026-10-20", customer="_Test Unregistered Customer")
+		self.submit(b2c)
+		self.assertEqual(frappe.db.get_value("Sales Invoice", b2c.name, "docstatus"), 1)
+		november = self.draft(posting_date="2026-11-10")  # its IFF is not filed
+		self.submit(november)
+		self.assertEqual(frappe.db.get_value("Sales Invoice", november.name, "docstatus"), 1)
+
 	def test_update_after_submit_refused_only_for_gst_fields(self):
 		invoice = self.sale(posting_date=NOV)
 		self.file()
