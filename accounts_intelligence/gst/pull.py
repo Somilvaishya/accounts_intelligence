@@ -58,7 +58,7 @@ def scheduled_pull():
 	"""Hourly: every GSTIN of the company, each on its own."""
 	if not pulls_enabled():
 		return
-	for gstin in gst.company_gstins(gst.site_company()):
+	for gstin in gst.return_gstins():
 		try:
 			pull(gstin)
 			frappe.db.commit()
@@ -71,6 +71,8 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 	"""Fetch what the GSTIN's portal data is missing. Returns {"done": [steps], "errors": {step: message}}."""
 	if not gst.enabled():
 		return {"skipped": "GST control is off"}
+	if gst.is_isd(gstin):
+		return {"skipped": "an ISD registration files GSTR-6: no GSTR-2B, IMS or returns to fetch"}
 	today = getdate(today) if today else getdate()
 	company = gst.site_company()
 	result = {"done": [], "errors": {}}

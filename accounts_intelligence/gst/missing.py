@@ -58,7 +58,7 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 	if not gst.enabled():
 		return []
 	company = gst.site_company()
-	gstins = [gstin] if gstin else gst.company_gstins(company)
+	gstins = gst.return_gstins(gstin)  # R7: an ISD registration has no GSTR-2B, IMS, GSTR-1 or GSTR-3B to fetch
 	setup = [] if gstin else _foreign_items(company)
 	if not gstins:
 		return setup

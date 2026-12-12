@@ -22,29 +22,14 @@ from accounts_intelligence import gst
 from accounts_intelligence.gst import periods
 from accounts_intelligence.gst.other import HEADS, ISD, add, differs, heads, heads_text, issue, zero
 
-CATEGORY = "Input Service Distributor"
+CATEGORY = gst.ISD_CATEGORY
 CLASSIFICATIONS = ("ISD", "ISDA")
 CREDIT_NOTE = "ISD Credit Note"
 
 
 def isd_gstins() -> list[str]:
 	"""The company's own GSTINs registered as input service distributor (by their company address)."""
-	company = gst.site_company()
-	if not company:
-		return []
-	own = set(gst.company_gstins(company))
-	found = frappe.db.sql_list(
-		"""
-		select distinct address.gstin
-		from `tabAddress` address
-		join `tabDynamic Link` link on link.parent = address.name and link.parenttype = 'Address'
-		where link.link_doctype = 'Company' and link.link_name = %s and address.gst_category = %s
-			and ifnull(address.gstin, '') != '' and address.disabled = 0
-		order by address.gstin
-		""",
-		(company, CATEGORY),
-	)
-	return [g for g in found if g in own]
+	return gst.isd_gstins(gst.site_company())
 
 
 def _received(gstins, start) -> dict:

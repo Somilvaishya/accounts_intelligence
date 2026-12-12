@@ -116,3 +116,35 @@ class TestIsd(GSTTestCase):
 				api.isd()
 		finally:
 			frappe.set_user("Administrator")
+
+	def test_an_isd_registration_files_no_gstr1_or_gstr3b(self):
+		"""Round 3, R7: an input service distributor files GSTR-6, not GSTR-1 / GSTR-3B, and distributes its credit
+		instead of claiming it: no return periods or statuses, no claims, no portal (GSTR-2B / IMS / returns) data
+		items, no S / L / R issues and no close step but its own ISD area."""
+		from accounts_intelligence.gst import bills, close, missing, pull, red, verdict, views
+		from accounts_intelligence.gst.liability import gstr3b
+		from accounts_intelligence.gst.sales import gstr1
+
+		self.assertTrue(gst.is_isd(ISD_GSTIN))
+		self.assertFalse(gst.is_isd(COMPANY_GSTIN))
+		self.assertIn(ISD_GSTIN, gst.company_gstins(COMPANY))
+		self.assertEqual(gst.return_gstins(ISD_GSTIN), [])
+		self.assertIn(COMPANY_GSTIN, gst.return_gstins())
+		self.assertNotIn(ISD_GSTIN, gst.return_gstins())
+		for module in (gstr1, gstr3b):
+			self.assertEqual(module.return_periods(ISD_GSTIN), [])
+			self.assertEqual(module.periods_list(ISD_GSTIN), [])
+		bill = self.received()
+		self.assertFalse(bills.is_controlled("Purchase Invoice", bills.load("Purchase Invoice", [bill.name])[bill.name]))
+		self.assertEqual(red.items(ISD_GSTIN), [])
+		self.assertEqual(missing.items(ISD_GSTIN, today=TODAY), [])
+		self.assertFalse([i for i in missing.items(today=TODAY) if i["gstin"] == ISD_GSTIN])
+		self.distributed(bill, 5, 5)
+		steps = close.steps(ISD_GSTIN, "052026")["steps"]
+		self.assertEqual([s["key"] for s in steps], ["others"])
+		self.assertEqual({a["key"] for a in close.next_actions(ISD_GSTIN)}, {"others"})
+		self.assertNotIn(ISD_GSTIN, verdict.verdict()["summary"])
+		self.assertIn("ISD", pull.pull(ISD_GSTIN)["skipped"])
+		self.assertEqual([i["code"] for i in isd.issues(ISD_GSTIN, TODAY)], ["I1"])  # its own area stays
+		flags = {g["gstin"]: g["isd"] for g in views.boot()["gstins"]}
+		self.assertEqual((flags[ISD_GSTIN], flags[COMPANY_GSTIN]), (True, False))

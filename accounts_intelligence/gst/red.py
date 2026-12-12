@@ -80,7 +80,7 @@ def items(gstin: str | None = None, today=None) -> list[dict]:
 	if not gst.enabled():
 		return []
 	company = gst.site_company()
-	gstins = [gstin] if gstin else gst.company_gstins(company)
+	gstins = gst.return_gstins(gstin)  # R7: an ISD registration claims nothing
 	if not company or not gstins:
 		return []
 	ctx = _Context(company, gstins, today)

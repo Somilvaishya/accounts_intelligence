@@ -100,7 +100,9 @@ def due_date(gstin: str, period: str, preference: str | None = None, ignore_over
 
 def return_periods(gstin: str, day=None) -> list[str]:
 	"""The GSTIN's GSTR-1 periods from the start period to the current one, oldest first (quarter ends for a
-	quarterly filer)."""
+	quarterly filer); none for an input service distributor registration (round 3, R7: it files GSTR-6)."""
+	if gst.is_isd(gstin):
+		return []
 	latest = periods.return_period(gstin, periods.period_of(day or _today()))
 	found, period = [], periods.return_period(gstin, gst.start_period())
 	while periods.key(period) <= periods.key(latest):
@@ -501,7 +503,7 @@ def scheduled_compute():
 	"""Daily: each GSTIN's GSTR-1 periods that need it, each on its own."""
 	if not gst.enabled():
 		return
-	for gstin in gst.company_gstins(gst.site_company()):
+	for gstin in gst.return_gstins():
 		for period in due_for_compute(gstin):
 			try:
 				compute(gstin, period)
@@ -614,7 +616,7 @@ def periods_list(gstin: str | None = None) -> list[dict]:
 	"""Every GSTR-1 period of the company's GSTINs (or one), newest first, from the stored records."""
 	if not gst.enabled():
 		return []
-	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
+	gstins = gst.return_gstins(gstin)
 	if not gstins:
 		return []
 	records, logs, day = _records(gstins), _logs(gstins), _today()
@@ -687,7 +689,7 @@ def issues(gstin: str | None = None) -> list[dict]:
 	"""S1, S2 and S4 of the company's GSTINs (or one); from stored records and India Compliance's logs."""
 	if not gst.enabled():
 		return []
-	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
+	gstins = gst.return_gstins(gstin)
 	if not gstins:
 		return []
 	return _s1(gstins) + _s2(gstins) + _s4(gstins)

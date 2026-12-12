@@ -65,7 +65,10 @@ def boot() -> dict:
 		"enabled": enabled,
 		"mode": settings.mode or "",
 		"company": company,
-		"gstins": [{"gstin": g, "state": _state(g)} for g in gst.company_gstins(company)] if enabled else [],
+		# isd (round 3, R7): an input service distributor registration: no GSTR-1 / GSTR-3B, claims or GSTR-2B
+		"gstins": [{"gstin": g, "state": _state(g), "isd": gst.is_isd(g)} for g in gst.company_gstins(company)]
+		if enabled
+		else [],
 		"start_period": gst.start_period() if enabled else None,
 		"latest_period": periods.latest_open_period(),
 		"can_explain": bool(user_roles & set(EXPLAIN_ROLES)) or frappe.session.user == "Administrator",

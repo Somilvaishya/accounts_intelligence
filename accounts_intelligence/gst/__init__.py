@@ -138,6 +138,53 @@ def is_own_gstin(gstin: str | None) -> bool:
 	return gstin in own
 
 
+ISD_CATEGORY = "Input Service Distributor"
+
+
+def isd_gstins(company: str | None) -> list[str]:
+	"""The company's own GSTINs registered as input service distributor (a company address of that GST category)."""
+	if not company:
+		return []
+	own = set(company_gstins(company))
+	found = frappe.db.sql_list(
+		"""
+		select distinct address.gstin
+		from `tabAddress` address
+		join `tabDynamic Link` link on link.parent = address.name and link.parenttype = 'Address'
+		where link.link_doctype = 'Company' and link.link_name = %s and address.gst_category = %s
+			and ifnull(address.gstin, '') != '' and address.disabled = 0
+		order by address.gstin
+		""",
+		(company, ISD_CATEGORY),
+	)
+	return [g for g in found if g in own]
+
+
+def is_isd(gstin: str | None) -> bool:
+	"""The GSTIN is the company's input service distributor registration (round 3, R7): it files GSTR-6 and distributes
+	its credit, so it has no GSTR-1 / GSTR-3B, claims or GSTR-2B. Read once inside a periods.cached() block."""
+	if not gstin:
+		return False
+	from accounts_intelligence.gst import periods
+
+	cache = periods._cache()
+	key = ("isd_gstins",)
+	if cache is not None and key in cache:
+		found = cache[key]
+	else:
+		found = set(isd_gstins(site_company()))
+		if cache is not None:
+			cache[key] = found
+	return gstin in found
+
+
+def return_gstins(gstin: str | None = None) -> list[str]:
+	"""The GSTINs that file GSTR-1 and GSTR-3B: the one given, or the company's own, without an input service
+	distributor registration (is_isd)."""
+	found = [gstin] if gstin else company_gstins(site_company())
+	return [g for g in found if not is_isd(g)]
+
+
 def foreign_gstins(company: str) -> list[dict]:
 	"""GSTINs on the company's addresses that belong to another PAN, with the addresses carrying them."""
 	pan = company_pan(company)

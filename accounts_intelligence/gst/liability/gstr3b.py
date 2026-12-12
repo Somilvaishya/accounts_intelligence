@@ -78,7 +78,9 @@ def _today():
 
 def return_periods(gstin: str, day=None) -> list[str]:
 	"""The GSTIN's GSTR-3B periods from the start period to the current one, oldest first (quarter ends for a
-	quarterly filer)."""
+	quarterly filer); none for an input service distributor registration (round 3, R7: it files GSTR-6)."""
+	if gst.is_isd(gstin):
+		return []
 	latest = periods.return_period(gstin, periods.period_of(day or _today()))
 	found, period = [], periods.return_period(gstin, gst.start_period())
 	while periods.key(period) <= periods.key(latest):
@@ -603,7 +605,7 @@ def scheduled_compute():
 	"""Daily: each GSTIN's filed GSTR-3B periods that need it, each on its own."""
 	if not gst.enabled():
 		return
-	for gstin in gst.company_gstins(gst.site_company()):
+	for gstin in gst.return_gstins():
 		with periods.cached():
 			wanted = due_for_compute(gstin)
 		for period in wanted:
@@ -732,7 +734,7 @@ def issues(gstin: str | None = None) -> list[dict]:
 	"""L1, S3, L3 and L4 of the company's GSTINs (or one), in one pass over the filed periods."""
 	if not gst.enabled():
 		return []
-	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
+	gstins = gst.return_gstins(gstin)
 	if not gstins:
 		return []
 	names = set(

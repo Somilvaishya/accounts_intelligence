@@ -260,7 +260,7 @@ def issues(gstin: str | None = None) -> list[dict]:
 	"""Y1 and Y2 of every stored year of the company's GSTINs (or one), from what is stored (nothing worked out)."""
 	if not gst.enabled():
 		return []
-	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
+	gstins = gst.return_gstins(gstin)  # R7: no GSTR-9 for an ISD registration
 	if not gstins:
 		return []
 	found = []
@@ -365,7 +365,7 @@ def scheduled_compute():
 	"""Daily: every GSTIN's years due, each on its own (one that fails is logged, the others go on)."""
 	if not gst.enabled():
 		return
-	for gstin in gst.company_gstins(gst.site_company()):
+	for gstin in gst.return_gstins():
 		for year in years_due():
 			try:
 				compute(gstin, fy_label(year))

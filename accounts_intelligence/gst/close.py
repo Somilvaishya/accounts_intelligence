@@ -628,8 +628,10 @@ def _result(gstin: str, period: str, data) -> dict:
 		locked=chain.is_locked(gstin, period),
 		record=data.records.get(period),
 	)
+	# round 3, R7: an ISD registration files GSTR-6, not GSTR-1 / GSTR-3B: its own area (Other returns) only
+	listed = [others_step] if gst.is_isd(gstin) else STEPS
 	# stable: "Other returns" (6) comes after the claims (6); then each step is numbered by its position
-	steps = sorted((step for step in (fn(ctx) for fn in STEPS) if step), key=lambda step: step["number"])
+	steps = sorted((step for step in (fn(ctx) for fn in listed) if step), key=lambda step: step["number"])
 	for number, step in enumerate(steps, 1):
 		step["number"] = number
 	return {"gstin": gstin, "period": period, "filed": ctx.filed, "locked": ctx.locked, "steps": steps}

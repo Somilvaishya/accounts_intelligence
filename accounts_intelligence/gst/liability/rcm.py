@@ -98,7 +98,7 @@ def issues(gstin: str | None = None) -> list[dict]:
 	"""L2 of the company's GSTINs (or one)."""
 	if not gst.enabled():
 		return []
-	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
+	gstins = gst.return_gstins(gstin)
 	if not gstins:
 		return []
 	names = set(
