@@ -11,7 +11,7 @@ import {
 } from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  AREAS, AREA_LABEL, DROPPED_AREAS, HEAD_LABEL, HELP, addHeads, amount, byPeriod, codeOrder, codeTitle, count, deskUrl, humanize, isBill, periodLabel,
+  AREAS, AREA_LABEL, HEAD_LABEL, HELP, addHeads, amount, byPeriod, codeOrder, codeTitle, count, deskUrl, humanize, isBill, periodLabel,
   rupees, taxOf, zeroHeads,
 } from "../../gst/format";
 import { useGstLoad } from "../../gst/fresh";
@@ -63,8 +63,7 @@ export default function Issues() {
     }, { replace: true });
 
   // One list from the server: missing data (area "data") is shown in its own block, everything else by area.
-  // TDS / TCS is no longer part of the GST section: its issues are left out.
-  const items = useMemo(() => (loaded.data?.items ?? []).filter((i) => areaOf(i) !== "data" && !DROPPED_AREAS.has(areaOf(i))), [loaded.data]);
+  const items = useMemo(() => (loaded.data?.items ?? []).filter((i) => areaOf(i) !== "data"), [loaded.data]);
   const dataItems = useMemo(() => (loaded.data?.items ?? []).filter((i) => areaOf(i) === "data"), [loaded.data]);
   const text = search.trim().toLowerCase();
   const shown = useMemo(() => items.filter((i) => {

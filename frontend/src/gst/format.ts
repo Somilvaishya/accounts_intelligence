@@ -132,7 +132,6 @@ export const PAGE_LABEL: Record<PageName, string> = {
   reversals: "Reversals",
   jobwork: "Job work (ITC-04)",
   isd: "ISD",
-  tdstcs: "TDS / TCS credits",
   suppliers: "Suppliers",
   annual: "Annual (GSTR-9 / 9C)",
   home: "Home",
@@ -140,13 +139,6 @@ export const PAGE_LABEL: Record<PageName, string> = {
   returns: "Returns",
 };
 
-/** Pages no longer part of the GST section (TDS / TCS moves to its own IT & TDS system): no link leads there. */
-export const DROPPED_PAGES = new Set<string>(["tdstcs"]);
-/** A server's link to a page still in the section, else null. */
-export const keptLink = <T extends { page: string }>(link: T | null | undefined): T | null =>
-  link && !DROPPED_PAGES.has(link.page) ? link : null;
-/** Issue areas no longer shown (TDS / TCS). */
-export const DROPPED_AREAS = new Set<string>(["tdstcs"]);
 
 export const STATE_LABEL: Record<StepState, string> = {
   done: "Done",
@@ -237,8 +229,6 @@ export const RULES: Record<string, string> = {
   J3: "ITC-04 not marked filed after its due date",
   I1: "ISD credit received and not distributed",
   I2: "ISD credit in GSTR-2B with no ISD invoice booked",
-  T1: "TDS / TCS credit on the portal differs from the books",
-  T2: "E-commerce sales with no TCS credit",
   A1: "Bill from a supplier whose GSTIN was cancelled",
   A2: "Bill not in the supplier's GSTR-1",
   A3: "Supplier's GSTR-3B not filed",

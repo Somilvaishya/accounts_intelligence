@@ -26,7 +26,6 @@ import Reversals from "./pages/gst/Reversals";
 import Isd from "./pages/gst/Isd";
 import Jobwork from "./pages/gst/Jobwork";
 import Suppliers from "./pages/gst/Suppliers";
-import Tdstcs from "./pages/gst/Tdstcs";
 import Sales from "./pages/gst/Sales";
 import InternalTransfers from "./pages/InternalTransfers";
 import OpenItems from "./pages/OpenItems";
@@ -74,7 +73,6 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
             {GST_ON && <Route path="suppliers" element={<Suppliers />} />}
             {GST_ON && <Route path="jobwork" element={<Jobwork />} />}
             {GST_ON && <Route path="isd" element={<Isd />} />}
-            {GST_ON && <Route path="tdstcs" element={<Tdstcs />} />}
             {GST_ON && <Route path="gstr1" element={<Gstr1 />} />}
             {GST_ON && <Route path="sales" element={<Sales />} />}
             {GST_ON && <Route path="gstr3b" element={<Gstr3b />} />}

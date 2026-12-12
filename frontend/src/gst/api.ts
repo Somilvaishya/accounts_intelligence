@@ -313,7 +313,7 @@ export interface PortalStatus extends GstinRef {
 
 // Month close, next actions ---------------------------------------------------------------------------------
 export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger", "reversals",
-  "jobwork", "isd", "tdstcs", "suppliers", "annual", "home", "compare", "returns"] as const;
+  "jobwork", "isd", "suppliers", "annual", "home", "compare", "returns"] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** A screen and its query string: gstin, period, tab, view, rule. */
@@ -769,7 +769,7 @@ export interface Rule42 {
   why: string | null;
 }
 
-// Other returns: job work (ITC-04), ISD, TDS / TCS credits, suppliers ------------------------------------------
+// Other returns: job work (ITC-04), ISD, suppliers ----------------------------------------------------------
 export interface Challan {
   doctype: string;
   name: string;
@@ -828,24 +828,6 @@ export interface IsdRecipient {
 export interface Isd {
   distributor: IsdDistributor[];
   recipient: IsdRecipient[];
-}
-
-export interface TdsTcsRow {
-  gstin: string;
-  period: string;
-  kind: "TDS" | "TCS";
-  portal: Heads | null;
-  /** Per head only when each head has its own receivable account ("compared": "heads"); else null. */
-  books: Heads | null;
-  difference: Heads | null;
-  /** One account for every head: the comparison is of totals. */
-  total: { portal: number | null; books: number | null; difference: number | null };
-  compared: "heads" | "total";
-  accounts_set: boolean;
-  /** drill: sales_value, credit. */
-  operators: { etin: string; sales_value: number; credit: number | null; drill?: Drill }[];
-  /** portal, books (the totals columns open the same). */
-  drill?: Drill;
 }
 
 export interface SupplierRow {
@@ -1155,7 +1137,6 @@ export const getJobwork = (gstin?: string) => call<Jobwork>(m("jobwork"), { gsti
 export const markItc04Filed = (gstin: string, period: string, filed: boolean) =>
   call<unknown>(m("mark_itc04_filed"), { gstin, period, filed: filed ? "1" : "0" }, true);
 export const getIsd = (gstin?: string) => call<Isd>(m("isd"), { gstin });
-export const getTdsTcs = (gstin?: string) => call<TdsTcsRow[]>(m("tdstcs"), { gstin });
 export const getSuppliers = (gstin?: string) => call<Suppliers>(m("suppliers"), { gstin });
 
 export const getAnnual = (gstin: string, fy: string) => call<Annual>(m("annual"), { gstin, fy });

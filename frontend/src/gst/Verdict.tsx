@@ -6,7 +6,7 @@ import Icon from "../components/Icon";
 import { getVerdict, type Verdict as VerdictData, type VerdictLine } from "./api";
 import { whenBoot } from "./actions";
 import { useGstLoad } from "./fresh";
-import { PAGE_LABEL, count, keptLink, rupees } from "./format";
+import { PAGE_LABEL, count, rupees } from "./format";
 import type { GstShell } from "./GstLayout";
 import { CodedText } from "./hints";
 import { Figure, drillOf } from "./Breakup";
@@ -65,7 +65,7 @@ export function VerdictView({ verdict: v, shell, loading = false, compact = fals
 function Line({ line: l, shell }: { line: VerdictLine; shell: GstShell }) {
   const dot = l.tone === "red" ? "bg-rose-600 dark:bg-rose-500" : "bg-amber-500";
   const amountDrill = drillOf(l.drill, "amount");
-  const link = keptLink(l.link);
+  const link = l.link;
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5 text-sm">
       <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${dot}`} aria-hidden="true" />

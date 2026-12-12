@@ -10,14 +10,14 @@ import { date } from "../../format";
 import { Message } from "../../Layout";
 import {
   getHome, getNextActions, getOverview, runHomeAction, type HomeAction, type HomeAlert, type HomeBucket, type HomeCompareRow, type HomeHeader,
-  type NeedsYou, type PageLink,
+  type NeedsYou,
   type ReadyBoot, type Tile,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { AutopilotLine, AutopilotLoader } from "../../gst/Autopilot";
 import { Figure, drillOf } from "../../gst/Breakup";
 import { useGstLoad } from "../../gst/fresh";
-import { DROPPED_PAGES, PAGE_LABEL, count, humanize, keptLink, periodLabel, rupees, taxOf, type Tone } from "../../gst/format";
+import { PAGE_LABEL, count, humanize, periodLabel, rupees, taxOf, type Tone } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodedText } from "../../gst/hints";
 import OtpDialog from "../../gst/OtpDialog";
@@ -31,10 +31,6 @@ const STATE: Record<string, [Tone, string]> = {
   unknown: ["warn", "Not known"],
   na: ["muted", "n.a."],
 };
-
-/** Items and rows that lead to a page no longer in the section (TDS / TCS) are left out. */
-const kept = <T extends { key: string; link: PageLink | null }>(list: T[]) =>
-  list.filter((x) => !DROPPED_PAGES.has(x.key) && !(x.link && DROPPED_PAGES.has(x.link.page)));
 
 export default function Home() {
   const shell = useGst();
@@ -63,11 +59,11 @@ export default function Home() {
         <div className={`space-y-4 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
           {data.note && <p className="text-sm text-amber-700 dark:text-amber-400">{humanize(data.note)}</p>}
           <Strip header={data.header} period={data.period} />
-          {kept((data.alerts ?? []).map((a) => ({ ...a, link: a.link ?? null }))).map((a) => <AlertBanner key={a.key} alert={a} shell={shell} />)}
+          {(data.alerts ?? []).map((a) => <AlertBanner key={a.key} alert={a} shell={shell} />)}
           {!!data.buckets?.length && <Buckets shell={shell} buckets={data.buckets} />}
-          <NeedsYouCard shell={shell} items={kept(data.needs_you ?? [])} showGstin={!gstin && boot.gstins.length > 1} />
+          <NeedsYouCard shell={shell} items={data.needs_you ?? []} showGstin={!gstin && boot.gstins.length > 1} />
           {data.autopilot && <AutopilotLine shell={shell} boot={boot} status={data.autopilot} gstin={gstin} />}
-          {!!data.compare?.length && <CompareCard shell={shell} rows={kept(data.compare)} period={data.period} />}
+          {!!data.compare?.length && <CompareCard shell={shell} rows={data.compare} period={data.period} />}
         </div>
       )}
       {fallback && (
@@ -111,7 +107,7 @@ function AlertBanner({ alert: a, shell }: { alert: HomeAlert; shell: GstShell })
   const tone = a.tone === "red"
     ? "border-rose-200 bg-rose-50/70 text-rose-950 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-100"
     : "border-amber-200 bg-amber-50/70 text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100";
-  const link = keptLink(a.link);
+  const link = a.link ?? null;
   const excess = a.amounts?.excess;
   return (
     <div className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-xl border px-4 py-2.5 text-sm ${tone}`} role={a.tone === "red" ? "alert" : "status"}>
@@ -322,7 +318,7 @@ function NeedsYouCard({ shell, items: all, showGstin }: { shell: GstShell; items
 function NeedsItem({ item, shell, primary, canAct, onAct }: {
   item: NeedsYou; shell: GstShell; primary: boolean; canAct: boolean; showGstin: boolean; onAct: () => void;
 }) {
-  const link = keptLink(item.link);
+  const link = item.link;
   const to = link ? shell.to(link) : null;
   const amountDrill = drillOf(item.drill, "amount");
   const dot = item.tone === "red" ? "bg-rose-600 dark:bg-rose-500" : "bg-amber-500";
@@ -407,7 +403,7 @@ function NextActionsCard({ shell, gstin }: { shell: GstShell; gstin: string }) {
     .sort((x, y) => Number(y.tone === "red") - Number(x.tone === "red"));
   if (loaded.error) return <Message tone="error">{loaded.error}</Message>;
   if (!loaded.data) return <div className="card px-4 py-6 text-sm text-ink-3">Working out what needs you…</div>;
-  return <NeedsYouCard shell={shell} items={kept(items).slice(0, 10)} showGstin={false} />;
+  return <NeedsYouCard shell={shell} items={items.slice(0, 10)} showGstin={false} />;
 }
 
 function TilesCard({ shell, boot, gstin, note }: { shell: GstShell; boot: ReadyBoot; gstin: string; note: string }) {
