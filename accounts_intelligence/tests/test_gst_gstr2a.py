@@ -133,8 +133,8 @@ class TestGstr2a(PullCase):
 		self.assertEqual(missing.LABELS["D10"], "GSTR-2A not downloaded")
 
 	def test_downloaded_only_when_every_section_is_in(self):
-		"""Final review M10 I2: a GSTR-2A with a section missing or still queued is not downloaded (A2, A3, T1, T2 and
-		D10 would read a partial one); with every section in, it was downloaded when the oldest came in."""
+		"""Final review M10 I2: a GSTR-2A with a section missing or still queued is not downloaded (A2, A3 and D10
+		would read a partial one); with every section in, it was downloaded when the oldest came in."""
 		log_2a("052026", "2026-06-25 10:00:00", only=("B2B",))
 		self.assertNotIn((COMPANY_GSTIN, "052026"), gstr2a.downloads([COMPANY_GSTIN]))
 		frappe.db.delete("GSTR Import Log", {"gstin": COMPANY_GSTIN, "return_period": "052026"})

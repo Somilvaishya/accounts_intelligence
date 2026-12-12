@@ -4,3 +4,5 @@
 
 [post_model_sync]
 # Patches added in this section will be executed after doctypes are migrated
+accounts_intelligence.patches.remove_gst_tds_tcs
+accounts_intelligence.patches.gst_log_autopilot_document

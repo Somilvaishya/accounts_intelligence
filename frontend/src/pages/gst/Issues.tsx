@@ -205,7 +205,6 @@ const BLOCK_CAPTION: Record<string, [string, string]> = {
   suppliers: ["Open periods: check these bills before claiming them", "Filed periods: reverse the credit, or explain"],
   jobwork: ["Goods still at a job worker: bring them back before the limit", "Past the limit: a deemed supply on the day sent; or mark ITC-04 filed"],
   isd: ["Open periods: distribute or book the ISD credit", "Filed periods: correct in the next return, or explain"],
-  tdstcs: ["Open periods: book the TDS / TCS credit", "Filed periods: correct the books, or explain"],
   annual: ["The year's annual return: settle these before filing GSTR-9 / 9C", "Filed years: explain, or report the difference"],
   reversal: ["Open periods: book the reversal before filing GSTR-3B",
     "Periods whose GSTR-3B is filed: book the reversal now (with interest), or explain"],
@@ -215,13 +214,13 @@ const BLOCK_CAPTION: Record<string, [string, string]> = {
 
 /** The page an issue of the other areas is worked on. */
 const OTHER_PAGE: Record<string, [string, string]> = {
-  suppliers: ["/gst/suppliers", "Suppliers"], jobwork: ["/gst/jobwork", "Job work"], isd: ["/gst/isd", "ISD"], tdstcs: ["/gst/tdstcs", "TDS / TCS credits"],
+  suppliers: ["/gst/suppliers", "Suppliers"], jobwork: ["/gst/jobwork", "Job work"], isd: ["/gst/isd", "ISD"],
   annual: ["/gst/annual", "Annual"],
 };
 
 /** Pages that narrow to the `period` of the link: an issue of these areas opens its own period there (Suppliers
  * only for A1, the bills its periods are of). */
-const PERIOD_AREAS = new Set(["jobwork", "isd", "tdstcs"]);
+const PERIOD_AREAS = new Set(["jobwork", "isd"]);
 const PERIOD_CODES = new Set(["A1"]);
 
 /** The Reversals page's rule filter for a reversal issue. */

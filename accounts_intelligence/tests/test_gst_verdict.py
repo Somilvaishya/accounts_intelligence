@@ -109,6 +109,20 @@ class TestVerdict(GSTTestCase):
 			"1 data item missing",
 		)
 
+	def test_a_reversal_due_after_the_open_month_is_not_to_book_yet(self):
+		"""Owner 2026-12-12 (one number per thing on Home): a Rule 37 reversal whose day 180 falls after the open month
+		cannot be booked yet; it is not counted among the reversals to book (GGIL: 4 of 214 due Jan 2027)."""
+		self.file_every_return()
+		money = {"igst": 0, "cgst": 1000, "sgst": 1000, "cess": 0}
+		later = periods.shift(this_period(), 1)
+		result = self.run_with([
+			_item("V1", area="reversal", amounts=money, reversal_due=True),
+			_item("V1", area="reversal", amounts=money, reversal_due=True, period=this_period()),
+			_item("V1", area="reversal", amounts=money, reversal_due=True, period=later),
+		])  # fmt: skip
+		reversals = next(l for l in result["lines"] if l["kind"] == "reversals")
+		self.assertEqual((reversals["count"], reversals["amount"]), (2, 4000.0))
+
 	def test_r15_before_the_start_period_is_its_own_amber_line_not_itc_lost(self):
 		"""Round 3, R0: a bill posted before the start period may have been claimed in a return before it (not known):
 		the 16(4) line counts bills from the start period on; the others are one amber line of their own."""

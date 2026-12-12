@@ -294,7 +294,11 @@ scheduler_events = {
 		"* * * * *": ["accounts_intelligence.gst.fresh.sweep"],
 	},
 	# GST portal pulls through India Compliance, when "Pull from GST Portal" is on (gst/pull.py).
-	"hourly_long": ["accounts_intelligence.gst.pull.scheduled_pull"],
+	# Then the autopilot: the routine GST work done by the system itself, when "Autopilot" is on (gst/autopilot.py).
+	"hourly_long": [
+		"accounts_intelligence.gst.pull.scheduled_pull",
+		"accounts_intelligence.gst.autopilot.scheduled_run",
+	],
 	"daily": [
 		"accounts_intelligence.auth.audit.clear_routine_entries",
 		# GST reversals: the register's status follows payments (Rule 37) and GSTR-2A (Rule 37A) (gst/reversal/view.py).

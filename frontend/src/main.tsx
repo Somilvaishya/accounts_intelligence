@@ -9,6 +9,9 @@ import Dashboard from "./pages/Dashboard";
 import Annual from "./pages/gst/Annual";
 import Claims from "./pages/gst/Claims";
 import Close from "./pages/gst/Close";
+import Compare from "./pages/gst/Compare";
+import Home from "./pages/gst/Home";
+import Returns from "./pages/gst/Returns";
 import GroupChain from "./pages/gst/GroupChain";
 import GroupAreas from "./pages/gst/GroupAreas";
 import GroupGrid from "./pages/gst/GroupGrid";
@@ -23,7 +26,6 @@ import Reversals from "./pages/gst/Reversals";
 import Isd from "./pages/gst/Isd";
 import Jobwork from "./pages/gst/Jobwork";
 import Suppliers from "./pages/gst/Suppliers";
-import Tdstcs from "./pages/gst/Tdstcs";
 import Sales from "./pages/gst/Sales";
 import InternalTransfers from "./pages/InternalTransfers";
 import OpenItems from "./pages/OpenItems";
@@ -56,7 +58,11 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
         )}
         {GST_SECTION && (
           <Route path="gst" element={<GstLayout />}>
-            <Route index element={IS_SERVER ? <Navigate to="group" replace /> : <Overview />} />
+            <Route index element={IS_SERVER ? <Navigate to="group" replace /> : GST_ON ? <Home /> : <Overview />} />
+            {/* The three screens of the menu; every other page stays reachable from their links. */}
+            {GST_ON && <Route path="home" element={<Home />} />}
+            {GST_ON && <Route path="compare" element={<Compare />} />}
+            {GST_ON && <Route path="returns" element={<Returns />} />}
             {GST_ON && <Route path="overview" element={<Overview />} />}
             {GST_ON && <Route path="close" element={<Close />} />}
             {GST_ON && <Route path="issues" element={<Issues />} />}
@@ -67,7 +73,6 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
             {GST_ON && <Route path="suppliers" element={<Suppliers />} />}
             {GST_ON && <Route path="jobwork" element={<Jobwork />} />}
             {GST_ON && <Route path="isd" element={<Isd />} />}
-            {GST_ON && <Route path="tdstcs" element={<Tdstcs />} />}
             {GST_ON && <Route path="gstr1" element={<Gstr1 />} />}
             {GST_ON && <Route path="sales" element={<Sales />} />}
             {GST_ON && <Route path="gstr3b" element={<Gstr3b />} />}

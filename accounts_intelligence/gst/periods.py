@@ -46,13 +46,46 @@ def fy_periods(period: str) -> list[str]:
 @contextmanager
 def cached():
 	"""Inside the block, each GSTIN's filing preference and filed periods are read once (bulk work). A block inside
-	another has its own cache and gives the outer one back on exit."""
+	another has its own cache and gives the outer one back on exit; inside once() (read-only work) it shares the
+	outer one."""
 	previous = getattr(frappe.local, "ai_gst_period_cache", None)
+	if previous is not None and getattr(frappe.local, "ai_gst_once", None) is not None:
+		yield
+		return
 	frappe.local.ai_gst_period_cache = {}
 	try:
 		yield
 	finally:
 		frappe.local.ai_gst_period_cache = previous
+
+
+@contextmanager
+def once():
+	"""Inside the block (read-only work: Home), what is worked out is worked out once: periods.cached() blocks share one
+	cache, remembered() keeps each result by its key (rule37.work_out per day — a later call for some of the same GSTINs,
+	or fewer days ahead, read from the first run —, rule37a.work_out per GSTINs and day, rule42.work_out (lazy) per GSTIN
+	and year). Nothing may be written inside it. A block inside another shares the outer one."""
+	if getattr(frappe.local, "ai_gst_once", None) is not None:
+		yield
+		return
+	frappe.local.ai_gst_once = {}
+	frappe.local.ai_gst_rule37_runs = []
+	try:
+		with cached():
+			yield
+	finally:
+		frappe.local.ai_gst_once = None
+		frappe.local.ai_gst_rule37_runs = None
+
+
+def remembered(key: tuple, compute):
+	"""compute() once per key inside once(); worked out every time outside it."""
+	memo = getattr(frappe.local, "ai_gst_once", None)
+	if memo is None:
+		return compute()
+	if key not in memo:
+		memo[key] = compute()
+	return memo[key]
 
 
 def _cache():

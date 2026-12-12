@@ -120,6 +120,19 @@ class TestLedger(LiabilityCase):
 		october = ledger.credit_ledger(COMPANY_GSTIN)["rows"][0]
 		self.assertEqual(round(october["books_input"]["sgst"] - before[0]["books_input"]["sgst"], 2), 9)
 
+	def test_latest_row_is_the_ledgers_row_up_to_the_period(self):
+		"""Home reads one row (ledger.latest_row): the Credit ledger page's row of the latest return filed up to the period,
+		its books input worked out for it alone, bills claimed after it left out as the whole ledger leaves them."""
+		self.two_periods()
+		bill = self.make_pi(posting_date="2026-10-10", set_posting_time=1, bill_date="2026-10-10")
+		frappe.db.set_value("Purchase Invoice", bill.name, {"ai_itc_status": "Claimed", "ai_itc_claimed_in": "112026"})
+		october, november = ledger.credit_ledger(COMPANY_GSTIN)["rows"]
+		for period, row in (("102026", october), ("112026", november), ("122026", november)):
+			found = ledger.latest_row(COMPANY_GSTIN, period)
+			self.assertEqual({k: found[k] for k in ("period", "books_input", "closing", "state")},
+							 {k: row[k] for k in ("period", "books_input", "closing", "state")}, period)  # fmt: skip
+		self.assertIsNone(ledger.latest_row(COMPANY_GSTIN, "092026"))
+
 	def test_set_off_booked_on_the_filing_day_counts_for_the_period(self):
 		self.two_periods()
 		before = ledger.credit_ledger(COMPANY_GSTIN)["rows"][1]["books_input"]

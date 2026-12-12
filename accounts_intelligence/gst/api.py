@@ -87,7 +87,7 @@ GSTR3B_RECORD = re.compile(r"^GSTR-3B-([0-9A-Z]{15})-(\d{6})$")
 
 
 def _make_reference(doctype: str, name: str) -> bool:
-	"""An issue of a period with no record yet (a V4 or T1 of an open period) points to the period's GSTR-3B record, and
+	"""An issue of a period with no record yet (a V4 of an open period) points to the period's GSTR-3B record, and
 	a GSTIN-wide one (V4 with no common credit) to the GSTIN's status row: made here, for the explanation to keep."""
 	from accounts_intelligence import gst
 	from accounts_intelligence.gst import periods
@@ -550,6 +550,52 @@ def match_unlink(inward: str) -> dict:
 	return ims.unlink(inward)
 
 
+# ── autopilot (gst/autopilot.py) ────────────────────────────────────────────
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def autopilot_status(gstin: str | None = None) -> dict:
+	"""{"on", "last_run", "did" {linked, accepted, uploaded, claimed, drafts} (today), "otp_needed", "errors", "notes",
+	"pulls_on"}."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import autopilot
+
+	return autopilot.status(gstin or None)
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def autopilot_activity(gstin: str | None = None, limit: str | int | None = 100) -> list:
+	"""The autopilot's actions, newest first, each with whether it can be undone (autopilot.activity)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import autopilot
+
+	return autopilot.activity(gstin or None, frappe.utils.cint(limit) or 100)
+
+
+@frappe.whitelist(methods=["POST"])
+def autopilot_undo(log_name: str) -> dict:
+	"""Take back one autopilot action (a GST Log row of source Autopilot) where it still can."""
+	require(ACT_ROLES)
+	from accounts_intelligence.gst import autopilot
+
+	return autopilot.undo(log_name)
+
+
+@frappe.whitelist(methods=["POST"])
+def autopilot_run(gstin: str | None = None) -> dict:
+	"""Run the autopilot now, in the request (every own GSTIN, or one): each GSTIN its own transaction, committed inside
+	its lock, the upload last (autopilot._run_one)."""
+	require(ACT_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import autopilot
+
+	return autopilot.run(gstin or None, commit=True)
+
+
 # ── month close (gst/close.py) ──────────────────────────────────────────────
 
 
@@ -785,7 +831,7 @@ def book_reclaim(register_names: str | list, period: str | None = None) -> dict:
 	return book.book_reclaim(_json_list(register_names), period or None)
 
 
-# ── other returns: suppliers, TDS / TCS, ISD, job work (gst/other/) ─────────
+# ── other returns: suppliers, ISD, job work (gst/other/) ────────────────────
 
 
 @frappe.whitelist(methods=["GET"])
@@ -799,19 +845,6 @@ def suppliers(gstin: str | None = None) -> dict:
 	from accounts_intelligence.gst.other import suppliers as view
 
 	return breakup.mark_suppliers(view.view(gstin or None), gstin)
-
-
-@frappe.whitelist(methods=["GET"])
-@fresh.cached(_view_any)
-def tdstcs(gstin: str | None = None) -> list:
-	"""TDS / TCS credits per GSTIN, period and kind: the portal (GSTR-2A) against the receivable accounts' debits, and the
-	operators e-commerce sales went through."""
-	require(VIEW_ROLES)
-	_gstin_arg(gstin)
-	from accounts_intelligence.gst import breakup
-	from accounts_intelligence.gst.other import tdstcs as credits
-
-	return breakup.mark_tdstcs(credits.rows(gstin or None))
 
 
 @frappe.whitelist(methods=["GET"])
@@ -957,3 +990,51 @@ def breakup_csv(figure: str, gstin: str | None = None, period: str | None = None
 	frappe.response["filename"] = f"{re.sub(r'[^A-Za-z0-9 ._()-]+', ' ', name).strip()}.csv"
 	frappe.response["filecontent"] = figures.csv_content(result)
 	frappe.response["type"] = "download"
+
+
+# ── Home and Compare (gst/home.py, gst/compare.py) ──────────────────────────
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def home(gstin: str | None = None, period: str | None = None) -> dict:
+	"""Home: is GST in order, ERP vs GST portal vs IMS for the period, only what needs a person, the period's buckets,
+	header and alerts, and what autopilot did (gst/home.py)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	if period:
+		_period_arg(period)
+	from accounts_intelligence.gst import home as screen
+
+	return screen.home(gstin or None, period or None)
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def compare(kind: str, gstin: str | None = None, period: str | None = None, view: str | None = "gaps",
+			group_by: str | None = None, supplier: str | None = None, status: str | None = None, head: str | None = None,
+			min_gap: str | float | None = None, apply_suggested: str | int | None = None,
+			preset: str | None = None, scope: str | None = None) -> dict:  # fmt: skip
+	"""The document grid ERP | GST portal | IMS of a return period (purchases, sales, reversals; scope "open": what is
+	open up to it; gst/compare.py)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	if period:
+		_period_arg(period)
+	from accounts_intelligence.gst import compare as grid
+
+	return grid.compare(kind, gstin or None, period or None, view or "gaps", group_by or None, supplier, status, head,
+						min_gap, apply_suggested, preset, scope or None)  # fmt: skip
+
+
+@frappe.whitelist(methods=["POST"])
+def supplier_followup(gstin: str, supplier_gstin: str, period: str) -> dict:
+	"""E-mail the supplier its bills missing in GSTR-2B of the period, at its primary contact (else the first linked
+	contact with an email); refused before the period's GSTR-2B is downloaded and within 24 h of the last; logged
+	("Follow-up"). Returns {sent_to, contact, documents, supplier, message}."""
+	require(ACT_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst import compare as grid
+
+	return grid.followup(gstin, supplier_gstin, period)

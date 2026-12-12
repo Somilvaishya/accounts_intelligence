@@ -14,6 +14,8 @@ the rows' status. A reclaim is a "Reclaim of ITC Reversal" journal entry on the 
 
 from frappe.utils import flt
 
+from accounts_intelligence.gst.periods import once, remembered
+
 DOCTYPE = "Accounts Intelligence GST Reversal"
 HEADS = ("igst", "cgst", "sgst", "cess")
 AREA = "reversal"

@@ -24,7 +24,6 @@ from accounts_intelligence.tests.test_gst_annual import FY, CreditCase
 from accounts_intelligence.tests.test_gst_gstr1 import GSTR1TestCase
 from accounts_intelligence.tests.test_gst_jobwork import JobworkCase
 from accounts_intelligence.tests.test_gst_suppliers import SupplierCase
-from accounts_intelligence.tests.test_gst_tdstcs import OPERATOR, TdsTcsCase
 
 OCT, NOV = "102026", "112026"
 
@@ -630,41 +629,6 @@ class TestRule37Breakup(Checks, Rule37Case):
 		whole = open_drill(total["drill"]["amounts"])
 		self.assertEqual((whole["total"]["cgst"], whole["count"]), (total["cgst"], total["count"]))
 		self.assertIn(bill.name, [r["name"] for r in whole["rows"]])
-
-
-class TestTdsTcsBreakup(Checks, TdsTcsCase):
-	def test_portal_books_and_operator_figures_add_up(self):
-		from india_compliance.gst_india.utils.tests import create_sales_invoice
-
-		self.set_account("TDS", "GST TDS CGST Receivable", "CGST")
-		self.set_account("TDS", "GST TDS SGST Receivable", "SGST")
-		self.set_account("TCS", "GST TCS Receivable")  # no head: compared on the total
-		self.credit()
-		self.credit(kind="TCS", party=OPERATOR, cgst=1, sgst=1)
-		self.log("052026", "2026-06-20 10:00:00")
-		self.book({"GST TDS CGST Receivable": 100, "GST TDS SGST Receivable": 60, "GST TCS Receivable": 2})
-		with patch("frappe.enqueue"):
-			sale = create_sales_invoice(posting_date="2026-05-10", set_posting_time=1, is_in_state=1)
-		frappe.db.set_value("Sales Invoice", sale.name, "ecommerce_gstin", OPERATOR)
-		rows = api.tdstcs(COMPANY_GSTIN)
-		tds = next(r for r in rows if r["kind"] == "TDS" and r["period"] == "052026")
-		self.adds_up(open_drill(tds["drill"]["portal"]), tds["portal"])
-		books = self.adds_up(open_drill(tds["drill"]["books"]), tds["books"])
-		self.assertEqual(books["rows"][0]["doctype"], "Journal Entry")
-		tcs = next(r for r in rows if r["kind"] == "TCS" and r["period"] == "052026")
-		total = self.adds_up(open_drill(tcs["drill"]["books"]), {"taxable": tcs["total"]["books"]})
-		self.assertEqual(total["total"], {"taxable": 2})
-		[operator] = tcs["operators"]
-		self.adds_up(open_drill(operator["drill"]["sales_value"]), {"taxable": operator["sales_value"]})
-		credit = self.adds_up(open_drill(operator["drill"]["credit"]))
-		self.assertEqual(flt(sum(credit["total"].values()), 2), operator["credit"])
-		entry = operator["drill"]["credit"]
-		self.assertTrue(breakup.breakup(entry["figure"], entry["gstin"], entry["period"], extra=entry["extra"],
-										shown=operator["credit"])["adds_up"])  # fmt: skip
-		self.assertFalse(breakup.breakup(entry["figure"], entry["gstin"], entry["period"], extra=entry["extra"],
-										 shown=operator["credit"] + 1)["adds_up"])  # fmt: skip
-		self.assertEqual({tds["drill"]["portal"]["extra"], open_drill(tds["drill"]["portal"])["title"]},
-						 {"kind=TDS", "TDS credit on the portal (GSTR-2A)"})  # fmt: skip
 
 
 class TestSuppliersBreakup(Checks, SupplierCase):

@@ -11,6 +11,7 @@
   "column_break",
   "last_pull",
   "last_pull_result",
+  "last_autopilot",
   "last_returns_check",
   "regen_reference",
   "regen_period",
@@ -56,6 +57,12 @@
    "fieldname": "last_pull_result",
    "fieldtype": "Small Text",
    "label": "Last Pull Result",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_autopilot",
+   "fieldtype": "Datetime",
+   "label": "Last Autopilot Run",
    "read_only": 1
   },
   {

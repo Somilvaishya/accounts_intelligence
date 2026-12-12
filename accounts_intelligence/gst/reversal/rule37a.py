@@ -46,6 +46,7 @@ from accounts_intelligence.gst.reversal import (
 	STATE_RECLAIMED,
 	heads,
 	issue,
+	remembered,
 )
 from accounts_intelligence.gst.reversal.rule37 import _heads_text, live_row, register_rows, section
 
@@ -135,8 +136,12 @@ def filed_flag(documents, downloaded_on=None, deadline=None) -> bool | None:
 def work_out(gstins, today=None) -> tuple[list[frappe._dict], list[frappe._dict]]:
 	"""(bills judged under Rule 37A with their state, bills that cannot be checked for want of GSTR-2A). A bill is
 	judged from 1 October after the year its credit was availed in, when its due period is from the start period on;
-	bills with a standing Rule 37A register row are always listed."""
+	bills with a standing Rule 37A register row are always listed. Once per GSTINs and day inside reversal.once()."""
 	gstins = list(gstins)
+	return remembered(("rule37a", tuple(sorted(gstins)), _today(today)), lambda: _work_out(gstins, today))
+
+
+def _work_out(gstins, today=None) -> tuple[list[frappe._dict], list[frappe._dict]]:
 	if not gstins:
 		return [], []
 	today = _today(today)

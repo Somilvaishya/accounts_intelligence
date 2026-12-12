@@ -15,8 +15,8 @@ theirs (reversals in 6; every 3B table in 7). A step that returns None is not li
 	6 Claims                         bills ready to claim, bills missed in a filed return to claim late (in the
 	                                 period they are claimed late in, not in the filed one), and reversals to book
 	                                 (V1–V4 of the period: Rules 37, 37A, 42 / 43; linked to the Reversals page)
-	  Other returns                  (only when the GSTIN has job work, ISD or TDS / TCS) the period's unexplained J1–J3,
-	                                 I1, I2, T1, T2, linked to the area with the most
+	  Other returns                  (only when the GSTIN has job work or ISD) the period's unexplained J1–J3, I1, I2,
+	                                 linked to the area with the most
 	7 GSTR-3B                        done once India Compliance shows it filed (with how late), else its due date and
 	                                 the figures to file (tax payable, credit to use, cash to pay)
 	8 Tie-out                        every table of the filed return: Table 4 tied / explained and every other table
@@ -48,7 +48,7 @@ TITLES = {
 	"matched": "GSTR-3B: purchases matched",
 	"ims": "GSTR-3B: IMS decided and uploaded",
 	"claims": "GSTR-3B: ITC claimed, reversals booked",
-	"others": "Other returns: job work, ISD, TDS / TCS",
+	"others": "Other returns: job work, ISD",
 	"filed": "GSTR-3B: filed",
 	"tieout": "GSTR-3B: tie-out",
 	"annual": "Annual return: GSTR-9 / 9C",
@@ -238,11 +238,11 @@ def claims_step(ctx):
 	return step
 
 
-OTHER_PAGES = {"jobwork": "Job work", "isd": "ISD", "tdstcs": "TDS / TCS"}
+OTHER_PAGES = {"jobwork": "Job work", "isd": "ISD"}
 
 
 def others_step(ctx):
-	"""Job work, ISD and TDS / TCS: listed only when the GSTIN has any of them; the period's unexplained issues of
+	"""Job work and ISD: listed only when the GSTIN has any of them; the period's unexplained issues of
 	those areas, the main link to the area with the most (else the first the GSTIN has)."""
 	other = ctx.get("other") or {}
 	areas = other.get("areas") or []

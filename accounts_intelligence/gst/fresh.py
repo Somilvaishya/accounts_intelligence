@@ -94,7 +94,7 @@ _BOOKS = "docstatus > 0"
 SOURCES = (
 	Source("Purchase Invoice", "company_gstin", condition=_BOOKS, dates="posting_date", periods=("ai_itc_claimed_in",)),
 	Source("Sales Invoice", "company_gstin", condition=_BOOKS, dates="posting_date"),
-	# journal entries and payments with no company GSTIN (TDS receivable, payroll, Rule 37's day 180, advances):
+	# journal entries and payments with no company GSTIN (payroll, Rule 37's day 180, advances):
 	# every GSTIN's of the company (over-counted, never missed)
 	Source("Journal Entry", "company_gstin", True, condition=_BOOKS, company="company", dates="posting_date"),
 	Source("Payment Entry", "company_gstin", True, condition=_BOOKS, company="company", dates="posting_date"),

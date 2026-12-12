@@ -82,6 +82,18 @@ class TestIMS(GSTTestCase):
 		self.assertEqual(ims.rows(COMPANY_GSTIN, period="012026")["counts"]["all"], 0)
 		self.assertEqual(ims.rows(COMPANY_GSTIN, period=this_period())["counts"]["all"], 3)
 
+	def test_a_document_is_listed_in_one_month_only(self):
+		"""Its GSTR-2B period once it is in a GSTR-2B, else its supplier's return period (compare.portal_period, as Home
+		and Compare): a document in GSTR-2B of Oct that its supplier filed for May is October's, never May's too."""
+		in_2b = self.doc(return_period_2b="102026", is_downloaded_from_2b=1, sup_return_period="052026")
+		not_yet = self.doc(sup_return_period="052026")  # in no GSTR-2B yet: its supplier's month
+
+		def listed(period):
+			return {r["name"] for r in ims.rows(COMPANY_GSTIN, "all", period)["rows"]}
+
+		self.assertEqual(listed("102026"), {in_2b.name})
+		self.assertEqual(listed("052026"), {not_yet.name})
+
 	def test_accept_not_ok_for_a_filed_period(self):
 		self.doc()
 		frappe.get_doc(

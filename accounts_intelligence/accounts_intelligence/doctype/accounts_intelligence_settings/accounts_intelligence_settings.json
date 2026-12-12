@@ -42,12 +42,12 @@
   "gst_tolerance",
   "gst_16_4_amber_days",
   "gst_pull_enabled",
+  "gst_autopilot",
   "gst_ims_interval",
   "gst_download_gstr1",
   "gst_download_2a",
   "gst_aato_band",
-  "gst_reversal_account",
-  "gst_tds_tcs_accounts"
+  "gst_reversal_account"
  ],
  "fields": [
   {
@@ -290,6 +290,14 @@
    "label": "Pull from GST Portal"
   },
   {
+   "default": "1",
+   "depends_on": "gst_enabled",
+   "description": "Every hour, and right after each IMS or GSTR-2B download, per GSTIN: links a supplier document to its only exact bill, accepts exact matches in IMS and uploads them (only with a valid portal session and Pull from GST Portal on), claims every bill ready for an open GSTR-3B, and drafts Rule 37 and Rules 42 / 43 reversal journal entries (never submits them). It never rejects or marks Pending. Every action is in the GST Log (source Autopilot) and can be undone.",
+   "fieldname": "gst_autopilot",
+   "fieldtype": "Check",
+   "label": "Autopilot"
+  },
+  {
    "default": "6",
    "depends_on": "eval:doc.gst_pull_enabled",
    "fieldname": "gst_ims_interval",
@@ -307,7 +315,7 @@
   {
    "default": "0",
    "depends_on": "eval:doc.gst_pull_enabled",
-   "description": "Download GSTR-2A of every period from the start period (once complete, open periods again each day, and once more after the suppliers' returns are due), through India Compliance: it shows whether suppliers put bills in their GSTR-1 and filed GSTR-3B (Rule 37A), cancelled supplier GSTINs, and TDS / TCS credits. Each download uses India Compliance API credits. When off, those checks show as not known.",
+   "description": "Download GSTR-2A of every period from the start period (once complete, open periods again each day, and once more after the suppliers' returns are due), through India Compliance: it shows whether suppliers put bills in their GSTR-1 and filed GSTR-3B (Rule 37A), and cancelled supplier GSTINs. Each download uses India Compliance API credits. When off, those checks show as not known.",
    "fieldname": "gst_download_2a",
    "fieldtype": "Check",
    "label": "Download GSTR-2A"
@@ -327,19 +335,11 @@
    "options": "Account",
    "depends_on": "gst_enabled",
    "description": "The account ITC reversals (Rules 37, 37A, 42 and 43) booked from Accounts Intelligence are charged to, against the Input tax accounts. When empty, the company's Default GST Expense Account is used."
-  },
-  {
-   "depends_on": "gst_enabled",
-   "description": "The receivable accounts GST TDS (deducted by a government buyer, GSTR-7) and TCS (collected by an e-commerce operator, GSTR-8) credits are booked to: compared with the credits GSTR-2A shows, per period. One row per account; give the tax head when an account holds one head only.",
-   "fieldname": "gst_tds_tcs_accounts",
-   "fieldtype": "Table",
-   "label": "GST TDS / TCS Receivable Accounts",
-   "options": "Accounts Intelligence GST TDS TCS Account"
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 20:30:00.000000",
+ "modified": "2026-12-12 21:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence Settings",

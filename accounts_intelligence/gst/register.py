@@ -150,8 +150,31 @@ def set_defer(doctype: str, name: str, reason: str | None, note: str | None = No
 	log("Defer", doctype, [name], message=reason or _("Defer reason cleared"))
 
 
-def log(action, doctype, names, period=None, refused=None, message=None, result=None):
-	"""One GST Log row: which bills an action changed, and why the others were refused."""
+@contextmanager
+def as_autopilot():
+	"""Inside the block the register works for the autopilot (gst/autopilot.py): the actions' own GST Log rows are not
+	written (a Blocked row still is) — the autopilot writes one row of its own per item, with what undoing it needs —
+	and a claim's comment on the bill names the autopilot."""
+	before = getattr(frappe.local, "ai_gst_autopilot", False)
+	frappe.local.ai_gst_autopilot = True
+	try:
+		yield
+	finally:
+		frappe.local.ai_gst_autopilot = before
+
+
+def by_autopilot() -> bool:
+	return bool(getattr(frappe.local, "ai_gst_autopilot", False))
+
+
+def log(action, doctype, names, period=None, refused=None, message=None, result=None, details=None):
+	"""One GST Log row: which bills an action changed, and why the others were refused (details: a dict kept as JSON).
+	For the autopilot (as_autopilot) none but a Blocked row: it writes its own."""
+	if by_autopilot() and action != "Blocked":
+		from accounts_intelligence.gst import cache
+
+		cache.bump()
+		return
 	refused = refused or {}
 	if result is None:
 		result = "Refused" if not names and refused else ("Partly done" if refused else "Done")
@@ -171,6 +194,7 @@ def log(action, doctype, names, period=None, refused=None, message=None, result=
 			"documents": json.dumps(list(names)),
 			"document_count": len(names),
 			"message": "\n".join(lines) or None,
+			**({"details": json.dumps(details, default=str)} if details else {}),
 		}
 	).insert(ignore_permissions=True)
 
@@ -268,6 +292,8 @@ def _write(
 		if status == gst.STATUS_UNCLAIMED
 		else _("ITC status set to {0} (Accounts Intelligence)").format(status)
 	)
+	if by_autopilot():
+		text = text.replace("(Accounts Intelligence)", "(Accounts Intelligence Autopilot)")
 	_comment(doctype, names, text)
 
 

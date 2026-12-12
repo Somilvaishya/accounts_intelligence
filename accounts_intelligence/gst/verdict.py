@@ -131,7 +131,13 @@ def work_out(gstin: str | None = None) -> dict:
 			len(before), amount, {"page": "issues", "params": {**own, "code": "R15"}},
 			f"{_plural(len(before), 'bill')} before the start period not known", "before_start",
 		)  # fmt: skip
-	due = [i for i in found if i["area"] == "reversal" and i.get("reversal_due")]
+	# a reversal whose due period is after the open month cannot be booked yet (Home's Needs you stops there too)
+	open_key = periods.key(periods.latest_open_period())
+	due = [
+		i for i in found
+		if i["area"] == "reversal" and i.get("reversal_due")
+		and not (periods.is_valid(i.get("period")) and periods.key(i["period"]) > open_key)
+	]  # fmt: skip
 	drafts = _draft_reversals(gstins)
 	if due or drafts:
 		count, amount = len(due) + drafts, _total(due)

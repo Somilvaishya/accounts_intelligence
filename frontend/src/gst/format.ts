@@ -112,7 +112,7 @@ export const deskUrl = (doctype: string | null | undefined, name: string | null 
 
 /** Where each page of the GST section lives. The overview is `home` (it differs on the group server). */
 export function pagePath(page: PageName, home: string) {
-  if (page === "overview") return home;
+  if (page === "overview" || page === "home") return home;
   // Filed periods became the GSTR-3B page; its Table 4 tab is the tie-out.
   return page === "periods" ? "/gst/gstr3b" : `/gst/${page}`;
 }
@@ -132,10 +132,13 @@ export const PAGE_LABEL: Record<PageName, string> = {
   reversals: "Reversals",
   jobwork: "Job work (ITC-04)",
   isd: "ISD",
-  tdstcs: "TDS / TCS credits",
   suppliers: "Suppliers",
   annual: "Annual (GSTR-9 / 9C)",
+  home: "Home",
+  compare: "Compare",
+  returns: "Returns",
 };
+
 
 export const STATE_LABEL: Record<StepState, string> = {
   done: "Done",
@@ -226,8 +229,6 @@ export const RULES: Record<string, string> = {
   J3: "ITC-04 not marked filed after its due date",
   I1: "ISD credit received and not distributed",
   I2: "ISD credit in GSTR-2B with no ISD invoice booked",
-  T1: "TDS / TCS credit on the portal differs from the books",
-  T2: "E-commerce sales with no TCS credit",
   A1: "Bill from a supplier whose GSTIN was cancelled",
   A2: "Bill not in the supplier's GSTR-1",
   A3: "Supplier's GSTR-3B not filed",
@@ -284,7 +285,7 @@ export const HELP: Record<string, string> = {
 /** Issue areas: what the Issues page filters on. More come with later milestones. */
 export const AREAS: [string, string][] = [
   ["itc", "ITC claims"], ["reversal", "Reversals"], ["suppliers", "Suppliers"], ["sales", "Sales"], ["liability", "Liability"],
-  ["jobwork", "Job work"], ["isd", "ISD"], ["tdstcs", "TDS / TCS"], ["annual", "Annual"], ["data", "Missing data"],
+  ["jobwork", "Job work"], ["isd", "ISD"], ["annual", "Annual"], ["data", "Missing data"],
 ];
 export const AREA_LABEL: Record<string, string> = Object.fromEntries(AREAS);
 
@@ -378,3 +379,38 @@ export function imsTone(action: string | null | undefined): Tone {
   if (action === "Pending") return "warn";
   return "muted";
 }
+
+/** One vocabulary for a document's state: the same words and colours on every screen, never renamed. Keys are the
+ * server's. */
+export const STATUS_VOCAB: [string, string, Tone][] = [
+  ["matched", "Matched", "good"],
+  ["probable", "Probable", "warn"],
+  ["mismatch", "Mismatch", "bad"],
+  ["missing_in_2b", "Missing in 2B", "bad"],
+  ["2b_not_out", "2B not out yet", "muted"],
+  ["missing_in_books", "Missing in books", "warn"],
+  ["period_mismatch", "Period mismatch", "warn"],
+  ["amended", "Amended", "warn"],
+  ["ims_rejected", "IMS rejected", "bad"],
+  // Sales.
+  ["missing_in_gstr1", "Missing in GSTR-1", "bad"],
+  ["missing_irn", "No IRN", "bad"],
+  ["in_summary", "In B2C summary", "good"],
+  ["not_filed", "GSTR-1 not filed", "muted"],
+  ["filed_no_data", "Filed, no data", "warn"],
+  // Reversals.
+  ["warning", "Warning", "warn"],
+  ["due", "Due", "bad"],
+  ["draft", "Draft", "warn"],
+  ["booked", "Booked", "good"],
+  ["reclaim_due", "Reclaim due", "warn"],
+  ["reclaimed", "Reclaimed", "muted"],
+];
+const VOCAB = new Map(STATUS_VOCAB.map(([k, label, tone]) => [k, { label, tone }]));
+const statusKey = (status: string) => status.trim().toLowerCase().replace(/[\s-]+/g, "_");
+/** A status key in words: "missing_in_2b" → "Missing in 2B"; a word the vocabulary lacks, as the server wrote it. */
+export const statusLabel = (status: string | null | undefined) =>
+  !status ? "—" : VOCAB.get(statusKey(status))?.label ?? status.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+/** A status's colour: the vocabulary's, else the row's own tone. */
+export const statusTone = (status: string | null | undefined, fallback?: "ok" | "amber" | "red" | null): Tone =>
+  (status ? VOCAB.get(statusKey(status))?.tone : undefined) ?? (fallback === "ok" ? "good" : fallback === "red" ? "bad" : fallback === "amber" ? "warn" : "muted");

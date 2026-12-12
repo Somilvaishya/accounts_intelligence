@@ -22,6 +22,7 @@ from accounts_intelligence import gst
 from accounts_intelligence.gst import bills, ims_guard, periods, pull, red, register, tieout
 
 INWARD = "GST Inward Supply"
+LOG = register.LOG
 HEADS = bills.HEADS
 ACTIONS = ("Accepted", "Rejected", "Pending", "No Action")
 VIEWS = ("all", "decide", "upload", "unmatched")
@@ -39,7 +40,8 @@ def _doc(row) -> str:
 
 
 def _months(gstin: str, period: str | None) -> list[str] | None:
-	"""The months a GSTR-3B period covers (a quarter for a quarterly filer), or None for no filter."""
+	"""The months a GSTR-3B period covers (a quarter for a quarterly filer), or None for no filter. A document is of
+	one of them by compare.portal_period."""
 	if not periods.is_valid(period):
 		return None
 	return tieout.months(gstin, periods.return_period(gstin, period))
@@ -63,19 +65,22 @@ def _view(row, view) -> bool:
 
 
 def rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
-	"""IMS documents of the GSTIN (of the period, by GSTR-2B or supplier return period), with counts per view
-	and whether the GSTIN has a portal session (upload and download need one)."""
+	"""IMS documents of the GSTIN (of the period: each document of one month, its GSTR-2B period once in a GSTR-2B,
+	else its supplier's return period — compare.portal_period, as Home and Compare), with counts per view and whether
+	the GSTIN has a portal session (upload and download need one)."""
+	from accounts_intelligence.gst import compare
+
 	if view not in VIEWS:
 		frappe.throw(_("{0} is not an IMS view.").format(view))
 	months = _months(gstin, period)
 	found = frappe.get_all(
 		INWARD,
 		filters={"company_gstin": gstin, "is_downloaded_from_ims": 1},
-		fields=FIELDS,
+		fields=[*FIELDS, "is_downloaded_from_2b"],
 		order_by="bill_date desc, name",
 	)
 	if months:
-		found = [r for r in found if r.return_period_2b in months or r.sup_return_period in months]
+		found = [r for r in found if compare.portal_period(r) in months]
 	status = _bill_status(found)
 	refusals = _refusals(gstin, found, "Accepted")
 	result = []
@@ -146,9 +151,12 @@ def _refusals(gstin: str, rows, action: str) -> dict[str, str]:
 	return refusals
 
 
-def act(gstin: str, names, action: str) -> dict:
+def act(gstin: str, names, action: str, expect: dict | None = None) -> dict:
 	"""Set the IMS action on the GSTIN's documents. Documents the guards refuse are listed and left as they are;
-	the rest go through India Compliance's update_action. Returns {"done": [names], "refused": {name: reason}}."""
+	the rest go through India Compliance's update_action. Returns {"done": [names], "refused": {name: reason}}.
+	expect {"ims_action", "previous_ims_action"}: a conditional write — only documents whose actions are still these
+	(read with a lock, a blank previous action reading No Action) are changed; one changed meanwhile is refused and
+	left as it is, so "done" is what was written."""
 	if action not in ACTIONS:
 		frappe.throw(_("{0} is not an IMS action.").format(action))
 	names = list(dict.fromkeys(names or []))
@@ -185,12 +193,39 @@ def act(gstin: str, names, action: str) -> dict:
 			allowed.append(name)
 	refused.update(_refusals(gstin, [found[name] for name in allowed], action))
 	allowed = [name for name in allowed if name not in refused]
+	if allowed and expect:
+		still = _still(allowed, expect)
+		for name in allowed:
+			if name not in still:
+				refused[name] = _("{0} changed in IMS since it was checked: left as it is.").format(_doc(found[name]))
+		allowed = [name for name in allowed if name in still]
 	if allowed:
 		tool = frappe.get_doc("GST Invoice Management System")
 		tool.company, tool.company_gstin, tool.period = gst.site_company(), gstin, None
-		tool.update_action(allowed, action)
+		before = getattr(frappe.local, "ai_gst_ims_act", False)
+		frappe.local.ai_gst_ims_act = True  # logged below: the guard does not log India Compliance's page action
+		try:
+			tool.update_action(allowed, action)
+		finally:
+			frappe.local.ai_gst_ims_act = before
 	register.log("IMS", INWARD, allowed, refused=refused, message=_("IMS action {0}").format(action))
 	return {"done": allowed, "refused": refused}
+
+
+def _still(names, expect: dict) -> set[str]:
+	"""The documents among names whose IMS actions are still what expect says, locked (FOR UPDATE: the latest committed
+	values, held until the transaction ends), so the write that follows changes exactly these."""
+	conditions = []
+	for field in expect:
+		if field not in ("ims_action", "previous_ims_action"):
+			frappe.throw(_("{0} cannot be expected of an IMS document.").format(field))
+		conditions.append(f"ifnull(nullif(`{field}`, ''), 'No Action') = %({field})s")
+	return set(
+		frappe.db.sql_list(
+			f"select name from `tab{INWARD}` where name in %(names)s and {' and '.join(conditions)} for update",
+			{"names": list(names), **expect},
+		)
+	)
 
 
 def _session(gstin: str):
@@ -208,35 +243,125 @@ def _portal_error(gstin, response):
 		)
 
 
+UPLOAD_PROCESSING = "waiting for the portal to process the last upload"
+CHECK = "upload check"  # the kind of the GST Log row of a portal answer read (details)
+
+
+def upload_processing(gstin: str) -> bool:
+	"""An IMS upload of the GSTIN whose answer from the portal is not read yet, or was "still processing": India
+	Compliance refuses the next upload until it is processed (and so does the autopilot)."""
+	return any(not r.status for r in ims_guard.ic_requests(gstin).values())
+
+
+def check_uploads(gstin: str) -> dict:
+	"""Read the portal's answer to every IMS upload of the GSTIN not processed yet — India Compliance's own check, which
+	only its IMS page runs and our pages replace — and apply it as India Compliance does: processed ("P"; "PE": with
+	errors, the documents in error left waiting) → its update_previous_ims_action brings what the portal took here
+	(previous_ims_action); error ("ER") → the request is closed, nothing changed; still processing ("IP") → left as it is.
+	A status read on the portal (needs a session, like a pull); done inline, not queued, so the run that reads it sees
+	it. Each answer is a GST Log row ("still processing" once a request). Returns {"processing": bool, "checked":
+	[{"request_id", "request_type", "status", "error_report"}]}."""
+	pending = [r for r in ims_guard.ic_requests(gstin).values() if not r.status]
+	if not pending:
+		return {"processing": False, "checked": []}
+	_session(gstin)
+	from india_compliance.gst_india.api_classes.taxpayer_returns import IMSAPI
+	from india_compliance.gst_india.constants import STATUS_CODE_MAP
+	from india_compliance.gst_india.doctype.gst_invoice_management_system import (
+		gst_invoice_management_system as ic_ims,
+	)
+
+	api, checked = IMSAPI(gstin), []
+	for request in pending:
+		response = api.get_request_status(request.token) or frappe._dict()
+		_portal_error(gstin, response)
+		code = response.get("status_cd")
+		report = response.get("error_report") or None
+		if code in ("P", "PE"):
+			ic_ims.update_previous_ims_action(request.request_id, report or {})
+		if code in STATUS_CODE_MAP and code != "IP":
+			frappe.db.set_value("GSTR Action", request.name, "status", STATUS_CODE_MAP[code])
+		_log_check(gstin, request, code, report, STATUS_CODE_MAP)
+		checked.append({"request_id": request.request_id, "request_type": request.request_type, "status": code,
+						"error_report": report})  # fmt: skip
+	return {"processing": upload_processing(gstin), "checked": checked}
+
+
+def _log_check(gstin, request, code, report, names):
+	"""One GST Log row of a portal answer (the autopilot's when it reads it, a person's on the IMS page): processed,
+	error with its report, or still processing (once a request)."""
+	what = f"IMS upload {request.request_id} ({request.request_type}, sent {request.creation_time})"
+	if code in ("P", "PE", "ER"):
+		text = f"{what} {names[code].lower()} by the portal"
+		if report:
+			text += f": {frappe.as_json(report, indent=None)}"
+	else:
+		text = f"the portal is still processing {what}"
+	message = f"{gstin}: {text}"[:5000]
+	if code not in ("P", "PE", "ER") and frappe.db.exists(LOG, {"action": "IMS", "message": message}):
+		return
+	from accounts_intelligence.gst import cache
+
+	cache.bump([gstin])
+	frappe.get_doc(
+		{
+			"doctype": LOG, "action": "IMS", "result": "Failed" if code in ("PE", "ER") else "Done",
+			"reference_doctype": INWARD, "user": frappe.session.user, "documents": "[]", "document_count": 0,
+			"message": message, "source": "Autopilot" if register.by_autopilot() else None,
+			"details": frappe.as_json({"kind": CHECK, "gstin": gstin, "request_id": request.request_id,
+									   "request_type": request.request_type, "status": code, "error_report": report},
+									  indent=None),
+		}
+	).insert(ignore_permissions=True)  # fmt: skip
+
+
 def upload(gstin: str) -> dict:
 	"""Send the GSTIN's waiting IMS actions to the portal (India Compliance's save, then reset for No Action),
-	through the guards. Nothing is sent without a session."""
+	through the guards — after reading the portal's answer to the last upload (check_uploads): nothing is sent while it
+	is still being processed. Nothing is sent without a session. Returns {"message", "requests": India Compliance's
+	request ids of what was sent, "processing": bool}."""
 	_session(gstin)
+	if check_uploads(gstin)["processing"]:
+		return {
+			"message": _(
+				"The portal is still processing the last upload of {0}: nothing is sent until it has. Try again in a "
+				"few minutes."
+			).format(gstin),
+			"requests": [], "processing": True,
+		}  # fmt: skip
 	from india_compliance.gst_india.doctype.gst_invoice_management_system import InwardSupply
 
 	saves, resets = InwardSupply().get_for_save(gstin), InwardSupply().get_for_reset(gstin)
 	if not saves and not resets:
-		return {"message": _("Nothing to upload: no IMS action of {0} is waiting.").format(gstin)}
+		return {"message": _("Nothing to upload: no IMS action of {0} is waiting.").format(gstin), "requests": [],
+				"processing": False}  # fmt: skip
+	before = ims_guard.ic_requests(gstin)
 	if saves:
 		_portal_error(gstin, ims_guard.save_invoices(gstin))
 	if resets:
 		_portal_error(gstin, ims_guard.reset_invoices(gstin))
-	count = len(saves) + len(resets)
-	register.log("IMS", INWARD, [], message=f"{gstin}: {count} IMS action(s) uploaded")
+	count = len(saves) + len(resets)  # each call the portal took is logged by the guard, naming what it sent
 	return {
 		"message": _(
 			"{0} IMS action(s) of {1} sent to the portal. Download IMS in a few minutes to confirm, then "
 			"regenerate GSTR-2B."
-		).format(count, gstin)
+		).format(count, gstin),
+		"requests": [r.request_id for key, r in ims_guard.ic_requests(gstin).items() if key not in before],
+		"processing": False,
 	}
 
 
 def download(gstin: str) -> dict:
-	"""Download the GSTIN's IMS documents now and match them to bills (India Compliance's reconciler)."""
+	"""Download the GSTIN's IMS documents now and match them to bills (India Compliance's reconciler), after reading
+	the portal's answer to the last upload (check_uploads)."""
 	_session(gstin)
+	check_uploads(gstin)
 	pull._download_ims(gstin)
 	pull._reconcile_ims(gst.site_company(), gstin)
 	register.log("Pull", None, [], message=f"{gstin}: IMS downloaded and matched")
+	from accounts_intelligence.gst import autopilot
+
+	autopilot.after_download(gstin)
 	return {"message": _("IMS of {0} downloaded and matched to bills.").format(gstin)}
 
 

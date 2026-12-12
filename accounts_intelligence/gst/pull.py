@@ -15,6 +15,7 @@ and, only with a portal session valid for at least ten more minutes:
 	GSTR-1       with "Download GSTR-1 filed data" on and India Compliance's GSTR-1 API on for the GSTIN: the filed
 	             data of every filed GSTR-1 from the start period not downloaded yet, at most once a day each,
 	             then the period's books are compared with it again (gst/sales/gstr1.py)
+	autopilot    after any download step ran, the autopilot does the routine work on the new data at once (gst/autopilot.py)
 A call made with an expired session makes India Compliance wipe the saved login, so nothing that needs the
 session is called without it. Each step's failure is recorded and the next step runs; one GSTIN's failure
 never stops another's. A GSTR-2B regeneration is asked for at once and followed by a job every two minutes
@@ -133,6 +134,10 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 	register.log(
 		"Pull", None, [], message=f"{gstin}: {message}", result="Partly done" if result["errors"] else "Done"
 	)
+	if downloaded:
+		from accounts_intelligence.gst import autopilot
+
+		autopilot.after_download(gstin)  # new portal data: the routine work on it is done at once
 	return result
 
 
@@ -425,6 +430,9 @@ def poll_regenerations():
 			if code == "P":
 				_download_2b(gstin, [period])
 				_finish(gstin, period, f"GSTR-2B {period} regenerated and downloaded.")
+				from accounts_intelligence.gst import autopilot
+
+				autopilot.after_download(gstin)
 			elif code not in (None, "IP"):
 				_finish(
 					gstin, period, f"GSTR-2B {period} regeneration failed: {status.get('err_msg') or code}."

@@ -1,10 +1,9 @@
 """Other returns and credits (spec round 2, sections 2.8 and 4): goods at job workers and ITC-04 (itc04.py; J1–J3,
-area "jobwork"), input service distribution (isd.py; I1, I2, area "isd"), TDS / TCS credits received (tdstcs.py; T1,
-T2, area "tdstcs"), suppliers' compliance from GSTR-2A (suppliers.py; A1–A3, area "suppliers"), and the GSTR-2A
-downloads they read (gstr2a.py; D10).
+area "jobwork"), input service distribution (isd.py; I1, I2, area "isd"), suppliers' compliance from GSTR-2A
+(suppliers.py; A1–A3, area "suppliers"), and the GSTR-2A downloads they read (gstr2a.py; D10). TDS / TCS credits are not
+GST control's (owner, 2026-12-12: an IT & TDS system of their own carries them).
 
-An area with nothing to judge (no job work, no ISD registration or ISD credit, no TDS / TCS credit or e-commerce sale)
-lists nothing and raises nothing. A figure that comes only with GSTR-2A is None while GSTR-2A is off or not downloaded
+An area with nothing to judge (no job work, no ISD registration or ISD credit) lists nothing and raises nothing. A figure that comes only with GSTR-2A is None while GSTR-2A is off or not downloaded
 late enough to tell, never 0 and never "fine".
 """
 
@@ -13,7 +12,7 @@ from frappe.utils import flt
 from accounts_intelligence import gst
 
 HEADS = ("igst", "cgst", "sgst", "cess")
-JOBWORK, ISD, TDSTCS, SUPPLIERS = "jobwork", "isd", "tdstcs", "suppliers"
+JOBWORK, ISD, SUPPLIERS = "jobwork", "isd", "suppliers"
 
 
 def zero() -> dict:
@@ -50,18 +49,18 @@ def issue(code, gstin, period, message, action, area, **kwargs) -> dict:
 
 def issue_sources() -> list:
 	"""Each area's issue source, (gstin=None) -> [issue]."""
-	from accounts_intelligence.gst.other import isd, itc04, suppliers, tdstcs
+	from accounts_intelligence.gst.other import isd, itc04, suppliers
 
-	return [suppliers.issues, tdstcs.issues, isd.issues, itc04.issues]
+	return [suppliers.issues, isd.issues, itc04.issues]
 
 
 def close_data(gstin: str) -> dict:
-	"""What the month close reads of job work, ISD and TDS / TCS for one GSTIN: {"areas": the areas the GSTIN has
-	anything in, "issues": their issues (normalised, explanations marked)}. Nothing is worked out for an area the
-	GSTIN has nothing in."""
+	"""What the month close reads of job work and ISD for one GSTIN: {"areas": the areas the GSTIN has anything in,
+	"issues": their issues (normalised, explanations marked)}. Nothing is worked out for an area the GSTIN has nothing
+	in."""
 	from accounts_intelligence import gst
 	from accounts_intelligence.gst import issues as registry
-	from accounts_intelligence.gst.other import isd, itc04, tdstcs
+	from accounts_intelligence.gst.other import isd, itc04
 
 	if not gst.enabled():
 		return {"areas": [], "issues": []}
@@ -75,8 +74,4 @@ def close_data(gstin: str) -> dict:
 	if distribution["distributor"] or distribution["recipient"]:
 		areas.append(ISD)
 		found += isd.issues(gstin)
-	credits = tdstcs.work_out([gstin])  # worked out once for the area and the issues
-	if credits:
-		areas.append(TDSTCS)
-		found += tdstcs.issues(gstin, found=credits)
 	return {"areas": areas, "issues": registry.with_reviews([registry.normalise(i) for i in found])}

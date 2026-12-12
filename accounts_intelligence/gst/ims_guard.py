@@ -30,6 +30,7 @@ from accounts_intelligence import gst
 from accounts_intelligence.gst import periods, register, stamps
 
 IC_IMS = "india_compliance.gst_india.doctype.gst_invoice_management_system.gst_invoice_management_system"
+INWARD = "GST Inward Supply"
 GUARDED_CLASSIFICATIONS = frozenset({"B2B", "CDNR"})
 BREAKING_ACTIONS = frozenset({"Rejected", "Pending", "No Action"})
 
@@ -55,10 +56,16 @@ class LinkGuard:
 class GuardedIMS(LinkGuard, GSTInvoiceManagementSystem):
 	@frappe.whitelist()
 	def update_action(self, invoice_names, action, declared_overrides=None, *args, **kwargs):
+		names = frappe.parse_json(invoice_names) if isinstance(invoice_names, str) else invoice_names
+		names = list(names or [])
 		if gst.enabled():
-			names = frappe.parse_json(invoice_names) if isinstance(invoice_names, str) else invoice_names
-			_refuse(ims_refusals(list(names or []), action, self.get("period")), action)
-		return super().update_action(invoice_names, action, declared_overrides, *args, **kwargs)
+			_refuse(ims_refusals(names, action, self.get("period")), action)
+		result = super().update_action(invoice_names, action, declared_overrides, *args, **kwargs)
+		if gst.enabled() and names and not getattr(frappe.local, "ai_gst_ims_act", False):
+			# a decision on India Compliance's own IMS page: in the GST Log like ims.act's (the autopilot reads it as a
+			# person's: it never uploads it as its own)
+			register.log("IMS", INWARD, names, message=_("IMS action {0} (India Compliance's IMS page)").format(action))
+		return result
 
 
 class GuardedPRT(LinkGuard, PurchaseReconciliationTool):
@@ -232,22 +239,63 @@ def _ic():
 	return importlib.import_module(IC_IMS)
 
 
-def _uploaded(company_gstin, result):
-	if gst.enabled():
-		stamps.stamp(company_gstin, "last_ims_upload")
+def _sending(company_gstin: str, kind: str) -> list[str]:
+	"""The documents India Compliance's save (or reset) sends now (its own lists)."""
+	if not gst.enabled():
+		return []
+	from india_compliance.gst_india.doctype.gst_invoice_management_system import InwardSupply
+
+	rows = InwardSupply().get_for_save(company_gstin) if kind == "save" else InwardSupply().get_for_reset(company_gstin)
+	return sorted({r.name for r in rows})
+
+
+def ic_requests(company_gstin: str) -> dict[str, frappe._dict]:
+	"""India Compliance's IMS upload requests of the GSTIN ({GSTR Action name: row}): each save or reset it sent, with
+	its token, request id and — once someone read the portal's answer (ims.check_uploads) — status."""
+	parent = f"IMS-ALL-{company_gstin}"
+	if not frappe.db.exists("GST Return Log", parent):
+		return {}
+	return {
+		r.name: r
+		for r in frappe.get_all(
+			"GSTR Action",
+			filters={"parenttype": "GST Return Log", "parent": parent, "request_type": ["in", ["save", "reset"]],
+					 "token": ["is", "set"]},
+			fields=["name", "request_type", "token", "request_id", "status", "creation_time"],
+			order_by="creation_time asc, idx asc",
+		)
+	}  # fmt: skip
+
+
+def _uploaded(company_gstin, result, names=(), before=None):
+	"""After India Compliance's upload call: only an answer the portal took (no error returned: India Compliance's OTP
+	handler returns the portal's refusal instead of raising) stamps the GSTIN's last upload and logs what was sent — a
+	GST Log row naming the documents and India Compliance's request (the autopilot reads it as a person's upload of
+	them; its own it logs itself)."""
+	if not gst.enabled() or (isinstance(result, dict) and result.get("error_type")):
+		return result
+	stamps.stamp(company_gstin, "last_ims_upload")
+	if names:
+		requests = [r.request_id for key, r in ic_requests(company_gstin).items() if key not in (before or {})]
+		register.log(
+			"IMS", INWARD, list(names), message=f"{company_gstin}: {len(names)} IMS action(s) uploaded to the portal",
+			details={"kind": "upload", "gstin": company_gstin, "requests": requests},
+		)  # fmt: skip
 	return result
 
 
 @frappe.whitelist()
 def save_invoices(company_gstin: str, *args, **kwargs):
 	_guard_upload(company_gstin)
-	return _uploaded(company_gstin, _ic().save_invoices(company_gstin, *args, **kwargs))
+	names, before = _sending(company_gstin, "save"), ic_requests(company_gstin)
+	return _uploaded(company_gstin, _ic().save_invoices(company_gstin, *args, **kwargs), names, before)
 
 
 @frappe.whitelist()
 def reset_invoices(company_gstin: str, *args, **kwargs):
 	_guard_upload(company_gstin)
-	return _uploaded(company_gstin, _ic().reset_invoices(company_gstin, *args, **kwargs))
+	names, before = _sending(company_gstin, "reset"), ic_requests(company_gstin)
+	return _uploaded(company_gstin, _ic().reset_invoices(company_gstin, *args, **kwargs), names, before)
 
 
 @frappe.whitelist()
