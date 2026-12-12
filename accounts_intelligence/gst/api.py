@@ -311,9 +311,9 @@ def bill_detail(doctype: str, name: str) -> dict:
 def table4(gstin: str, period: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
-	from accounts_intelligence.gst import views
+	from accounts_intelligence.gst import breakup, views
 
-	return views.table4(gstin, period)
+	return breakup.mark_table4(views.table4(gstin, period))
 
 
 @frappe.whitelist(methods=["GET"])
@@ -602,9 +602,10 @@ def gstr3b_periods(gstin: str | None = None) -> list:
 	against filed, interest and late fee due against paid."""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.liability import gstr3b
 
-	return gstr3b.periods_list(gstin or None)
+	return breakup.mark_gstr3b(gstr3b.periods_list(gstin or None))
 
 
 @frappe.whitelist(methods=["GET"])
@@ -613,18 +614,20 @@ def gstr3b_prepare(gstin: str, period: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
 	_period_arg(period)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.liability import gstr3b
 
-	return gstr3b.prepare(gstin, period, with_warnings=True)
+	return breakup.mark_prepare(gstr3b.prepare(gstin, period, with_warnings=True))
 
 
 @frappe.whitelist(methods=["GET"])
 def credit_ledger(gstin: str) -> dict:
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
+	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.liability import ledger
 
-	return ledger.credit_ledger(gstin)
+	return breakup.mark_ledger(ledger.credit_ledger(gstin), gstin)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -849,4 +852,32 @@ def annual_csv(gstin: str, fy: str):
 	content = year.csv_content(gstin, fy)
 	frappe.response["filename"] = f"GSTR-9 {gstin} {fy_label(parse_fy(fy))}.csv"
 	frappe.response["filecontent"] = content
+	frappe.response["type"] = "download"
+
+
+# ── drill-down: the documents behind a figure (gst/breakup.py) ───────────────
+
+
+@frappe.whitelist(methods=["GET"])
+def breakup(figure: str, gstin: str | None = None, period: str | None = None, head: str | None = None,
+			extra: str | None = None) -> dict:  # fmt: skip
+	"""The documents behind one figure a GST page shows (its "drill" entry): {title, figure, gstin, period, head, source,
+	total, rows, count, truncated, rows_total, reconcile}; rows + reconcile lines = total."""
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import breakup as figures
+
+	return figures.breakup(figure, gstin or None, period or None, head or None, extra or None)
+
+
+@frappe.whitelist(methods=["GET"])
+def breakup_csv(figure: str, gstin: str | None = None, period: str | None = None, head: str | None = None,
+				extra: str | None = None):  # fmt: skip
+	"""The same breakup as a CSV file download."""
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import breakup as figures
+
+	result = figures.breakup(figure, gstin or None, period or None, head or None, extra or None)
+	name = " ".join(x for x in (result["title"], result["gstin"], result["period"]) if x)
+	frappe.response["filename"] = f"{re.sub(r'[^A-Za-z0-9 ._()-]+', ' ', name).strip()}.csv"
+	frappe.response["filecontent"] = figures.csv_content(result)
 	frappe.response["type"] = "download"
