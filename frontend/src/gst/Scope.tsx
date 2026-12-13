@@ -120,7 +120,11 @@ function GstinList({ boot, value, onPick }: { boot: Boot; value: string; onPick:
   const [why, setWhy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLUListElement>(null);
-  useEffect(() => input.current?.focus(), []);
+  // Effects return nothing: a DOM call's result (scrollIntoView now returns a Promise in Chrome) taken for a clean-up
+  // function crashes the page when the list closes.
+  useEffect(() => {
+    input.current?.focus();
+  }, []);
   const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const hay = (g: GstinRef) => `${g.location ?? ""} ${g.state} ${g.gstin} ${g.isd ? "isd" : ""}`.toLowerCase();
   // Every GSTIN first (when nothing is typed), then each by place; ISD registrations last.
@@ -130,7 +134,9 @@ function GstinList({ boot, value, onPick }: { boot: Boot; value: string; onPick:
       .filter((g) => words.every((w) => hay(g).includes(w))),
   ];
   useEffect(() => setAt(0), [text]);
-  useEffect(() => box.current?.querySelector<HTMLElement>(`[data-at="${at}"]`)?.scrollIntoView({ block: "nearest" }), [at]);
+  useEffect(() => {
+    box.current?.querySelector<HTMLElement>(`[data-at="${at}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [at]);
   const onKey = (e: ReactKeyboardEvent) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();

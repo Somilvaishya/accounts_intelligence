@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import "./index.css";
+import ErrorBoundary from "./components/ErrorBoundary";
 import GstLayout from "./gst/GstLayout";
 import { GST_ON, GST_ONLY, GST_SECTION, IS_SERVER } from "./gst/SectionSwitch";
 import Layout from "./Layout";
@@ -47,6 +48,7 @@ function Moved({ to }: { to: string }) {
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <BrowserRouter basename="/intelligence">
+      <ErrorBoundary>
       <Routes>
         {!GST_ONLY && (
           <Route element={<Layout />}>
@@ -94,6 +96,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
         )}
         {GST_ONLY && <Route path="*" element={<Navigate to="/gst" replace />} />}
       </Routes>
+      </ErrorBoundary>
     </BrowserRouter>
   </React.StrictMode>,
 );
