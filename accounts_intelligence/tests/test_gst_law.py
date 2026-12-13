@@ -62,7 +62,7 @@ class LawCase(GSTTestCase):
 
 class TestTitles(LawCase):
 	def test_every_code_has_a_title_and_is_an_issue_source(self):
-		for code in ("L7", "B1", "B2"):
+		for code in ("L7", "B1", "B2", "B3", "I3"):
 			self.assertIn(code, codes.TITLES)
 			self.assertRegex(code, api.RULE)  # explainable
 		self.assertIn(issues._law, issues.SOURCES)
@@ -342,6 +342,81 @@ class TestBlockedCreditRestOfSection17_5(LawCase):
 		self.assertIn("17(5)(i)", item["message"])
 		self.assertIn("section 74", item["message"])
 		self.assertEqual(flt(sum(item["amounts"].values())), 100)
+
+
+class TestInternalNonGstTransfers(LawCase):
+	"""B3 (audit P3-4): a document on an internal non-GST transfer account (the account roles' "Internal non-GST
+	transfer", else an account named "Internal Non GST ...") must stay within one GSTIN; one across two GSTINs carries no
+	GST on a supply between distinct persons (section 25(4), Schedule I para 2)."""
+
+	OTHER_OWN = "29AAQCA8719H1Z2"  # another registration of the company (Karnataka)
+	OUTSIDER = "24AANFA2641L1ZF"
+
+	def account(self, name, root_type):
+		abbr = frappe.get_cached_value("Company", COMPANY, "abbr")
+		parent = frappe.db.get_value("Account", {"company": COMPANY, "is_group": 1, "root_type": root_type}, "name")
+		if not frappe.db.exists("Account", f"{name} - {abbr}"):
+			frappe.get_doc({"doctype": "Account", "account_name": name, "company": COMPANY, "parent_account": parent,
+							"root_type": root_type}).insert(ignore_permissions=True)  # fmt: skip
+		return f"{name} - {abbr}"
+
+	def sale(self, account, party_gstin, taxed=False):
+		from india_compliance.gst_india.utils.tests import create_sales_invoice
+
+		doc = create_sales_invoice(do_not_save=1, is_in_state=1 if taxed else 0, rate=5000)
+		doc.items[0].income_account = account
+		doc.insert()
+		doc.submit()
+		frappe.db.set_value("Sales Invoice", doc.name, "billing_address_gstin", party_gstin)
+		return doc
+
+	def purchase(self, account, party_gstin):
+		from india_compliance.gst_india.utils.tests import create_purchase_invoice
+
+		doc = create_purchase_invoice(do_not_save=1, item_code="_Test Non Stock Item", rate=3000)
+		doc.items[0].expense_account = account
+		doc.insert()
+		doc.submit()
+		frappe.db.set_value("Purchase Invoice", doc.name, "supplier_gstin", party_gstin)
+		return doc
+
+	def test_a_non_gst_transfer_across_two_gstins_is_a_supply(self):
+		sales = self.account("Internal Non GST Sales", "Income")
+		purchases = self.account("Internal Non GST Purchase", "Expense")
+		across = self.sale(sales, self.OTHER_OWN)
+		within = self.sale(sales, COMPANY_GSTIN)
+		outsider = self.sale(sales, self.OUTSIDER)
+		taxed = self.sale(sales, self.OTHER_OWN, taxed=True)  # carries GST: a branch transfer done right
+		received = self.purchase(purchases, self.OTHER_OWN)
+		found = {i["reference_name"]: i for i in self.found("B3")}
+		self.assertEqual(set(found), {across.name, outsider.name, received.name})
+		for doc in (within, taxed):
+			self.assertNotIn(doc.name, found)
+		item = found[across.name]
+		self.assertEqual((item["severity"], item["area"], item["reference_doctype"]), ("amber", "sales", "Sales Invoice"))
+		self.assertEqual(item["period"], this_period())
+		self.assertIn(self.OTHER_OWN, item["message"])
+		self.assertIn("25(4)", item["message"])
+		self.assertIn("Schedule I", item["message"])
+		self.assertIn("₹5,000.00", item["message"])
+		self.assertEqual(item["value"], 5000)
+		self.assertIn("not one of the company's", found[outsider.name]["message"])
+		self.assertEqual((found[received.name]["area"], found[received.name]["reference_doctype"]), ("itc", "Purchase Invoice"))
+
+	def test_the_account_roles_name_the_accounts(self):
+		from accounts_intelligence.gst import account_roles
+
+		mapped = self.account("AI Stock Transfer Out", "Income")
+		self.account("Internal Non GST Sales", "Income")
+		frappe.db.delete(account_roles.DOCTYPE, {"parent": gst.SETTINGS})
+		frappe.get_doc({"doctype": account_roles.DOCTYPE, "parent": gst.SETTINGS, "parenttype": gst.SETTINGS,
+						"parentfield": account_roles.FIELD, "gstin": COMPANY_GSTIN, "role": account_roles.INTERNAL,
+						"tax_head": "All", "account": mapped, "idx": 1}).db_insert()  # fmt: skip
+		by_role = self.sale(mapped, self.OTHER_OWN)
+		by_name = self.sale(self.account("Internal Non GST Sales", "Income"), self.OTHER_OWN)
+		found = {i["reference_name"] for i in self.found("B3")}
+		self.assertIn(by_role.name, found)
+		self.assertNotIn(by_name.name, found)  # once roles are mapped, they say which accounts are internal
 
 
 class TestBlockedCreditBySupplier(LawCase):

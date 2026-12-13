@@ -49,7 +49,15 @@ B2  A supplier credit note in IMS still No Action or Pending whose GSTR-2B / GST
     its deemed acceptance) takes its tax off the ITC; the amount is that exposure. One in a GSTR-2B whose GSTR-3B is
     filed was deemed accepted with it: nothing is left to decide. One in IMS only (kept out of GSTR-2B) counts in
     the first period from its own whose GSTR-3B is not filed. Amber.
+B3  Internal non-GST transfers (audit P3-4): a Sales / Purchase Invoice, Delivery Note or Purchase Receipt posted to an
+    internal non-GST transfer account (the account roles' "Internal non-GST transfer" rows of any GSTIN once one is
+    mapped, else the ledger accounts named "Internal Non GST ...") must stay within one GSTIN. One whose party GSTIN is
+    another — another registration of the company (distinct persons, s.25(4): a supply even without consideration,
+    Schedule I para 2) or another PAN's — with no GST on it is amber, with its value on the account. One that carries GST
+    is a branch transfer done right and is left out.
 L3  interest due more than paid (liability/interest.py) already: red once a later return is filed without it.
+I3  (other/isd.py) common input services received at a regular GSTIN from 1-4-2025, not through the ISD: amber, in
+    LAW_CODES so Needs you counts it with the law checks.
 """
 
 import re
@@ -64,9 +72,10 @@ HEADS = ("igst", "cgst", "sgst", "cess")
 THRESHOLD = 5_000_000  # ₹50 lakh of taxable supplies in a month
 CASH_SHARE = 0.01
 EXEMPT, NOT_EXEMPT, NOT_KNOWN = "Exempt", "Not exempt", "Not known"
-LAW_CODES = ("L3", "L7", "B1", "B2")
+LAW_CODES = ("L3", "L7", "B1", "B2", "B3", "I3")
 LABELS = {"L3": "interest unpaid", "L7": "Rule 86B cash payment", "B1": "Section 17(5) blocked credit",
-		  "B2": "supplier credit notes pending in IMS"}  # fmt: skip
+		  "B2": "supplier credit notes pending in IMS", "B3": "non-GST transfers between two GSTINs",
+		  "I3": "common services not through the ISD"}  # fmt: skip
 GSTIN_DOCTYPE, GSTIN_FIELD = "Accounts Intelligence GST Rule 86B", "gst_rule_86b_gstins"
 # (HSN / SAC prefix, what it is, the clause, needs a fixed-asset line), by India Compliance's GST HSN Code list
 BLOCKED = (
@@ -158,13 +167,13 @@ def _issue(code, gstin, period, message, action, **kwargs) -> dict:
 
 
 def issues(gstin: str | None = None) -> list[dict]:
-	"""L7, B1 and B2 of the company's GSTINs (or one)."""
+	"""L7, B1, B2 and B3 of the company's GSTINs (or one)."""
 	if not gst.enabled():
 		return []
 	gstins = gst.return_gstins(gstin)
 	if not gstins:
 		return []
-	return rule_86b(gstins) + blocked_credit(gstins) + credit_notes(gstins)
+	return rule_86b(gstins) + blocked_credit(gstins) + credit_notes(gstins) + internal_transfers(gstins)
 
 
 # ── Rule 86B ────────────────────────────────────────────────────────────────
@@ -654,6 +663,97 @@ def _portal_blocked(gstins, known) -> list[dict]:
 			severity="amber", area="itc", reference_doctype=compare.INWARD, reference_name=d.name, document=d.bill_no,
 			amounts=amounts,
 		))  # fmt: skip
+	return out
+
+
+# ── internal non-GST transfers (P3-4) ───────────────────────────────────────
+
+INTERNAL_NAME = re.compile(r"\binternal non ?gst\b")
+# (doctype, party GSTIN field, party name field, area): the documents an internal transfer account is posted by
+INTERNAL_DOCTYPES = (
+	("Sales Invoice", "billing_address_gstin", "customer_name", "sales"),
+	("Delivery Note", "billing_address_gstin", "customer_name", "sales"),
+	("Purchase Invoice", "supplier_gstin", "supplier_name", "itc"),
+	("Purchase Receipt", "supplier_gstin", "supplier_name", "itc"),
+)
+
+
+def internal_accounts(company) -> set:
+	"""The company's internal non-GST transfer accounts: those of the account roles (Internal non-GST transfer, any
+	GSTIN) once any is mapped, else its ledger accounts named "Internal Non GST ..." (punctuation read as spaces)."""
+	from accounts_intelligence.gst import account_roles
+
+	mapped = {r.account for r in account_roles.rows() if r.role == account_roles.INTERNAL and r.account}
+	if mapped:
+		return mapped
+	return {a.name for a in frappe.get_all("Account", filters={"company": company, "is_group": 0},
+											fields=["name", "account_name"])
+			if INTERNAL_NAME.search(" ".join(re.sub(r"[^0-9a-z]+", " ", (a.account_name or "").lower()).split()))}  # fmt: skip
+
+
+def internal_transfers(gstins) -> list[dict]:
+	"""B3: a document posted to an internal non-GST transfer account whose party GSTIN is not its own company GSTIN,
+	carrying no GST. Two GSTINs of the company are distinct persons (section 25(4)): a transfer between them is a supply
+	even without consideration (Schedule I para 2), on a tax invoice with GST, and one to a GSTIN of another PAN is a sale.
+	Amber; the document's value on the account is given (value), the tax it needed is not worked out here."""
+	company = gst.site_company()
+	accounts = internal_accounts(company)
+	if not accounts or not gstins:
+		return []
+	start = periods.to_date(gst.start_period())
+	own = set(gst.company_gstins(company))
+	out = []
+	for doctype, party_field, name_field, area in INTERNAL_DOCTYPES:
+		meta = frappe.get_meta(doctype)
+		if not (meta.has_field("company_gstin") and meta.has_field(party_field)):
+			continue
+		item = f"{doctype} Item"
+		taxed = " + ".join(f"ifnull(item.{f}, 0)" for f in ("igst_amount", "cgst_amount", "sgst_amount", "cess_amount")
+						   if frappe.get_meta(item).has_field(f)) or "0"  # fmt: skip
+		for row in frappe.db.sql(
+			f"""
+			select doc.name, doc.posting_date, doc.company_gstin, doc.{party_field} as party_gstin,
+				doc.{name_field} as party_name, gl.account, gl.value,
+				(select sum({taxed}) from `tab{item}` item where item.parent = doc.name and item.parenttype = %(doctype)s)
+					as tax
+			from `tab{doctype}` doc
+			join (select voucher_no, min(account) as account, abs(sum(debit - credit)) as value from `tabGL Entry`
+				  where company = %(company)s and voucher_type = %(doctype)s and is_cancelled = 0
+					and account in %(accounts)s and posting_date >= %(start)s
+				  group by voucher_no) gl on gl.voucher_no = doc.name
+			where doc.docstatus = 1 and doc.company_gstin in %(gstins)s
+				and ifnull(doc.{party_field}, '') != '' and doc.{party_field} != doc.company_gstin
+			order by doc.posting_date, doc.name
+			""",
+			{"company": company, "doctype": doctype, "accounts": list(accounts), "start": start, "gstins": list(gstins)},
+			as_dict=True,
+		):  # fmt: skip
+			if abs(flt(row.tax)) >= 0.005:
+				continue  # GST charged: a branch transfer done right, whatever the account
+			party = (row.party_gstin or "").strip().upper()
+			value = flt(row.value, 2)
+			whose = (f"{party}, another registration of the company" if party in own
+					 else f"{party} ({row.party_name or 'the party'}), not one of the company's GSTINs")  # fmt: skip
+			outward = area == "sales"
+			message = (
+				f"{doctype} {row.name} is posted to {row.account} (internal, non-GST) for {gst.money(value)} from "
+				f"{row.company_gstin if outward else party} to {party if outward else row.company_gstin}, with no GST: the "
+				f"other side is {whose}. "
+				+ ("Two GSTINs of the company are distinct persons (section 25(4)): a transfer between them is a supply "
+				   "even without consideration (Schedule I, para 2) and needs a tax invoice with GST."
+				   if party in own else "A supply to another person needs GST.")
+			)  # fmt: skip
+			action = (
+				"Issue it as a taxable transfer (a tax invoice with GST, valued under rule 28) and report it in GSTR-1; "
+				"the receiving GSTIN books the bill and claims the credit. Keep the internal non-GST accounts for "
+				"documents within one GSTIN."
+				if outward else
+				f"Ask {party} for a tax invoice with GST and book this as a purchase with GST (credit claimable); the "
+				"internal non-GST accounts are for documents within one GSTIN."
+			)  # fmt: skip
+			out.append(_issue("B3", row.company_gstin, periods.period_of(row.posting_date), message, action,
+							  severity="amber", area=area, reference_doctype=doctype, reference_name=row.name,
+							  document=row.name, value=value, party_gstin=party))  # fmt: skip
 	return out
 
 
