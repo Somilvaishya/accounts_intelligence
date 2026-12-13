@@ -14,6 +14,9 @@ import OtpDialog from "./OtpDialog";
 import { Dialog } from "./ui";
 import { WalkTable, isNil, lineSign, pickDrill, shownHeads, walkSum, type WalkRow } from "./Walk";
 
+/** Setup items shown before "+N more". */
+const SETUP_SHOWN = 3;
+
 // Setup checklist --------------------------------------------------------------------------------------------------
 /** "Finish setting up": the items not done (of the GSTIN shown, and the company's own), each with its one action or
  * link. Nothing shows when all is done, or on a server that has no checklist. */
@@ -25,7 +28,7 @@ export function SetupCard({ shell }: { shell: GstShell }) {
   const items = (Array.isArray(loaded.data) ? loaded.data : [])
     .filter((i) => !i.done && (!shell.gstin || !i.gstin || i.gstin === shell.gstin));
   if (!items.length) return null;
-  const shown = all ? items : items.slice(0, 4);
+  const shown = all ? items : items.slice(0, SETUP_SHOWN);
   const canAct = !!shell.boot?.can_act;
   const place = (g: string | null) => (g ? gstinPlace(shell.boot?.gstins.find((x) => x.gstin === g)) || g : "");
   const act = (item: SetupItem) => {
@@ -69,10 +72,10 @@ export function SetupCard({ shell }: { shell: GstShell }) {
           );
         })}
       </ul>
-      {items.length > 4 && (
+      {items.length > SETUP_SHOWN && (
         <button type="button" className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken" aria-expanded={all}
           onClick={() => setAll(!all)}>
-          {all ? "Show fewer" : `+${count(items.length - 4)} more`}
+          {all ? "Show fewer" : `+${count(items.length - SETUP_SHOWN)} more`}
         </button>
       )}
       {ask?.action && (

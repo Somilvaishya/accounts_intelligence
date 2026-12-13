@@ -1,10 +1,11 @@
-// GST Home (the Dashboard), one calm column, for the GSTIN and the last month of the period chosen in the top bar: the
-// compliance calendar first (gst/Calendar.tsx: what is due now, the next dates, every duty by cycle); then is GST in
-// order (one line); what is left to set up; a notice or application due; where the period stands (GSTR-2B, IMS not
-// pushed, GSTR-3B, due date); alerts; where the ITC stands in six buckets, each opening Compare filtered; the few things that need a
-// person (one button each); what autopilot did today; and the books (ERP) against the GST portal and IMS, the
-// purchases line with the walk from posting month to claim month. Every figure opens its documents. When Home cannot load (an error, a timeout) it says so with Retry, and below, labelled
-// as such, the older summary: the verdict, the next actions and the bill tiles.
+// GST Home (the Dashboard), one calm column, for the GSTIN and the last month of the period chosen in the top bar, what
+// needs doing first: Now (the duty due soonest, gst/Calendar.tsx); is GST in order (one line); where the period stands
+// (GSTR-2B, IMS not pushed, GSTR-3B, due date) with its alerts and a notice or application due; the few things that need
+// a person (one button each) and what autopilot did today; where the ITC stands in six buckets, each opening Compare
+// filtered. Then the compliance calendar as of today (only what needs action), what is left to set up, and the books
+// (ERP) against the GST portal and IMS, the purchases line with the walk from posting month to claim month. Every figure
+// opens its documents. When Home cannot load (an error, a timeout) it says so with Retry, and below, labelled as such,
+// the older summary: the verdict, the next actions and the bill tiles.
 import { useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import Icon from "../../components/Icon";
@@ -17,7 +18,7 @@ import {
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { AutopilotLine, AutopilotLoader, RunAutopilotText, runOutcome } from "../../gst/Autopilot";
-import Calendar from "../../gst/Calendar";
+import Calendar, { CalendarNow } from "../../gst/Calendar";
 import { Figure, drillOf } from "../../gst/Breakup";
 import { useGstLoad } from "../../gst/fresh";
 import { PAGE_LABEL, count, humanize, periodLabel, rupees, taxOf, type Tone } from "../../gst/format";
@@ -53,24 +54,31 @@ export default function Home() {
       <PageHead title="Dashboard" month={data?.period ?? period ?? null}
         caption={<>{boot.company}{data?.period ? <> · {periodLabel(data.period)}</> : null} · ERP against the GST portal and IMS</>} />
 
-      <Calendar shell={shell} gstin={gstin} />
+      {/* Easiness: what needs doing first (Now, the verdict, the period and its alerts, Needs you, the ITC), then the
+          calendar, setup and the comparison. */}
+      <CalendarNow shell={shell} gstin={gstin} />
 
       {fallback && <HomeError error={loaded.error!} retrying={loaded.loading} onRetry={() => loaded.reload("load")} />}
       {data && <VerdictView verdict={data.verdict} shell={shell} loading={loaded.loading} compact />}
       {!data && !fallback && <div className="card px-4 py-3 text-sm text-ink-3">Checking whether GST is in order…</div>}
-      <CasesLine shell={shell} />
-      <SetupCard shell={shell} />
 
       {data && (
         <div className={`space-y-4 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
           {data.note && <p className="text-sm text-amber-700 dark:text-amber-400">{humanize(data.note)}</p>}
           <Strip header={data.header} period={data.period} />
           {(data.alerts ?? []).map((a) => <AlertBanner key={a.key} alert={a} shell={shell} />)}
-          {!!data.buckets?.length && <Buckets shell={shell} buckets={data.buckets} scope={data.header?.scope_label || data.buckets[0]?.note || periodLabel(data.period)} />}
+          <CasesLine shell={shell} />
           <NeedsYouCard shell={shell} items={data.needs_you ?? []} showGstin={!gstin && boot.gstins.length > 1} autopilotOn={data.autopilot?.on ?? null} />
           {data.autopilot && <AutopilotLine shell={shell} boot={boot} status={data.autopilot} gstin={gstin} />}
-          {!!data.compare?.length && <CompareCard shell={shell} rows={data.compare} period={data.period} />}
+          {!!data.buckets?.length && <Buckets shell={shell} buckets={data.buckets} scope={data.header?.scope_label || data.buckets[0]?.note || periodLabel(data.period)} />}
         </div>
+      )}
+      {!data && <CasesLine shell={shell} />}
+
+      <Calendar shell={shell} gstin={gstin} />
+      <SetupCard shell={shell} />
+      {data && !!data.compare?.length && (
+        <div className={`transition-opacity ${loaded.loading ? "opacity-60" : ""}`}><CompareCard shell={shell} rows={data.compare} period={data.period} /></div>
       )}
       {fallback && (
         <section className="space-y-4" aria-labelledby="fallback-title">
