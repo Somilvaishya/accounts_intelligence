@@ -17,7 +17,7 @@ import {
 import { useGstLoad } from "../../gst/fresh";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodeTag, CodedText, PullsOff } from "../../gst/hints";
-import { Badge, GstinPicker, PageHead } from "../../gst/ui";
+import { Badge, PageHead } from "../../gst/ui";
 
 type Show = "" | "current" | "earlier" | "amber" | "explained";
 /** The chips count every item they hold, amber and explained included; the Overview's red tiles count unexplained red
@@ -111,7 +111,7 @@ export default function Issues() {
 
   return (
     <div className="space-y-5">
-      <PageHead title="Issues" caption={<>Every period from {periodLabel(boot.start_period)} · {count(open("current"))} red in open periods, {count(open("earlier"))} in filed periods, {count(dataItems.length)} missing data</>}
+      <PageHead title="Issues" every caption={<>Every period from {periodLabel(boot.start_period)} · {count(open("current"))} red in open periods, {count(open("earlier"))} in filed periods, {count(dataItems.length)} missing data</>}
         shown={loaded.data && (area || show || rule || text) ? [(showItc ? inArea.length : 0) + (showData ? shownData.length : 0), items.length + dataItems.length] : null}
         filters={[
           !!area && { key: "area", label: <>Area: {AREA_LABEL[area] ?? area}</>, params: ["area"], title: "Every area" },
@@ -119,7 +119,6 @@ export default function Issues() {
           !!rule && { key: "rule", label: <>{rule} · {codeTitle(rule) || "rule"}</>, params: ["rule", "code"], title: "Every rule" },
           !!text && { key: "q", label: <>Search: {search.trim()}</>, params: ["q"], title: "No search" },
         ]}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
 
       <div className="space-y-3">

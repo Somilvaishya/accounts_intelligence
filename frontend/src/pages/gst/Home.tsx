@@ -1,8 +1,9 @@
-// GST Home (the Dashboard), one calm column: the compliance calendar first (gst/Calendar.tsx: what is due now, the next
-// dates, every duty by cycle); then is GST in order (one line); where the period stands (GSTR-2B, IMS not pushed, GSTR-3B,
-// due date); alerts; where the ITC stands in six buckets, each opening Compare filtered; the few things that need a
-// person (one button each); what autopilot did today; and the books (ERP) against the GST portal and IMS. Every
-// figure opens its documents. When Home cannot load (an error, a timeout) it says so with Retry, and below, labelled
+// GST Home (the Dashboard), one calm column, for the GSTIN and the last month of the period chosen in the top bar: the
+// compliance calendar first (gst/Calendar.tsx: what is due now, the next dates, every duty by cycle); then is GST in
+// order (one line); what is left to set up; a notice or application due; where the period stands (GSTR-2B, IMS not
+// pushed, GSTR-3B, due date); alerts; where the ITC stands in six buckets, each opening Compare filtered; the few things that need a
+// person (one button each); what autopilot did today; and the books (ERP) against the GST portal and IMS, the
+// purchases line with the walk from posting month to claim month. Every figure opens its documents. When Home cannot load (an error, a timeout) it says so with Retry, and below, labelled
 // as such, the older summary: the verdict, the next actions and the bill tiles.
 import { useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -23,7 +24,8 @@ import { PAGE_LABEL, count, humanize, periodLabel, rupees, taxOf, type Tone } fr
 import { useGst, type GstShell, type Notice } from "../../gst/GstLayout";
 import { CodedText } from "../../gst/hints";
 import OtpDialog from "../../gst/OtpDialog";
-import { Badge, GstinPicker, PageHead } from "../../gst/ui";
+import { CasesLine, ItcBridgeDialog, SetupCard } from "../../gst/HomeCards";
+import { Badge, PageHead } from "../../gst/ui";
 import Verdict, { VerdictView } from "../../gst/Verdict";
 import { unclaimedParts } from "./Overview";
 
@@ -37,9 +39,9 @@ const STATE: Record<string, [Tone, string]> = {
 export default function Home() {
   const shell = useGst();
   const boot = readyBoot(shell);
-  const { gstin, range } = shell;
-  // Home is of one period: a single month of the shared range, else the server's open period.
-  const period = range.from && range.from === range.to ? range.from : undefined;
+  const { gstin } = shell;
+  // Home is of one month: the last of the period chosen in the top bar, else the server's open period.
+  const period = shell.month;
   const loaded = useGstLoad(() => whenBoot(shell, () => getHome(gstin || undefined, period)), `${gstin}|${period}|${shell.version}|${!!boot}`);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
@@ -48,16 +50,16 @@ export default function Home() {
 
   return (
     <div className="space-y-4">
-      <PageHead title="Dashboard" range={!!period}
-        caption={<>{boot.company}{data?.period ? <> · {periodLabel(data.period)}</> : null} · ERP against the GST portal and IMS</>}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
-      </PageHead>
+      <PageHead title="Dashboard" month={data?.period ?? period ?? null}
+        caption={<>{boot.company}{data?.period ? <> · {periodLabel(data.period)}</> : null} · ERP against the GST portal and IMS</>} />
 
       <Calendar shell={shell} gstin={gstin} />
 
       {fallback && <HomeError error={loaded.error!} retrying={loaded.loading} onRetry={() => loaded.reload("load")} />}
       {data && <VerdictView verdict={data.verdict} shell={shell} loading={loaded.loading} compact />}
       {!data && !fallback && <div className="card px-4 py-3 text-sm text-ink-3">Checking whether GST is in order…</div>}
+      <CasesLine shell={shell} />
+      <SetupCard shell={shell} />
 
       {data && (
         <div className={`space-y-4 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
@@ -244,6 +246,14 @@ function NoteDetail({ r }: { r: HomeCompareRow }) {
 function CompareCard({ shell, rows, period }: { shell: GstShell; rows: HomeCompareRow[]; period: string }) {
   const navigate = useNavigate();
   const [opened, setOpened] = useState<Set<string>>(new Set());
+  const [bridge, setBridge] = useState(false);
+  // The purchases line: why the ITC of the month's bills is not the ITC claimed in its return.
+  const bridgeLink = (r: HomeCompareRow) => r.key === "purchases" && (
+    <button type="button" className="mt-0.5 block text-left text-xs font-medium text-accent hover:underline"
+      onClick={(e) => { e.stopPropagation(); setBridge(true); }}>
+      Why posting month ≠ claim month
+    </button>
+  );
   const toggle = (k: string) => setOpened((o) => {
     const n = new Set(o);
     if (n.has(k)) n.delete(k);
@@ -294,6 +304,7 @@ function CompareCard({ shell, rows, period }: { shell: GstShell; rows: HomeCompa
                   <td className="max-w-[22rem] px-4 py-2.5">
                     <Link to={target(r)} className="font-medium hover:text-accent" onClick={(e) => e.stopPropagation()}>{humanize(r.label)}</Link>
                     <NoteLine r={r} open={opened.has(r.key)} onToggle={() => toggle(r.key)} />
+                    {bridgeLink(r)}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{figure(r, "erp", "ERP")}</td>
                   <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{figure(r, "portal", "GST portal")}</td>
@@ -317,6 +328,7 @@ function CompareCard({ shell, rows, period }: { shell: GstShell; rows: HomeCompa
                   {state(r)}
                 </div>
                 <NoteLine r={r} open={opened.has(r.key)} onToggle={() => toggle(r.key)} wrap />
+                {bridgeLink(r)}
                 {opened.has(r.key) && <div className="mt-1.5" onClick={(e) => e.stopPropagation()}><NoteDetail r={r} /></div>}
                 <dl className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
                   {([["erp", "ERP"], ["portal", "GST portal"], ["ims", "IMS"], ["gap", "Gap"]] as const).map(([f, label]) => (
@@ -331,6 +343,7 @@ function CompareCard({ shell, rows, period }: { shell: GstShell; rows: HomeCompa
           </ul>
         </>
       )}
+      {bridge && <ItcBridgeDialog shell={shell} period={period} onClose={() => setBridge(false)} />}
     </section>
   );
 }

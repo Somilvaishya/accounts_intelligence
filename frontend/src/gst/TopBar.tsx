@@ -1,6 +1,7 @@
 // The GST section's top bar: brand, company, help and theme on the first row; the tabs of nav.ts on the second, each
 // with the open work waiting there (a badge from the compliance calendar: red when something there is overdue). A tab
-// with pages opens a menu; on a phone the tabs scroll sideways.
+// with pages opens a menu; on a phone the tabs scroll sideways. Beside the brand, the GSTIN and the period every page
+// reads (Scope.tsx).
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation, useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
@@ -26,8 +27,10 @@ function badges(calendar: ComplianceCalendar | undefined | null): Record<string,
   return out;
 }
 
-export default function TopBar({ boot, calendar, query, home, user, onHelp, themeButton }: {
+/** `scope`: the GSTIN and period selectors (Scope.tsx), beside the brand on a wide screen, on their own row on a phone. */
+export default function TopBar({ boot, calendar, query, home, user, onHelp, themeButton, scope }: {
   boot?: Boot; calendar?: ComplianceCalendar; query: string; home: string; user: string; onHelp: () => void; themeButton: ReactNode;
+  scope?: ReactNode;
 }) {
   const companyPages = !IS_SERVER || !!boot?.gstins.length;
   const tabs = NAV.filter((t) => (t.serverOnly ? IS_SERVER : t.companyOnly ? companyPages : true));
@@ -39,17 +42,14 @@ export default function TopBar({ boot, calendar, query, home, user, onHelp, them
         <div className="flex min-w-0 items-center gap-3">
           <Link to={`${IS_SERVER ? "/gst/group" : home}${query}`} className="flex shrink-0 items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent text-white"><Icon name="receipt" className="h-4 w-4" /></span>
-            <span className="hidden leading-tight sm:block">
+            <span className={`hidden leading-tight ${scope ? "xl:block" : "sm:block"}`}
+              title={boot ? `${boot.company ?? "Company not set"} · ${boot.gstins.length} ${boot.gstins.length === 1 ? "GSTIN" : "GSTINs"} · portal pulls ${pullsOn(boot) ? "on" : "off"}` : undefined}>
               <span className="block text-sm font-semibold">Accounts Intelligence</span>
-              <span className="caps block">GST</span>
+              <span className="caps block max-w-[12rem] truncate">GST{boot?.company ? ` · ${boot.company}` : ""}</span>
             </span>
           </Link>
           {BOTH_SECTIONS && <SectionSwitch />}
-          {boot && (
-            <span className="hidden min-w-0 truncate text-xs text-ink-3 lg:block">
-              {boot.company ?? "Company not set"} · {boot.gstins.length} {boot.gstins.length === 1 ? "GSTIN" : "GSTINs"} · portal pulls {pullsOn(boot) ? "on" : "off"}
-            </span>
-          )}
+          {scope && <div className="hidden min-w-0 items-center gap-2 md:flex" role="group" aria-label="GSTIN and period">{scope}</div>}
         </div>
         <div className="flex items-center gap-1.5">
           <button type="button" className="btn h-8 px-2.5" onClick={onHelp} title="The GST year, each duty explained, and a glossary">
@@ -69,6 +69,9 @@ export default function TopBar({ boot, calendar, query, home, user, onHelp, them
           )}
         </div>
       </div>
+      {scope && (
+        <div className="mx-auto flex max-w-[1600px] items-center gap-2 px-4 pb-2 md:hidden" role="group" aria-label="GSTIN and period">{scope}</div>
+      )}
       <nav className="mx-auto flex max-w-[1600px] items-center gap-0.5 overflow-x-auto px-3 pb-1.5 lg:px-5" aria-label="GST pages">
         {tabs.map((tab) => <TabButton key={tab.key} tab={tab} home={home} query={query} badge={open[tab.key]} />)}
       </nav>

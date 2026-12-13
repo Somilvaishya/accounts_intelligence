@@ -34,7 +34,7 @@ export const NAV: NavTab[] = [
     key: "purchases", label: "Purchases", icon: "inbox", companyOnly: true,
     duties: ["close.matched", "close.ims", "close.claims", "itc_16_4"],
     pages: [
-      { label: "Compare purchases", path: "/gst/compare", params: { tab: "purchases" }, hint: "Books vs GSTR-2B vs IMS, gaps first" },
+      { label: "Compare purchases", path: "/gst/compare", params: { tab: "purchases" }, hint: "Books vs GSTR-2B (or 2A) vs IMS, gaps first; by type" },
       { label: "IMS", path: "/gst/ims", hint: "Accept, reject or keep pending; upload" },
       { label: "Claims", path: "/gst/claims", hint: "ITC claimed, ready, stuck, missed" },
       { label: "Suppliers", path: "/gst/suppliers", hint: "Supplier-wise gaps and follow-up email" },
@@ -44,7 +44,8 @@ export const NAV: NavTab[] = [
     key: "sales", label: "Sales", icon: "receipt", companyOnly: true,
     duties: ["close.sales", "close.gstr1"],
     pages: [
-      { label: "Compare sales", path: "/gst/compare", params: { tab: "sales" }, hint: "Books vs filed GSTR-1" },
+      { label: "Compare sales", path: "/gst/compare", params: { tab: "sales" }, hint: "Books vs filed GSTR-1; by type" },
+      { label: "Branch transfers", path: "/gst/compare", params: { tab: "transfers" }, hint: "Invoices between own GSTINs vs bills booked" },
       { label: "GSTR-1", path: "/gst/gstr1", hint: "Filed GSTR-1 against the books, by period" },
       { label: "Invoices & HSN", path: "/gst/sales", hint: "E-invoice, e-way bill and HSN checks" },
     ],
@@ -54,6 +55,7 @@ export const NAV: NavTab[] = [
     duties: ["close.filed", "close.tieout", "earlier"],
     pages: [
       { label: "GSTR-3B", path: "/gst/gstr3b", hint: "Figures to file, and the filed return tied out" },
+      { label: "Reconciliations", path: "/gst/reconciliations", hint: "Statements walked to the difference nothing explains" },
       { label: "Month close", path: "/gst/close", hint: "One period, step by step" },
       { label: "Credit ledger", path: "/gst/ledger", hint: "Credit in, used and closing, against the books" },
     ],
@@ -64,8 +66,9 @@ export const NAV: NavTab[] = [
   { key: "portal", label: "Portal data", icon: "cloud", path: "/gst/portal", duties: ["close.portal"], companyOnly: true },
   {
     key: "more", label: "More", icon: "more", companyOnly: true,
-    duties: ["close.others", "itc04"],
+    duties: ["close.others", "itc04", "case"],
     pages: [
+      { label: "Notices & applications", path: "/gst/cases", hint: "Notices, orders and applications: due dates, demand, paid" },
       { label: "Issues", path: "/gst/issues", hint: "Every check that is not fine, by area" },
       { label: "Job work (ITC-04)", path: "/gst/jobwork", hint: "Goods sent to job workers and back" },
       { label: "ISD", path: "/gst/isd", hint: "Input Service Distributor credit" },

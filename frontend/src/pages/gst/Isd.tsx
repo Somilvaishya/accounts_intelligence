@@ -9,7 +9,7 @@ import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { useGstLoad } from "../../gst/fresh";
 import { HEAD_LABEL, addHeads, amount, byPeriod, humanize, periodLabel, taxOf, zeroHeads } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
-import { GstinPicker, PageHead, usePeriodFilter, periodChip } from "../../gst/ui";
+import { PageHead, usePeriodFilter, periodChip } from "../../gst/ui";
 
 export default function Isd() {
   const shell = useGst();
@@ -32,7 +32,6 @@ export default function Isd() {
       <PageHead title="ISD" caption="Input service distributor credit: distributed in the period it is received, and booked where an ISD gives it."
         range filters={[periodChip(only)]}
         shown={d && only.active ? [distributor.length + recipient.length, d.distributor.length + d.recipient.length] : null}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
       {!loaded.error && !d && <Message>Loading…</Message>}

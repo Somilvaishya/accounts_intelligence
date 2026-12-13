@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { HEADS, ROWS_4A, ROWS_4B, getTable4, type DrillRef, type Heads, type ReadyBoot, type Table4 } from "./api";
 import { Figure, drillOf } from "./Breakup";
 import { useGstLoad } from "./fresh";
-import { HEAD_LABEL, PERIOD_TONE, periodStatusLabel, addHeads, amount, periodLabel, periodsBetween, rupees, taxOf, zeroHeads } from "./format";
+import { HEAD_LABEL, PERIOD_TONE, periodStatusLabel, addHeads, amount, gstinPlace, periodLabel, periodsBetween, rupees, taxOf, zeroHeads } from "./format";
 import type { GstShell } from "./GstLayout";
 import { Badge } from "./ui";
 
@@ -48,13 +48,15 @@ export function table4Lines(t: Table4, view: View): Line[] {
   return lines;
 }
 
-/** `initial`: the period to show first, such as the one a Claims link narrows to. */
+/** `initial`: the period to show, such as the one a Claims link narrows to, else the last month of the period chosen in
+ * the top bar. The panel's own month and GSTIN are a sub-choice: they start from the top bar's and follow it when it
+ * changes. */
 export default function Table4Panel({ shell, boot, initial }: { shell: GstShell; boot: ReadyBoot; initial?: string }) {
-  const [gstin, setGstin] = useState(shell.gstin || boot.gstins[0]?.gstin || "");
-  const [period, setPeriod] = useState(initial || boot.latest_period);
-  useEffect(() => {
-    if (initial) setPeriod(initial);
-  }, [initial]);
+  const regular = boot.gstins.filter((g) => !g.isd);
+  const [gstin, setGstin] = useState(shell.gstin || regular[0]?.gstin || "");
+  const start = initial || boot.latest_period;
+  const [period, setPeriod] = useState(start);
+  useEffect(() => setPeriod(start), [start]);
   const [view, setView] = useState<View>("books");
   useEffect(() => {
     if (shell.gstin) setGstin(shell.gstin);
@@ -77,9 +79,9 @@ export default function Table4Panel({ shell, boot, initial }: { shell: GstShell;
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {!shell.gstin && boot.gstins.length > 1 && (
+          {!shell.gstin && regular.length > 1 && (
             <select className="field" value={gstin} onChange={(e) => setGstin(e.target.value)} aria-label="GSTIN for Table 4">
-              {boot.gstins.map((g) => <option key={g.gstin} value={g.gstin}>{g.state} · {g.gstin}</option>)}
+              {regular.map((g) => <option key={g.gstin} value={g.gstin}>{gstinPlace(g)} · {g.gstin}</option>)}
             </select>
           )}
           <select className="field" value={period} onChange={(e) => setPeriod(e.target.value)} aria-label="GSTR-3B period">

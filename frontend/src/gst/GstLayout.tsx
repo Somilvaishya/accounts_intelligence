@@ -1,20 +1,22 @@
-// The GST section's frame: its top bar (TopBar.tsx: tabs from nav.ts), the help guide (a "What to do here" strip on
+// The GST section's frame: its top bar (TopBar.tsx: tabs from nav.ts, and the GSTIN and period every page reads,
+// Scope.tsx), the help guide (a "What to do here" strip on
 // every page and the Help drawer), the boot data, the GSTIN and period in the address (kept on
 // every link to another page), the bill and breakup drawers, the action notices, and the freshness of each page's
 // data (fresh.tsx). It never loads the inter-company dashboard (a company site cannot answer it) and has no
 // assistant panel.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Outlet, useLocation, useOutletContext, useSearchParams } from "react-router-dom";
+import { Link, Outlet, useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
 import { SERVER_MESSAGE, useLoad } from "../api";
 import Icon from "../components/Icon";
 import { getBoot, getCalendar, type Boot, type ComplianceCalendar, type DrillRef, type PageLink, type Row, type Shown } from "./api";
 import BillDrawer from "./BillDrawer";
 import { BreakupContext, BreakupDrawer } from "./Breakup";
 import { FreshContext, FreshRegistry, useRealtime } from "./fresh";
-import { humanize, isPeriod, knowCodes, pagePath } from "./format";
-import { pageHelp } from "./help";
+import { gstinPlace, humanize, isPeriod, knowCodes, pagePath } from "./format";
+import { pageHelp, pageHelpKey } from "./help";
 import { HelpDrawer, PageHelp } from "./HelpGuide";
 import { IS_SERVER } from "./SectionSwitch";
+import { GstinSelect, ISD_PAGES, PeriodSelect } from "./Scope";
 import TopBar from "./TopBar";
 import type { Range } from "./ui";
 
@@ -38,8 +40,12 @@ export interface GstShell {
   /** "" for every GSTIN of the company. */
   gstin: string;
   setGstin: (gstin: string) => void;
+  /** The period of the top bar: every page reads it. Empty: every period since the start. */
   range: Range;
   setRange: (range: Range) => void;
+  /** A page of one month shows this one: the end of the period chosen; undefined with no period chosen (the page's
+   * own default, such as the open period). */
+  month?: string;
   /** GSTIN and period as a query string, for links to another page. */
   query: string;
   /** A path with the shared filters (GSTIN, period range) and `extra` in its query string; a key of `extra` with no
@@ -138,6 +144,7 @@ export default function GstLayout() {
   };
   const range: Range = { from: period("from"), to: period("to") };
 
+  const navigate = useNavigate();
   const update = (values: Record<string, string | undefined>) => {
     const next = new URLSearchParams(params);
     for (const [key, value] of Object.entries(values)) {
@@ -178,27 +185,46 @@ export default function GstLayout() {
     return q.toString() ? `${path}?${q}` : path;
   };
 
+  // The page's path after /gst: "" for the Dashboard.
+  const pageKey = pathname.replace(/^\/gst\/?/, "").replace(/\/$/, "");
+  const chosen = boot.data?.gstins.find((g) => g.gstin === gstin);
+  // An ISD registration picked on a page that has nothing for it: its ISD page opens instead.
+  const setGstin = (g: string) => {
+    const isd = boot.data?.gstins.find((x) => x.gstin === g)?.isd;
+    if (isd && !ISD_PAGES.has(pageKey)) navigate(link("/gst/isd", { gstin: g, period: undefined }));
+    else update({ gstin: g });
+  };
+  const setRange = (r: Range) => update({ from: r.from, to: r.to });
   const shell: GstShell = {
-    boot: boot.data, bootError: boot.error, gstin, setGstin: (g) => update({ gstin: g }), range,
-    setRange: (r) => update({ from: r.from, to: r.to }), query, link, to, version, refresh, notify: setNotice,
-    openBill: setBill, home, openHelp: (key) => setHelp({ key: key ?? null }), calendar,
+    boot: boot.data, bootError: boot.error, gstin, setGstin, range, setRange, month: range.to, query, link, to, version, refresh,
+    notify: setNotice, openBill: setBill, home, openHelp: (key) => setHelp({ key: key ?? null }), calendar,
   };
   // The page's "What to do here" (gst/help.ts), remembered as read by its path.
-  const helpKey = pathname.replace(/^\/gst\/?/, "").replace(/\/$/, "") || "home";
-  const helpEntry = pageHelp(pathname);
+  const helpKey = pageHelpKey(pathname, params) || "home";
+  const helpEntry = pageHelp(pathname, params);
+  const companyPages = !!boot.data?.gstins.length;
+  const scope = boot.data && companyPages ? (
+    <>
+      <GstinSelect boot={boot.data} value={gstin} onChange={setGstin} />
+      {boot.data.start_period && <PeriodSelect boot={boot.data} value={range} onChange={setRange} />}
+    </>
+  ) : null;
+  // A page with nothing for an ISD registration says so, instead of showing nothing or another GSTIN's figures.
+  const isdOff = !!chosen?.isd && !ISD_PAGES.has(pageKey);
 
   return (
     <FreshContext.Provider value={registry.current}>
     <BreakupContext.Provider value={openBreakup}>
     <div className="min-h-screen">
       <TopBar boot={boot.data} calendar={calendar.data} query={query} home={home} user={USER}
-        onHelp={() => setHelp({ key: null })} themeButton={<ThemeButton />} />
+        onHelp={() => setHelp({ key: null })} themeButton={<ThemeButton />} scope={scope} />
 
       <main className="mx-auto max-w-[1600px] space-y-4 p-4 lg:p-6">
         {said && <NoticeBar notice={{ tone: "info", text: said }} onClose={() => setSaid(null)} />}
         {notice && <NoticeBar notice={notice} onClose={() => setNotice(null)} />}
-        {helpEntry && <PageHelp pageKey={helpKey} entry={helpEntry} />}
-        <Outlet context={shell} />
+        {helpEntry && !isdOff && <PageHelp pageKey={helpKey} entry={helpEntry} />}
+        {isdOff && chosen ? <IsdNote place={gstinPlace(chosen)} gstin={chosen.gstin} isdPage={link("/gst/isd")} every={() => update({ gstin: undefined })} />
+          : <Outlet context={shell} />}
       </main>
 
       {bill && <BillDrawer bill={bill} shell={shell} onClose={() => setBill(null)} />}
@@ -207,6 +233,27 @@ export default function GstLayout() {
     </div>
     </BreakupContext.Provider>
     </FreshContext.Provider>
+  );
+}
+
+/** An ISD registration on a page of GSTR-1 / GSTR-3B work: said plainly, with where to go. */
+function IsdNote({ place, gstin, isdPage, every }: { place: string; gstin: string; isdPage: string; every: () => void }) {
+  return (
+    <section className="card max-w-2xl space-y-3 p-5" aria-label="Not for an ISD registration">
+      <div className="flex items-center gap-2">
+        <span className="rounded bg-violet-100 px-1.5 py-0.5 text-xs font-semibold text-violet-800 dark:bg-violet-500/15 dark:text-violet-200">ISD</span>
+        <h1 className="text-lg font-semibold tracking-tight">{place} · <span className="tabular-nums">{gstin}</span></h1>
+      </div>
+      <p className="text-sm text-ink-2">
+        This GSTIN is an Input Service Distributor. It files GSTR-6 only: no GSTR-1, no GSTR-3B, no claims or GSTR-2B
+        matching, so this page has nothing for it. Its credit, received and distributed, is on the ISD page; its notices
+        are under More, Notices &amp; applications.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Link to={isdPage} className="btn-primary">Open the ISD page</Link>
+        <button type="button" className="btn" onClick={every}>Show every GSTIN here</button>
+      </div>
+    </section>
   );
 }
 

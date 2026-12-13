@@ -1,38 +1,44 @@
-// Compare: one return period's documents side by side, the books (ERP) against the portal (GSTR-2B for purchases,
-// GSTR-1 for sales) and IMS, in one vocabulary (format.STATUS_VOCAB). Matched rows are hidden until asked for. One
-// filter bar (GSTIN, period, supplier, tax head, minimum gap, group by document or supplier); status counts that
+// Compare: one return period's documents side by side, the books (ERP) against the portal (GSTR-2B, or GSTR-2A, for
+// purchases; GSTR-1 for sales) and IMS, in one vocabulary (format.STATUS_VOCAB). Matched rows are hidden until asked
+// for. The GSTIN and the period are the top bar's (its last month); one filter bar (2B or 2A, supplier, tax head,
+// minimum gap, group by document, supplier or type: goods, services, capital goods, branch transfers…); status counts that
 // filter in one click (six at most, the rest in a list); presets (Claimable, Needs fix, Follow up, Reversal due); a
 // Reversals tab, temporary and permanent apart. The server filters; a row opens the bill drawer (or the supplier
-// document in IMS); everything else is in its More menu; one bulk action applies the suggested IMS action.
+// document in IMS); everything else is in its More menu; one bulk action applies the suggested IMS action. A Branch
+// transfers tab: invoices between the company's own GSTINs against the bills booked at the other end.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message } from "../../Layout";
 import {
-  HEADS, downloadExcel, getCompare, getCompareBySupplier, imsAction, supplierFollowup, type CompareFilters, type CompareKind, type CompareResult,
-  type CompareRow, type CompareSupplierRow, type Head, type ImsDecision, type ReadyBoot,
+  HEADS, downloadExcel, getCompare, getCompareBySupplier, getCompareByType, imsAction, supplierFollowup, type CompareFilters, type CompareKind,
+  type CompareResult, type CompareRow, type CompareSupplierRow, type CompareTypeRow, type Head, type ImsDecision, type ReadyBoot,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { Figure, drillOf } from "../../gst/Breakup";
 import { clock, useGstLoad } from "../../gst/fresh";
 import {
-  HEAD_LABEL, count, deskUrl, humanize, imsTone, isBill, isPeriod, periodLabel, periodsBetween, rupees, statusLabel, statusTone,
+  HEAD_LABEL, count, deskUrl, humanize, imsTone, isBill, isPeriod, periodLabel, rupees, shiftPeriod, statusLabel, statusTone,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodedText } from "../../gst/hints";
-import { Badge, CountChips, GstinPicker, MoreMenu, PageHead, Tabs, type ActiveFilter, type CountChip } from "../../gst/ui";
+import { Badge, CountChips, MoreMenu, PageHead, Tabs, type ActiveFilter, type CountChip } from "../../gst/ui";
+import { BranchTransfersView, ByType } from "./CompareExtra";
 
-type By = "document" | "supplier";
+type By = "document" | "supplier" | "type";
+type CompareTab = CompareKind | "transfers";
 type Loaded = { key: string } & (
   | { mode: "docs"; data: CompareResult }
-  | { mode: "suppliers"; data: Omit<CompareResult, "rows"> & { rows: CompareSupplierRow[] } });
+  | { mode: "suppliers"; data: Omit<CompareResult, "rows"> & { rows: CompareSupplierRow[] } }
+  | { mode: "types"; data: Omit<CompareResult, "rows"> & { rows: CompareTypeRow[] } });
 
 const PAGE = 100;
 /** Status chips shown at once; the rest are in the "More statuses" list. */
 const CHIPS_SHOWN = 6;
 const STATUSES: Record<CompareKind, string[]> = {
   purchases: ["matched", "probable", "mismatch", "missing_in_2b", "2b_not_out", "missing_in_books", "period_mismatch", "amended", "ims_rejected"],
+  purchases_2a: ["2a_only", "matched", "probable", "mismatch", "missing_in_2b", "missing_in_books", "period_mismatch", "amended", "ims_rejected"],
   sales: ["matched", "mismatch", "missing_in_gstr1", "missing_in_books", "missing_irn", "in_summary", "not_filed", "filed_no_data"],
   reversals: ["warning", "due", "draft", "booked", "reclaim_due", "reclaimed"],
 };
@@ -54,24 +60,31 @@ export default function Compare() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const rawTab = (params.get("tab") ?? params.get("kind") ?? "").toLowerCase();
-  const tab: CompareKind = rawTab === "sales" ? "sales" : rawTab === "reversals" ? "reversals" : "purchases";
-  const by: By = tab !== "reversals" && (params.get("by") === "supplier" || params.get("group_by") === "supplier") ? "supplier" : "document";
+  const view0: CompareTab = rawTab === "sales" ? "sales" : rawTab === "reversals" ? "reversals" : rawTab === "transfers" ? "transfers"
+    : rawTab === "purchases_2a" ? "purchases_2a" : "purchases";
+  // Purchases against GSTR-2B (the default) or GSTR-2A: the 2A list is its own kind on the server.
+  const source2a = view0 === "purchases_2a" || ((view0 === "purchases") && params.get("source") === "2a");
+  const pageTab: CompareTab = view0 === "purchases_2a" ? "purchases" : view0;
+  // What is drawn: purchases, sales, reversals (kinds of the comparison) or branch transfers.
+  const tab: CompareKind = pageTab === "transfers" ? "purchases" : pageTab;
+  const kind: CompareKind = tab === "purchases" && source2a ? "purchases_2a" : tab;
+  const byParam = params.get("by") ?? params.get("group_by");
+  const by: By = tab === "reversals" ? "document" : byParam === "supplier" ? "supplier" : byParam === "type" && !source2a ? "type" : "document";
   const view = params.get("view") === "all" ? "all" : "gaps";
   const ownPeriod = isPeriod(params.get("period")) ? params.get("period")! : "";
   const q = (params.get("q") ?? params.get("supplier") ?? "").trim();
   const status = params.get("status") ?? "";
   const presetParam = params.get("preset") ?? "";
-  const preset = PRESETS.some(([k, , , kind]) => k === presetParam && kind === tab) ? presetParam : "";
+  const preset = PRESETS.some(([k, , , kind]) => k === presetParam && kind === tab) && !source2a ? presetParam : "";
   const headParam = params.get("head") ?? "";
   const head = (HEADS as readonly string[]).includes(headParam) ? (headParam as Head) : "";
   const minGap = Math.max(0, Number(params.get("gap") ?? params.get("min_gap")) || 0);
   const rule = params.get("rule") ?? "";
   // Home's buckets and Needs you open the documents still open up to the period (scope "open").
-  const scope = tab === "purchases" && params.get("scope") === "open" ? "open" : "";
-  const { gstin, range } = shell;
-  // One return period: the one asked for here, else the shared range when it is one month, else the open one.
-  const rangeMonth = range.from && range.from === range.to ? range.from : "";
-  const period = ownPeriod || rangeMonth;
+  const scope = tab === "purchases" && !source2a && params.get("scope") === "open" ? "open" : "";
+  const { gstin } = shell;
+  // One return period: the one a link asked for here, else the last month of the top bar's period, else the open one.
+  const period = ownPeriod || shell.month || "";
   const [limit, setLimit] = useState(PAGE);
 
   const set = (values: Record<string, string | undefined>) => setParams((p) => {
@@ -89,26 +102,32 @@ export default function Compare() {
     supplier: q || undefined, status: status || undefined, head: head || undefined, min_gap: minGap ? String(minGap) : undefined,
     preset: preset || undefined, scope: scope || undefined,
   };
-  const base = `${tab}|${by}|${gstin}|${period}|${view}|${q}|${head}|${minGap}|${preset}|${scope}`;
+  const base = `${kind}|${by}|${gstin}|${period}|${view}|${q}|${head}|${minGap}|${preset}|${scope}`;
   const key = `${base}|${status}`;
-  const loaded = useGstLoad<Loaded>(() => whenBoot(shell, () => (by === "supplier"
-    ? getCompareBySupplier(tab, gstin || undefined, period || undefined, view, filters).then((data) => ({ key, mode: "suppliers" as const, data }))
-    : getCompare(tab, gstin || undefined, period || undefined, view, filters).then((data) => ({ key, mode: "docs" as const, data })))),
-  `${key}|${shell.version}|${!!boot}`);
-  const fresh = loaded.data?.key === key ? loaded.data : undefined;
+  const transfers = pageTab === "transfers";
+  const loaded = useGstLoad<Loaded>(() => whenBoot(shell, () => (transfers ? new Promise<Loaded>(() => {})
+    : by === "supplier"
+      ? getCompareBySupplier(kind, gstin || undefined, period || undefined, view, filters).then((data) => ({ key, mode: "suppliers" as const, data }))
+      : by === "type"
+        ? getCompareByType(kind, gstin || undefined, period || undefined, view, filters).then((data) => ({ key, mode: "types" as const, data }))
+        : getCompare(kind, gstin || undefined, period || undefined, view, filters).then((data) => ({ key, mode: "docs" as const, data })))),
+  `${transfers ? "transfers" : key}|${shell.version}|${!!boot}`);
+  const fresh = loaded.data?.key === key && !transfers ? loaded.data : undefined;
   // The status counts of the answer with no status asked: kept while a status narrows the rows.
   const counted = useRef(new Map<string, Record<string, number>>());
-  if (fresh && !status && fresh.data.counts.by_status) counted.current.set(base, fresh.data.counts.by_status);
+  if (fresh && !status && fresh.data.counts?.by_status) counted.current.set(base, fresh.data.counts.by_status);
   // With a status asked and no earlier answer, the answer's own counts: at least the chosen status's.
-  const byStatus = counted.current.get(base) ?? fresh?.data.counts.by_status;
+  const byStatus = counted.current.get(base) ?? fresh?.data.counts?.by_status;
   useEffect(() => setLimit(PAGE), [key]);
 
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
-  const shownPeriod = fresh?.data.period ?? period;
+  // Branch transfers are of one month too: with no period chosen, last month (the return being prepared).
+  const shownPeriod = transfers ? period || shiftPeriod(boot.latest_period, -1) : fresh?.data.period ?? period;
+  const portalWord = tab === "sales" ? "GSTR-1" : source2a ? "GSTR-2A" : "GSTR-2B and IMS";
 
-  const chipFilters: ActiveFilter[] = [
-    ownPeriod ? { key: "period", label: <>Period: {periodLabel(ownPeriod)}</>, params: ["period"], title: "The open period" } : null,
+  const chipFilters: ActiveFilter[] = transfers ? [] : [
+    ownPeriod ? { key: "period", label: <>Period: {periodLabel(ownPeriod)}</>, params: ["period"], title: "The period chosen at the top" } : null,
     scope ? { key: "scope", label: <>{humanize(fresh?.data.scope_label || `Open up to ${periodLabel(shownPeriodOf(fresh, period)) || "the period"}`)}</>, params: ["scope"], title: "The return period alone" } : null,
     q ? { key: "q", label: <>{tab === "sales" ? "Customer" : "Supplier"}: <span className="break-all">{q}</span></>, params: ["q", "supplier"], title: "Every party" } : null,
     preset ? { key: "preset", label: <>{PRESETS.find(([k]) => k === preset)?.[1]}</>, params: ["preset"], title: "Every document" } : null,
@@ -116,17 +135,16 @@ export default function Compare() {
     head ? { key: "head", label: <>{HEAD_LABEL[head]} only</>, params: ["head"], title: "Every head" } : null,
     minGap ? { key: "gap", label: <>{tab === "reversals" ? "Tax" : "Gap"} ≥ {rupees(minGap)}</>, params: ["gap", "min_gap"], title: "Any amount" } : null,
     rule && tab === "reversals" ? { key: "rule", label: <>{rule === "17(5)" ? "17(5)" : `Rule ${rule}`}</>, params: ["rule"], title: "Every rule" } : null,
-    by === "supplier" ? { key: "by", label: <>By {tab === "sales" ? "customer" : "supplier"}</>, params: ["by", "group_by"], title: "One row per document" } : null,
   ].filter(Boolean) as ActiveFilter[];
 
   // Status chips: the vocabulary's order, those with documents (and the one chosen), six at most; the rest in a list.
-  const order = [...STATUSES[tab], ...Object.keys(byStatus ?? {}).filter((s) => !STATUSES[tab].includes(s))];
-  const listed = order.filter((s) => (byStatus?.[s] ?? 0) > 0 || s === status);
+  const order = [...STATUSES[kind], ...Object.keys(byStatus ?? {}).filter((s) => !STATUSES[kind].includes(s))];
+  const listed = by === "type" ? [] : order.filter((s) => (byStatus?.[s] ?? 0) > 0 || s === status);
   const chips: CountChip<string>[] = listed.slice(0, CHIPS_SHOWN)
     .map((s) => ({ key: s, label: statusLabel(s), count: byStatus ? byStatus[s] ?? 0 : undefined, tone: statusTone(s) }));
   const rest: [string, string][] = [...listed.slice(CHIPS_SHOWN).map((s): [string, string] => [s, `${statusLabel(s)} · ${count(byStatus?.[s] ?? 0)}`]),
-    ...(tab === "purchases" && by === "document" ? IMS_FILTERS : [])];
-  const presets: CountChip<string>[] = PRESETS.filter(([, , , kind]) => tab === "purchases" || kind === tab)
+    ...(tab === "purchases" && by === "document" && !source2a ? IMS_FILTERS : [])];
+  const presets: CountChip<string>[] = by === "type" || source2a ? [] : PRESETS.filter(([, , , kind]) => tab === "purchases" || kind === tab)
     .map(([k, label, title]) => ({ key: k, label, title, count: null }));
   const choosePreset = (k: string) => {
     const kind = PRESETS.find(([x]) => x === k)?.[3];
@@ -136,57 +154,74 @@ export default function Compare() {
   // A status whose rows are matched (green) needs every row, not only the gaps.
   const chooseStatus = (s: string) => set({ status: s || undefined, view: s && statusTone(s) === "good" ? "all" : view === "all" ? "all" : undefined });
 
-  const tabCount = (t: CompareKind) => (t === tab && fresh ? (t === "reversals" ? (byStatus?.due ?? 0) + (byStatus?.warning ?? 0) : fresh.data.counts.gaps) : null);
+  const tabCount = (t: CompareTab) => (t === pageTab && fresh && fresh.mode !== "types"
+    ? (t === "reversals" ? (byStatus?.due ?? 0) + (byStatus?.warning ?? 0) : fresh.data.counts?.gaps ?? null) : null);
 
   return (
     <div className="space-y-4">
-      <PageHead title="Compare" filters={chipFilters} range={!ownPeriod && !!rangeMonth}
-        caption={tab === "reversals" ? <>Reversals due up to {periodLabel(shownPeriod) || "the open period"}, against what the books have</>
-          : <>{scope ? humanize(fresh?.data.scope_label || `Open up to ${periodLabel(shownPeriod) || "the open period"}`) : periodLabel(shownPeriod) || "The open period"} · the books against {tab === "sales" ? "GSTR-1" : "GSTR-2B and IMS"}, document by document</>} />
+      <PageHead title="Compare" filters={chipFilters} month={ownPeriod ? null : shownPeriod || null} monthWhy={transfers ? "last month" : undefined}
+        caption={transfers ? <>Invoices between the company's own GSTINs against the bills booked at the other end</>
+          : tab === "reversals" ? <>Reversals due up to {periodLabel(shownPeriod) || "the open period"}, against what the books have</>
+            : <>{scope ? humanize(fresh?.data.scope_label || `Open up to ${periodLabel(shownPeriod) || "the open period"}`) : periodLabel(shownPeriod) || "The open period"} · the books against {portalWord}, {by === "type" ? "by type" : "document by document"}</>} />
 
-      <Tabs label="What to compare" value={tab}
-        onChange={(t) => set({ tab: t === "purchases" ? undefined : t, status: undefined, preset: undefined, rule: undefined, by: undefined })}
+      <Tabs label="What to compare" value={pageTab}
+        onChange={(t) => set({ tab: t === "purchases" ? undefined : t, status: undefined, preset: undefined, rule: undefined,
+          by: t === "reversals" || t === "transfers" ? undefined : by === "document" ? undefined : by, source: undefined })}
         tabs={[
           { key: "purchases", label: "Purchases", count: tabCount("purchases"), tone: "warn" },
           { key: "sales", label: "Sales", count: tabCount("sales"), tone: "warn" },
           { key: "reversals", label: "Reversals", count: tabCount("reversals"), tone: "bad", title: "Rules 37, 37A, 42 / 43 and 17(5)" },
+          { key: "transfers", label: "Branch transfers", count: null, title: "Invoices between the company's own GSTINs against the bills booked at the other end" },
         ]} />
 
-      <FilterBar boot={boot} shell={shell} tab={tab} by={by} period={ownPeriod || fresh?.data.period || ""} q={q} head={head} minGap={minGap} rule={rule} set={set} />
+      {transfers && <BranchTransfersView shell={shell} boot={boot} period={shownPeriod} />}
+      {!transfers && (
+        <>
+          <FilterBar tab={tab} by={by} source2a={source2a} q={q} head={head} minGap={minGap} rule={rule} set={set} />
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        {presets.length > 0 && <CountChips label="Presets" chips={presets} value={preset} onChange={choosePreset} />}
-        {presets.length > 0 && chips.length > 0 && <span className="hidden h-5 w-px bg-line sm:block" aria-hidden="true" />}
-        {chips.length > 0 && <CountChips label="Status" chips={chips} value={chips.some((c) => c.key === status) ? status : ""} onChange={chooseStatus} />}
-        {rest.length > 0 && (
-          <select className="field h-7 text-xs" value={rest.some(([k]) => k === status) ? status : ""} aria-label="More statuses"
-            onChange={(e) => chooseStatus(e.target.value)}>
-            <option value="">More statuses…</option>
-            {rest.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
-          </select>
-        )}
-      </div>
+          {(presets.length > 0 || chips.length > 0 || rest.length > 0) && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              {presets.length > 0 && <CountChips label="Presets" chips={presets} value={preset} onChange={choosePreset} />}
+              {presets.length > 0 && chips.length > 0 && <span className="hidden h-5 w-px bg-line sm:block" aria-hidden="true" />}
+              {chips.length > 0 && <CountChips label="Status" chips={chips} value={chips.some((c) => c.key === status) ? status : ""} onChange={chooseStatus} />}
+              {rest.length > 0 && (
+                <select className="field h-7 text-xs" value={rest.some(([k]) => k === status) ? status : ""} aria-label="More statuses"
+                  onChange={(e) => chooseStatus(e.target.value)}>
+                  <option value="">More statuses…</option>
+                  {rest.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                </select>
+              )}
+            </div>
+          )}
 
-      {fresh?.data.note && <p className="text-sm text-amber-700 dark:text-amber-400">{humanize(fresh.data.note)}</p>}
-      {loaded.error && <Message tone="error">{loaded.error}</Message>}
-      {!loaded.error && !fresh && <Message>Loading…</Message>}
-      <div className={`space-y-3 transition-opacity ${loaded.loading && fresh ? "opacity-60" : ""}`}>
-        {fresh?.mode === "docs" && tab !== "reversals" && (
-          <Documents shell={shell} boot={boot} tab={tab} result={fresh.data} view={view} head={head} limit={limit} setLimit={setLimit} set={set}
-            onOpen={(r) => openRow(r, tab, shell, navigate)} />
-        )}
-        {fresh?.mode === "docs" && tab === "reversals" && (
-          <ReversalRows shell={shell} result={fresh.data} rule={rule} view={view} set={set} />
-        )}
-        {fresh?.mode === "suppliers" && (
-          <Suppliers shell={shell} boot={boot} tab={tab} data={fresh.data} view={view} set={set} />
-        )}
-      </div>
+          {fresh?.data.note && <p className="text-sm text-amber-700 dark:text-amber-400">{humanize(plainNote(fresh.data.note))}</p>}
+          {loaded.error && <Message tone="error">{loaded.error}</Message>}
+          {!loaded.error && !fresh && <Message>Loading…</Message>}
+          <div className={`space-y-3 transition-opacity ${loaded.loading && fresh ? "opacity-60" : ""}`}>
+            {fresh?.mode === "docs" && tab !== "reversals" && (
+              <Documents shell={shell} boot={boot} tab={tab} source2a={source2a} result={fresh.data} view={view} head={head} limit={limit} setLimit={setLimit} set={set}
+                onOpen={(r) => openRow(r, tab, shell, navigate)} />
+            )}
+            {fresh?.mode === "docs" && tab === "reversals" && (
+              <ReversalRows shell={shell} result={fresh.data} rule={rule} view={view} set={set} />
+            )}
+            {fresh?.mode === "suppliers" && (
+              <Suppliers shell={shell} boot={boot} tab={tab} data={fresh.data} view={view} set={set} />
+            )}
+            {fresh?.mode === "types" && (
+              <ByType shell={shell} tab={tab} data={fresh.data} />
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }
 
 const shownPeriodOf = (fresh: Loaded | undefined, period: string) => fresh?.data.period ?? period;
+
+/** The server's note in plain words: the by-type note names a field of its answer. */
+const plainNote = (note: string) => note.replace(/their part of it is in totals\.portal_not_typed\.?/, "that part is shown under the total.");
 
 /** Row click: the bill drawer, else the supplier document in IMS & matching; a sales row opens its GSTR-1 period. */
 function openRow(r: CompareRow, tab: CompareKind, shell: GstShell, navigate: (to: string) => void) {
@@ -199,9 +234,9 @@ function openRow(r: CompareRow, tab: CompareKind, shell: GstShell, navigate: (to
   navigate(shell.link("/gst/gstr1", { gstin: own || undefined, period: r.portal?.period ?? undefined }));
 }
 
-// The filter bar -----------------------------------------------------------------------------------------------------
-function FilterBar({ boot, shell, tab, by, period, q, head, minGap, rule, set }: {
-  boot: ReadyBoot; shell: GstShell; tab: CompareKind; by: By; period: string; q: string; head: string; minGap: number; rule: string;
+// The filter bar: the GSTIN and the period are the top bar's ---------------------------------------------------------
+function FilterBar({ tab, by, source2a, q, head, minGap, rule, set }: {
+  tab: CompareKind; by: By; source2a: boolean; q: string; head: string; minGap: number; rule: string;
   set: (values: Record<string, string | undefined>) => void;
 }) {
   const [text, setText] = useState(q);
@@ -221,16 +256,20 @@ function FilterBar({ boot, shell, tab, by, period, q, head, minGap, rule, set }:
     const t = window.setTimeout(() => set({ gap: next ? String(next) : undefined }), 500);
     return () => window.clearTimeout(t);
   }, [gap]);
-  const months = periodsBetween(boot.start_period, boot.latest_period).reverse();
   const seg = (active: boolean) => `px-2.5 py-1 text-xs font-medium transition-colors ${active ? "bg-accent text-white" : "text-ink-2 hover:bg-sunken hover:text-ink"}`;
   const party = tab === "sales" ? "Customer" : "Supplier";
   return (
     <div className="flex flex-wrap items-center gap-2" role="search" aria-label="Filters">
-      <GstinPicker boot={boot} value={shell.gstin} onChange={shell.setGstin} noIsd />
-      <select className="field" value={period} onChange={(e) => set({ period: e.target.value || undefined })} aria-label="Return period">
-        {!period && <option value="">Open period</option>}
-        {months.map((p) => <option key={p} value={p}>{periodLabel(p)}</option>)}
-      </select>
+      {tab === "purchases" && (
+        <div className="flex overflow-hidden rounded-lg border border-line" role="group" aria-label="Compare the books with">
+          <span className="hidden items-center px-2 text-xs text-ink-3 sm:flex">Against</span>
+          <button type="button" className={seg(!source2a)} aria-pressed={!source2a} onClick={() => set({ source: undefined, tab: undefined })}
+            title="GSTR-2B: the statement ITC is claimed from">2B</button>
+          <button type="button" className={seg(source2a)} aria-pressed={source2a}
+            onClick={() => set({ source: "2a", tab: undefined, by: by === "type" ? undefined : by === "supplier" ? "supplier" : undefined, preset: undefined, scope: undefined, status: undefined })}
+            title="GSTR-2A: every supplier document as suppliers file, also those after the GSTR-2B cut-off">2A</button>
+        </div>
+      )}
       <label className="relative min-w-0 flex-1 basis-48 sm:max-w-xs">
         <span className="sr-only">{party}: name or GSTIN</span>
         <Icon name="search" className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-ink-3" />
@@ -256,6 +295,12 @@ function FilterBar({ boot, shell, tab, by, period, q, head, minGap, rule, set }:
           <span className="hidden items-center px-2 text-xs text-ink-3 sm:flex">Group by</span>
           <button type="button" className={seg(by === "document")} aria-pressed={by === "document"} onClick={() => set({ by: undefined })}>Document</button>
           <button type="button" className={seg(by === "supplier")} aria-pressed={by === "supplier"} onClick={() => set({ by: "supplier", status: undefined })}>{party}</button>
+          {!source2a && (
+            <button type="button" className={seg(by === "type")} aria-pressed={by === "type"} onClick={() => set({ by: "type", status: undefined, preset: undefined })}
+              title={tab === "sales" ? "Goods, services, branch transfers, exempt, exports, SEZ" : "Goods, services, capital goods, branch transfers, reverse charge, imports"}>
+              Type
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -264,9 +309,9 @@ function FilterBar({ boot, shell, tab, by, period, q, head, minGap, rule, set }:
 
 /** "1,240 matched · show" or "Hide matched", and how many are listed. */
 /** The documents listed, books against portal and IMS, for Excel. */
-function excelOf(tab: CompareKind, rows: CompareRow[]) {
-  const portal = tab === "purchases" ? "GSTR-2B" : "GSTR-1";
-  void downloadExcel(`compare-${tab}`, [
+function excelOf(tab: CompareKind, rows: CompareRow[], source2a = false) {
+  const portal = tab === "purchases" ? (source2a ? "GSTR-2A" : "GSTR-2B") : "GSTR-1";
+  void downloadExcel(`compare-${source2a ? "purchases-2a" : tab}`, [
     ["Document", "Date", "Party", "Party GSTIN", "Books document", "Books taxable", "Books tax", `${portal} document`,
       `${portal} taxable`, `${portal} tax`, `${portal} period`, "Gap", "Status", "IMS (ours)", "IMS (portal)", "Why"],
     ...rows.map((r) => [r.document, r.date, r.party, r.party_gstin, r.erp?.name, r.erp?.taxable, r.erp?.tax, r.portal?.name,
@@ -302,15 +347,15 @@ type ImsAsk = { action: ImsDecision; rows: CompareRow[] };
 const headOf = (side: { heads?: Partial<Record<Head, number>> | null; tax: number | null } | null, head: Head | "") =>
   !side ? null : head ? side.heads?.[head] ?? null : side.tax;
 
-function Documents({ shell, boot, tab, result, view, head, limit, setLimit, set, onOpen }: {
-  shell: GstShell; boot: ReadyBoot; tab: CompareKind; result: CompareResult; view: "gaps" | "all"; head: Head | ""; limit: number;
+function Documents({ shell, boot, tab, source2a = false, result, view, head, limit, setLimit, set, onOpen }: {
+  shell: GstShell; boot: ReadyBoot; tab: CompareKind; source2a?: boolean; result: CompareResult; view: "gaps" | "all"; head: Head | ""; limit: number;
   setLimit: (n: number) => void; set: (values: Record<string, string | undefined>) => void; onOpen: (r: CompareRow) => void;
 }) {
   const [ask, setAsk] = useState<ImsAsk | null>(null);
   const [apply, setApply] = useState(false);
   const rows = result.rows;
   // The bulk action: the suggested IMS action on every row listed that does not have it yet.
-  const suggested = tab === "purchases" ? rows.filter((r) => asDecision(r.suggested_ims) && r.portal && r.ims && r.ims.action !== r.suggested_ims) : [];
+  const suggested = tab === "purchases" && !source2a ? rows.filter((r) => asDecision(r.suggested_ims) && r.portal && r.ims && r.ims.action !== r.suggested_ims) : [];
   const canAct = !!boot.can_act;
   const showGstin = !shell.gstin && boot.gstins.length > 1;
   const purchases = tab === "purchases";
@@ -318,7 +363,7 @@ function Documents({ shell, boot, tab, result, view, head, limit, setLimit, set,
   return (
     <>
       <Listed shown={rows.length} matched={result.counts.matched} view={view} truncated={result.truncated} noun={["document", "documents"]} set={set}>
-        <button type="button" className="btn" disabled={!rows.length} onClick={() => excelOf(tab, rows)} title="The documents listed, as an Excel file">
+        <button type="button" className="btn" disabled={!rows.length} onClick={() => excelOf(tab, rows, source2a)} title="The documents listed, as an Excel file">
           <Icon name="download" className="h-4 w-4" /> Excel
         </button>
         {canAct && suggested.length > 0 && (
@@ -336,7 +381,7 @@ function Documents({ shell, boot, tab, result, view, head, limit, setLimit, set,
                 <tr className="caps">
                   <th className="px-4 py-2.5 font-semibold">Document</th>
                   <th className="px-3 py-2.5 text-right font-semibold">Books · ERP</th>
-                  <th className="px-3 py-2.5 text-right font-semibold">{purchases ? "GSTR-2B · portal" : "GSTR-1 · portal"}</th>
+                  <th className="px-3 py-2.5 text-right font-semibold">{purchases ? (source2a ? "GSTR-2A · portal" : "GSTR-2B · portal") : "GSTR-1 · portal"}</th>
                   <th className="px-3 py-2.5 text-right font-semibold">Δ</th>
                   <th className="px-3 py-2.5 font-semibold">Status</th>
                   {purchases && <th className="px-3 py-2.5 font-semibold">IMS · ours / portal</th>}
@@ -372,7 +417,7 @@ function Documents({ shell, boot, tab, result, view, head, limit, setLimit, set,
                   </div>
                   <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs tabular-nums">
                     <span><span className="text-ink-3">Books </span>{rupees(headOf(r.erp, head))}</span>
-                    <span><span className="text-ink-3">{purchases ? "2B " : "GSTR-1 "}</span>{rupees(headOf(r.portal, head))}</span>
+                    <span><span className="text-ink-3">{purchases ? (source2a ? "2A " : "2B ") : "GSTR-1 "}</span>{rupees(headOf(r.portal, head))}</span>
                     <span><span className="text-ink-3">Δ </span><Delta r={r} head={head} plain /></span>
                   </div>
                   {purchases && (r.ims || r.erp?.claimed_in) && (
@@ -455,6 +500,13 @@ function StatusCell({ r }: { r: CompareRow }) {
       <Badge tone={statusTone(r.status, r.tone)}>{statusLabel(r.status)}</Badge>
       {r.match_rule && <div className="text-[11px] text-ink-3" title="How the bill and the supplier document were matched">{RULE_WORDS[r.match_rule] ?? humanize(r.match_rule)}</div>}
       {r.einvoice?.status && <div className="text-[11px] text-ink-3">e-invoice: {r.einvoice.status}</div>}
+      {r.supplier_filing && (
+        <div className="text-[11px] text-ink-3" title="The supplier's filing, as GSTR-2A has it">
+          Supplier: GSTR-1 {r.supplier_filing.gstr1_filed ? `filed${r.supplier_filing.gstr1_filed_on ? ` ${date(r.supplier_filing.gstr1_filed_on)}` : ""}` : "not filed"} ·
+          GSTR-3B {r.supplier_filing.gstr3b_filed ? "filed" : <span className="text-amber-700 dark:text-amber-400">not filed</span>}
+          {r.supplier_filing.cancelled_on && <span className="text-rose-700 dark:text-rose-400"> · cancelled {date(r.supplier_filing.cancelled_on)}</span>}
+        </div>
+      )}
       {r.why && <div className="line-clamp-1 text-xs text-ink-2" title={humanize(r.why)}><CodedText text={r.why} /></div>}
     </div>
   );

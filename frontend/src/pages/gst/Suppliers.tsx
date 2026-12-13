@@ -12,7 +12,7 @@ import { Figure, drillOf } from "../../gst/Breakup";
 import { useGstLoad } from "../../gst/fresh";
 import { amount, count, deskUrl, humanize, settingsRoute, type Tone } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
-import { Badge, GstinPicker, PageHead, usePeriodFilter, type PeriodFilter, periodChip } from "../../gst/ui";
+import { Badge, PageHead, usePeriodFilter, type PeriodFilter, periodChip } from "../../gst/ui";
 
 /** A problem: a bill on a cancelled GSTIN (or one that cannot be told), or a count GSTR-2A found. "Not known" is not
  * a problem found. */
@@ -55,7 +55,6 @@ export default function Suppliers() {
       <PageHead title="Suppliers" caption="Each supplier GSTIN, with what could make its credit unsafe: a cancelled GSTIN, bills missing from its GSTR-1, an unfiled GSTR-3B."
         range={!!only.period} shown={loaded.data && (only.period || show !== "all") ? [rows.length, loaded.data.rows.length] : null}
         filters={[periodChip(only), show !== "all" && { key: "show", label: show === "problems" ? "With a problem" : "Not known", params: ["show"], title: "Every supplier" }]}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
 
       {noTwoA && (
@@ -72,13 +71,13 @@ export default function Suppliers() {
       {loaded.data?.source && <p className="text-xs text-ink-3">From: {humanize(loaded.data.source)}.</p>}
       {only.period && (
         <p className="-mt-3 text-xs text-ink-3">
-          Only suppliers with a bill of {only.label}{only.ranged ? " (within the period range)" : ""} from a cancelled GSTIN. Bills
+          Only suppliers with a bill of {only.label}{only.ranged ? " (within the period chosen at the top)" : ""} from a cancelled GSTIN. Bills
           counts those not explained (what Month close counts); the other counts are of every period.
         </p>
       )}
       {!only.period && only.ranged && (
         <p className="-mt-3 text-xs text-ink-3">
-          The period range does not narrow this page: each supplier's counts are of every period since the start.
+          The period chosen at the top does not narrow this page: each supplier's counts are of every period since the start.
         </p>
       )}
 

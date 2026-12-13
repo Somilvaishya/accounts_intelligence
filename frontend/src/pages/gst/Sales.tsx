@@ -11,7 +11,7 @@ import DataTable, { Amount, type Column } from "../../gst/DataTable";
 import { useGstLoad } from "../../gst/fresh";
 import { RULES, amount, deskUrl, humanize, ownPage, periodLabel, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, FilterChip, GstinPicker, PageHead, Tabs, usePeriodFilter, periodChip } from "../../gst/ui";
+import { Badge, FilterChip, PageHead, Tabs, usePeriodFilter, periodChip } from "../../gst/ui";
 
 const TAB_LABEL: Record<SalesCode, string> = {
   E1: "E-invoice missing",
@@ -79,7 +79,6 @@ export default function Sales() {
     <div className="space-y-5">
       <PageHead title="Invoices & HSN" caption="Sales documents that a check finds wrong: e-invoice, e-way bill and HSN, with what to do about each."
         range filters={[periodChip(only)]} shown={loaded.data && only.active ? [inPeriod.length, loaded.data.rows.length] : null}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
         {explained > 0 && (
           <FilterChip onClear={() => set({ explained: withExplained ? "" : "1" })} action={withExplained ? "hide" : "show"}
             title={withExplained ? "Hide the explained documents" : "Show the explained documents too"}>

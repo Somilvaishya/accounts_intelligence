@@ -10,7 +10,7 @@ import { Figure, drillOf } from "../../gst/Breakup";
 import { HEAD_LABEL, TABLE_STATE_LABEL, TABLE_TONE, amount, humanize, periodLabel, byPeriod, rupees, taxOf } from "../../gst/format";
 import { useGstLoad } from "../../gst/fresh";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, ErrorText, GstinChooser, OneGstinPicker, PageHead, PeriodPicker, oneGstin, periodChip, usePeriodFilter } from "../../gst/ui";
+import { Badge, ErrorText, GstinChooser, PageHead, oneGstin, periodChip, usePeriodFilter } from "../../gst/ui";
 
 type Show = "total" | (typeof HEADS)[number];
 
@@ -39,8 +39,6 @@ export default function Ledger() {
     <div className="space-y-5">
       <PageHead title="Credit ledger" caption="The electronic credit ledger rebuilt from the filed GSTR-3B returns, against the input tax balance in the books."
         range filters={[periodChip(only)]} shown={data && only.active ? [rows.length, data.rows.length] : null}>
-        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
-        <PeriodPicker boot={boot} value={shell.range} onChange={shell.setRange} />
       </PageHead>
 
       {!gstin && <GstinChooser boot={boot} noIsd title="Pick a GSTIN: the credit ledger is kept per GSTIN" onPick={shell.setGstin} />}

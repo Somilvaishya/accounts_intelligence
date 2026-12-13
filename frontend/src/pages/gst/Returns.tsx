@@ -12,10 +12,10 @@ import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { Figure, drillOf } from "../../gst/Breakup";
 import { useGstLoad } from "../../gst/fresh";
 import {
-  GSTR1_TONE, GSTR3B_TONE, HELP, byPeriod, count, financialYear, periodLabel, periodsBetween, rupees, taxOf, type Tone,
+  GSTR1_TONE, GSTR3B_TONE, HELP, byPeriod, count, financialYear, gstinPlace, periodLabel, periodsBetween, rupees, taxOf, type Tone,
 } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, CountChips, GstinPicker, MoreMenu, PageHead, inRange, type CountChip } from "../../gst/ui";
+import { Badge, CountChips, MoreMenu, PageHead, inRange, type CountChip } from "../../gst/ui";
 
 interface Line {
   gstin: GstinRef;
@@ -96,7 +96,6 @@ export default function Returns() {
     <div className="space-y-4">
       <PageHead title="Returns" range caption="GSTR-1, GSTR-3B and GSTR-9 of each month: their status, and the books against what was filed"
         filters={[show && { key: "show", label: <>{SHOWS.find(([k]) => k === show)?.[1]}</>, params: ["show"], title: "Every month" }]}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
         <button type="button" className="btn" disabled={!shown.length} title="The months shown, as an Excel file"
           onClick={() => void downloadExcel("returns", [
             ["GSTIN", "Period", "GSTR-1 status", "GSTR-1 due", "GSTR-1 filed on", "GSTR-3B status", "GSTR-3B due", "GSTR-3B filed on"],
@@ -124,7 +123,7 @@ export default function Returns() {
                   return (
                     <Link key={g.gstin} to={shell.link("/gst/annual", { gstin: g.gstin, fy: y.key })} title={`GSTR-9 / 9C: ${title}`}
                       className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs hover:bg-surface">
-                      <span className="font-medium text-ink-2">GSTR-9{many ? ` · ${g.state}` : ""}</span>
+                      <span className="font-medium text-ink-2">GSTR-9{many ? ` · ${gstinPlace(g)}` : ""}</span>
                       <Badge tone={tone}>{label}</Badge>
                     </Link>
                   );
@@ -148,7 +147,7 @@ export default function Returns() {
                       <tr key={`${l.gstin.gstin}|${l.period}`} className="align-top hover:bg-sunken/40">
                         <td className="px-4 py-2.5">
                           <div className="font-medium">{periodLabel(l.period)}</div>
-                          {many && <div className="text-[11px] text-ink-3">{l.gstin.state} · <span className="tabular-nums">{l.gstin.gstin}</span></div>}
+                          {many && <div className="text-[11px] text-ink-3">{gstinPlace(l.gstin)} · <span className="tabular-nums">{l.gstin.gstin}</span></div>}
                         </td>
                         <td className="px-3 py-2.5"><Gstr1Cell l={l} shell={shell} /></td>
                         <td className="px-3 py-2.5"><Gstr3bCell l={l} shell={shell} /></td>
@@ -163,7 +162,7 @@ export default function Returns() {
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="font-medium">{periodLabel(l.period)}</div>
-                          {many && <div className="truncate text-[11px] text-ink-3">{l.gstin.state} · {l.gstin.gstin}</div>}
+                          {many && <div className="truncate text-[11px] text-ink-3">{gstinPlace(l.gstin)} · {l.gstin.gstin}</div>}
                         </div>
                         <LineMore l={l} shell={shell} />
                       </div>
