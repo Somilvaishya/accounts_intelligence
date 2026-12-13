@@ -48,9 +48,9 @@ TITLES = {
 	"L10": "Tax payable accounts differ from 6.1 tax paid in cash",
 	"L11": "GST suspense account not nil",
 	# GSTR-3B Table 4 row by row (liability/gstr3b.py, P2-2) and GSTN's auto-populated GSTR-3B (liability/autoliab.py)
-	"L12": "Filed GSTR-3B Table 4 row differs from the books (4(A)(1)-(4), 4(B)(1), 4(D))",
+	"L12": "Filed GSTR-3B Table 4 row differs from the books (4(A)(1)-(4), 4(B)(1), 4(D)(1))",
 	"L13": "Filed GSTR-3B 4(A)(1), 4(A)(4) or 4(D)(2) differs from GSTR-2B",
-	"L14": "4(D)(1) reclaim beyond the ECRS balance rebuilt from the returns",
+	"L14": "4(D)(1) reclaim beyond the ECRS balance (the opening entered and the returns since)",
 	"L15": "Books' GSTR-3B liability differs from GSTN's auto-populated liability (GSTR-1 / 1A): correct it through GSTR-1A before filing",
 	"L16": "Books' GSTR-3B ITC differs from GSTN's auto-populated ITC (GSTR-2B)",
 	# notice risk (gst/notice_risk.py, P2-6)
