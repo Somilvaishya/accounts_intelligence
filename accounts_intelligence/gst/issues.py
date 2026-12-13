@@ -50,8 +50,14 @@ def _annual(gstin=None):
 	return year.issues(gstin)
 
 
+def _law(gstin=None):
+	from accounts_intelligence.gst import law
+
+	return law.issues(gstin)
+
+
 # Later areas are imported when called: they need India Compliance, which a site may not have.
-SOURCES: list = [red.items, missing.items, _gstr1, _sales_checks, _liability, _reversal, _other, _annual]
+SOURCES: list = [red.items, missing.items, _gstr1, _sales_checks, _liability, _reversal, _other, _annual, _law]
 DEFAULTS = {
 	"severity": "red",
 	"section": "current",

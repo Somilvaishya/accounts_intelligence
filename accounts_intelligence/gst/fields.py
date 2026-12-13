@@ -90,6 +90,22 @@ FIELDS["Purchase Invoice"].append(
 		"(capital goods: Rule 43, over 60 months).",
 	}
 )
+# Round 6: with the setting "Common Credit (Rules 42/43)" at "Non-stock items" (the default) a claimed bill's non-stock
+# items are common credit unless the accountant ticks this: credit used only for taxable supplies.
+FIELDS["Purchase Invoice"].append(
+	{
+		"fieldname": "ai_itc_not_common",
+		"label": "Not common credit (Rules 42/43)",
+		"fieldtype": "Check",
+		"insert_after": "ai_itc_common",
+		"allow_on_submit": 1,
+		"no_copy": 0,
+		"print_hide": 1,
+		"depends_on": "eval:!doc.ai_itc_common",
+		"description": "Used only for taxable supplies: its non-stock items are left out of the common credit that Rule "
+		"42 reverses in part (Accounts Intelligence Settings, Common Credit: Non-stock items).",
+	}
+)
 
 
 def setup():

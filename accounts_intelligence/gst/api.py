@@ -7,14 +7,15 @@ register correction          both of the above (apply_fix)
 
 Every GET a GST page loads is served cache-first (gst/fresh.py, @fresh.cached: its check runs before the cache is
 read; refresh=1 works it out now), but bill_detail, match_candidates and fix_suggestion (one record or period, read
-just before a write), dashboard_boot (the user's own rights), regenerate_2b_check (the portal session runs out by the
-minute) and the CSV downloads, which are worked out live. A cached
+just before a write), dashboard_boot (the user's own rights), gstin_setup (read right after an address is fixed),
+regenerate_2b_check (the portal session runs out by the minute) and the CSV downloads, which are worked out live. A cached
 answer whose figures a confirmation shows right before a write takes live=1 (@fresh.cached(live=True): worked out in
 the request, never stored): table4 (Claim all ready), ims_rows (the IMS upload's waiting count), reversals and rule42
 (a reversal's or a reclaim's amount), gstr3b_periods (the open periods a reversal may be posted in) and credit_ledger
 (the opening its form starts from).
 """
 
+import functools
 import re
 
 import frappe
@@ -85,13 +86,16 @@ def explain(rule: str, reference_doctype: str, reference_name: str, reason: str,
 
 
 GSTR3B_RECORD = re.compile(r"^GSTR-3B-([0-9A-Z]{15})-(\d{6})$")
+ANNUAL_RECORD = re.compile(r"^([0-9A-Z]{15})-(\d{4}-\d{4})$")
 
 
 def _make_reference(doctype: str, name: str) -> bool:
-	"""An issue of a period with no record yet (a V4 of an open period) points to the period's GSTR-3B record, and
-	a GSTIN-wide one (V4 with no common credit) to the GSTIN's status row: made here, for the explanation to keep."""
+	"""An issue of a period with no record yet (a V4 of an open period) points to the period's GSTR-3B record, a
+	GSTIN-wide one (V4 with no common credit) to the GSTIN's status row, and a year's (the Rule 42(2) true-up's V4) to
+	the year's GST Annual record (not worked out: the GSTR-9 page works it out): made here, for the explanation to
+	keep."""
 	from accounts_intelligence import gst
-	from accounts_intelligence.gst import periods
+	from accounts_intelligence.gst import annual, periods
 	from accounts_intelligence.gst.liability import gstr3b
 
 	own = gst.company_gstins(gst.site_company()) if gst.enabled() else []
@@ -101,6 +105,11 @@ def _make_reference(doctype: str, name: str) -> bool:
 		return True
 	if doctype == "Accounts Intelligence GSTIN Status" and name in own:
 		frappe.get_doc({"doctype": doctype, "gstin": name}).insert(ignore_permissions=True)
+		return True
+	match = ANNUAL_RECORD.match(name or "")
+	if doctype == annual.DOCTYPE and match and match.group(1) in own:
+		fy = annual.fy_label(annual.parse_fy(match.group(2)))
+		frappe.get_doc({"doctype": doctype, "gstin": match.group(1), "fy": fy}).insert(ignore_permissions=True)
 		return True
 	return False
 
@@ -290,6 +299,42 @@ def dashboard_boot() -> dict:
 	from accounts_intelligence.gst import views
 
 	return views.boot()
+
+
+def _session_live(endpoint):
+	"""The cached checklist with each GSTIN's portal session read at request time (checklist.with_live_session): a
+	session runs out by the hour with no record changing, the rest only when records change."""
+
+	@functools.wraps(endpoint)
+	def wrapper(*args, **kwargs):
+		from accounts_intelligence.gst import checklist
+
+		return checklist.with_live_session(endpoint(*args, **kwargs))
+
+	return wrapper
+
+
+@frappe.whitelist(methods=["GET"])
+@_session_live
+@fresh.cached(_view_any)
+def setup_checklist() -> list:
+	"""What stops the app from comparing (round 6, G1–G7), one item each, done or not, with what to do
+	(gst/checklist.py): [{key, gstin, done, title, detail, action, link, route}]. Cached, except the portal session
+	items (G1): read at request time."""
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import checklist
+
+	return checklist.items()
+
+
+@frappe.whitelist(methods=["GET"])
+def gstin_setup() -> list:
+	"""Every GSTIN of the company's addresses or PAN with its location, category, whether GST control counts it and why
+	not (gst/gstins.py). Read live, like dashboard_boot: a setup screen read right after an address is fixed."""
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import gstins
+
+	return gstins.setup()
 
 
 @frappe.whitelist(methods=["GET"])
@@ -719,6 +764,21 @@ def gstr3b_prepare(gstin: str, period: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
+def reconciliations(gstin: str, period: str) -> list:
+	"""The return period's reconciliation statements (gst/recon.py): GSTR-1 against the books, GSTR-2B against the
+	books, GSTR-3B 4(A)(5) against GSTR-2B, GSTR-1 tax against GSTR-3B 3.1, reverse-charge tax against cash paid, and
+	tax payable to credit used and cash paid; each a walk from one figure to the other ending at the unexplained
+	difference."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst import recon
+
+	return recon.statements(gstin, period)
+
+
+@frappe.whitelist(methods=["GET"])
 @fresh.cached(_view_own, live=True)
 def credit_ledger(gstin: str) -> dict:
 	require(VIEW_ROLES)
@@ -780,6 +840,19 @@ def set_filed_tables(gstin: str, period: str, tables: str | dict) -> dict:
 		message=f"Filed tables entered by hand: {', '.join(sorted(values))}",
 	)  # fmt: skip
 	return row
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
+def itc_bridge(gstin: str, period: str) -> dict:
+	"""ITC of the bills posted in the period against ITC claimed in its GSTR-3B, line by line to a nil difference
+	(gst/bridge.py): {gstin, period, by_posting, by_claim, lines: [{key, label, sign, heads, drill}], difference, drill}."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst import bridge
+
+	return bridge.work_out(gstin, period)
 
 
 # ── reversals: Rules 37, 37A, 42 / 43 and 17(5) (gst/reversal/) ─────────────
@@ -1075,3 +1148,66 @@ def supplier_followup(gstin: str, supplier_gstin: str, period: str) -> dict:
 	from accounts_intelligence.gst import compare as grid
 
 	return grid.followup(gstin, supplier_gstin, period)
+
+
+# ── notices, orders and applications (round 6, gst/cases.py) ────────────────
+
+CASE_ROLES = tuple(dict.fromkeys((*ACT_ROLES, *EXPLAIN_ROLES)))
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def cases(gstin: str | None = None, kind: str | None = None, status: str | None = None) -> dict:
+	"""The register of GST notices, orders and applications: {rows (most urgent first), totals {pending, due_7d,
+	overdue, demand, paid, outstanding}, options (the form's choices)}; status a status or "open"."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import cases as register
+
+	return register.listed(gstin or None, kind or None, status or None)
+
+
+@frappe.whitelist(methods=["POST"])
+def case_save(values: str | dict) -> dict:
+	"""Create a case, or change one (values carry its name): the form's fields (cases.FIELDS) and, when given, its
+	payments (replacing the ones it had). Returns the case as api.cases lists it."""
+	require(CASE_ROLES)
+	from accounts_intelligence.gst import cases as register
+
+	values = frappe.parse_json(values) if isinstance(values, str) else dict(values or {})
+	if not isinstance(values, dict):
+		frappe.throw(_("values must be an object."))
+	unknown = set(values) - {"name", "payments", *register.FIELDS}
+	if unknown:
+		frappe.throw(_("{0}: not a field of a case.").format(", ".join(sorted(unknown))))
+	if values.get("gstin"):
+		_own_gstin(values["gstin"])
+	if values.get("name"):
+		doc = frappe.get_doc(register.DOCTYPE, values["name"])
+		doc.check_permission("write")
+	else:
+		doc = frappe.new_doc(register.DOCTYPE)
+	doc.update({k: values[k] for k in register.FIELDS if k in values})
+	if "payments" in values:
+		rows = values["payments"] or []
+		if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+			frappe.throw(_("payments must be a list of objects."))
+		doc.set("payments", [{k: r.get(k) for k in register.PAYMENT_FIELDS} for r in rows])
+	doc.save()
+	return next(r for r in register.rows_of([doc.gstin]) if r["name"] == doc.name)
+
+
+# ── classification: branch transfers (round 6, gst/classify.py) ─────────────
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def branch_transfers(period: str, gstin: str | None = None) -> dict:
+	"""Per pair of the company's GSTINs, what the sender invoiced the receiver in the month against what the receiver
+	booked: sent, booked, difference and the lines that explain it, each drillable (gst/classify.py)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst import classify
+
+	return classify.branch_transfers(period, gstin or None)

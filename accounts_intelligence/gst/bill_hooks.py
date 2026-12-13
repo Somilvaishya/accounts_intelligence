@@ -87,12 +87,14 @@ def on_update_after_submit(doc, method=None):
 	"""A claim or unclaim made on the form: tie the filed periods it touched out again. Common credit (Rules 42/43)
 	changed on the form changes its period's reversal: kept in the GST Log."""
 	before = doc.get_doc_before_save() if gst.enabled() else None
-	if before and doc.meta.has_field("ai_itc_common") and bool(doc.get("ai_itc_common")) != bool(before.get("ai_itc_common")):
-		state = "marked" if doc.get("ai_itc_common") else "cleared"
-		register.log(
-			"Reversal", doc.doctype, [doc.name], period=doc.get("ai_itc_claimed_in"),
-			message=_("Common credit (Rules 42/43) {0} on the form").format(state),
-		)  # fmt: skip
+	for field, label in (("ai_itc_common", _("Common credit (Rules 42/43)")),
+						 ("ai_itc_not_common", _("Not common credit (Rules 42/43)"))):  # fmt: skip
+		if before and doc.meta.has_field(field) and bool(doc.get(field)) != bool(before.get(field)):
+			state = "marked" if doc.get(field) else "cleared"
+			register.log(
+				"Reversal", doc.doctype, [doc.name], period=doc.get("ai_itc_claimed_in"),
+				message=_("{0} {1} on the form").format(label, state),
+			)  # fmt: skip
 	pairs = doc.flags.ai_gst_recheck
 	if pairs and gst.enabled():
 		from accounts_intelligence.gst import tieout

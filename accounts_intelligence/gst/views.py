@@ -52,7 +52,7 @@ SETTINGS_ROUTE = "/app/accounts-intelligence-settings"
 def boot() -> dict:
 	"""What the pages need before anything else: mode, company, GSTINs, periods and what the user may do."""
 	from accounts_intelligence import roles
-	from accounts_intelligence.gst import codes
+	from accounts_intelligence.gst import codes, gstins
 	from accounts_intelligence.gst.api import ACT_ROLES, EXPLAIN_ROLES
 
 	settings = frappe.get_cached_doc(gst.SETTINGS)
@@ -61,12 +61,15 @@ def boot() -> dict:
 	# touching anything of India Compliance's.
 	enabled = gst.enabled()
 	company = gst.site_company() if enabled else None
+	places = gstins.locations(company) if enabled else {}
 	return {
 		"enabled": enabled,
 		"mode": settings.mode or "",
 		"company": company,
-		# isd (round 3, R7): an input service distributor registration: no GSTR-1 / GSTR-3B, claims or GSTR-2B
-		"gstins": [{"gstin": g, "state": _state(g), "isd": gst.is_isd(g)} for g in gst.company_gstins(company)]
+		# isd (round 3, R7): an input service distributor registration: no GSTR-1 / GSTR-3B, claims or GSTR-2B;
+		# location (round 6): its address's title, or city (gstins.location_of)
+		"gstins": [{"gstin": g, "state": _state(g), "isd": gst.is_isd(g), "location": places.get(g)}
+				   for g in gst.company_gstins(company)]  # fmt: skip
 		if enabled
 		else [],
 		"start_period": gst.start_period() if enabled else None,

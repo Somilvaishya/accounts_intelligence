@@ -16,6 +16,8 @@ soonest ("now") and the four cycles below it; the help guide explains each item 
 	             after 31 December, never done) and the running year; the Section 16(4) limit of each year with
 	             unclaimed bills (30 November after the year, or the annual return's filing date if earlier); Rule 37A;
 	             the Rules 42 / 43 final reversal (before the coming September return); the export LUT.
+	notices      round 6: each open notice, order or application with a due date (gst/cases.py): overdue once past,
+	             else due (the case's own date, not a return's).
 
 States: done (known done), due (open, its date not past), overdue (open, known late), unknown (not known: status not
 checked, bills that cannot be judged, a return whose filing is not recorded), not_yet (not due to start: GSTR-2B not
@@ -29,9 +31,9 @@ import frappe
 from frappe.utils import get_last_day, getdate
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import close, due, periods
+from accounts_intelligence.gst import cases, close, due, periods
 
-CYCLES = ("monthly", "quarterly", "half_yearly", "yearly")
+CYCLES = ("monthly", "quarterly", "half_yearly", "yearly", "notices")
 DONE, DUE, OVERDUE, UNKNOWN, NOT_YET, NA, INFO = "done", "due", "overdue", "unknown", "not_yet", "na", "info"
 STATES = (DONE, DUE, OVERDUE, UNKNOWN, NOT_YET, NA, INFO)
 OPEN = (close.TODO, close.BLOCKED, close.MISSING)
@@ -53,6 +55,7 @@ def calendar(gstin: str | None = None, today=None) -> dict:
 			rule37.work_out(filing, today)  # once for every GSTIN: each one's rows are read from this run
 		moved = itc04.movements(today) if filing else None  # job work movements, read once
 		for g in gstins:
+			found += cases.calendar_items(g, today)  # notices, orders and applications of any registration
 			if gst.is_isd(g):
 				found.append(_gstr6(g, today))
 				continue

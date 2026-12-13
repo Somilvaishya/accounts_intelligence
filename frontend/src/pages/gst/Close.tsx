@@ -17,7 +17,7 @@ import {
 import { useGstLoad } from "../../gst/fresh";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodedText, PullsOff } from "../../gst/hints";
-import { Badge, GstinChooser, OneGstinPicker, PageHead, oneGstin } from "../../gst/ui";
+import { Badge, GstinChooser, PageHead, oneGstin } from "../../gst/ui";
 
 /** The oldest period of the GSTIN with an overdue step or a return whose filing status is not known, or null. */
 function oldestUrgent(actions: NextAction[], gstin: string) {
@@ -31,7 +31,9 @@ export default function Close() {
   const [params, setParams] = useSearchParams();
   const gstin = boot ? oneGstin(boot, shell.gstin) : "";
   const wanted = params.get("period");
-  const chosen = isPeriod(wanted) ? wanted : null;
+  // A link's period, else the last month of the period chosen at the top; with neither, the oldest one urgent.
+  const linked = isPeriod(wanted) ? wanted : null;
+  const chosen = linked ?? shell.month ?? null;
   // No period asked: the oldest one with a return overdue or not known. Only loaded when needed.
   const actions = useGstLoad(
     () => (gstin && !chosen ? whenBoot(shell, () => getNextActions(gstin)) : new Promise<NextAction[]>(() => {})),
@@ -55,26 +57,29 @@ export default function Close() {
   // address shows that period too, so the picker and the steps agree. Only on an answer to what is asked now, never
   // on the previous period's, which would send the picker back.
   useEffect(() => {
-    if (!fresh || !data || (data.period === asked && chosen)) return;
+    if (!fresh || !data || !linked || data.period === linked) return;
     setParams((p) => {
       const n = new URLSearchParams(p);
       n.set("period", data.period);
       return n;
     }, { replace: true });
-  }, [fresh, data, asked, chosen, setParams]);
+  }, [fresh, data, linked, setParams]);
 
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
+  // Another period here is the period of every page: the top bar's month (a link's own period gives way to it).
   const setPeriod = (p: string) => setParams((old) => {
     const n = new URLSearchParams(old);
-    n.set("period", p);
+    n.delete("period");
+    n.delete("quarter");
+    n.set("from", p);
+    n.set("to", p);
     return n;
   }, { replace: true });
 
   return (
     <div className="space-y-5">
       <PageHead title="Month close" caption="Every step of closing a GSTR-3B period, in order. Work from the top: a step's button opens the screen that does it.">
-        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
         {gstin && asked && (
           <PeriodSelect value={fresh && data ? data.period : asked} periods={data?.periods ?? []} quarterly={!!data?.quarterly} onChange={setPeriod} />
         )}

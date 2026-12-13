@@ -2,25 +2,25 @@
 // the invoice), Rule 37A (the supplier's GSTR-3B not filed), Rules 42/43 (common credit against exempt turnover)
 // and Section 17(5) (booked by India Compliance itself, shown for information). Due rows are booked as a DRAFT
 // "Reversal Of ITC" journal entry that someone checks and submits in Desk; reclaims likewise.
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message } from "../../Layout";
 import {
   HEADS, bookReclaim, bookReversal, getGstr3bPeriods, getReversals, getRule42, type Heads, type ReadyBoot, type ReversalRow,
-  type DrillRef, type ReversalTotal, type Reversals as ReversalsData, type Rule42,
+  type DrillRef, type Reclaimable as ReclaimableData, type ReversalTotal, type Reversals as ReversalsData, type Rule42,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
 import {
-  HEAD_LABEL, amount, count, deskUrl, financialYear, humanize, isBill, periodKey, periodLabel, periodsBetween, rupees, taxOf,
+  BADGE, HEAD_LABEL, amount, count, deskUrl, financialYear, humanize, isBill, periodKey, periodLabel, periodsBetween, rupees, taxOf,
   type Tone,
 } from "../../gst/format";
 import { useGstLoad } from "../../gst/fresh";
 import { Figure, drillOf } from "../../gst/Breakup";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, GstinPicker, PageHead, Tabs, oneGstin, usePeriodFilter, periodChip } from "../../gst/ui";
+import { Badge, PageHead, Tabs, oneGstin, usePeriodFilter, periodChip } from "../../gst/ui";
 
 type Tab = "due" | "booked" | "reclaim due" | "reclaimed" | "all";
 const TABS: [Tab, string, Tone | undefined][] = [
@@ -106,7 +106,6 @@ export default function Reversals() {
       <PageHead title="Reversals" caption="Every reversal of input tax credit the law requires, booked or not, and the credit that can come back."
         range shown={loaded.data && (only.active || rule) ? [inRule.length, loaded.data.rows.length] : null}
         filters={[periodChip(only), !!rule && { key: "rule", label: <>Rule: {RULES.find(([k]) => k === rule)?.[1] ?? rule}</>, params: ["rule"], title: "Every rule" }]}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
 
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Rule">
@@ -121,6 +120,10 @@ export default function Reversals() {
       {rule && <p className="-mt-2 text-sm text-ink-2">{RULE_HELP[rule]}</p>}
 
       {rule === "42" && <Rule42Panel shell={shell} boot={boot} onBook={(d) => setDialog(d)} />}
+
+      {loaded.data?.reclaimable && loaded.data.reclaimable.amount > 0 && (
+        <Reclaimable data={loaded.data.reclaimable} active={tab === "reclaim due"} onOpen={() => set({ tab: "reclaim due" })} />
+      )}
 
       <Tabs label="Reversals by state" value={tab} onChange={(t) => set({ tab: t })}
         tabs={TABS.map(([key, label, tone]) => ({ key, label, tone, count: loaded.data ? (key === "all" ? inRule.length : inRule.filter((r) => r.state === key).length) : undefined }))} />
@@ -149,7 +152,7 @@ export default function Reversals() {
       )}
 
       {loaded.data && (only.active
-        ? <Totals totals={totalsOf(all)} tab={tab} rule={rule} scope={`Totals of the rows shown (${only.period ? only.label : "the period range"})`} />
+        ? <Totals totals={totalsOf(all)} tab={tab} rule={rule} scope={`Totals of the rows shown (${only.period ? only.label : "the period chosen"})`} />
         : <Totals totals={loaded.data.totals ?? []} tab={tab} rule={rule} scope="Totals for every period" />)}
 
       {selectable && ticked.length > 0 && (
@@ -177,6 +180,34 @@ export default function Reversals() {
       {dialog?.kind === "reclaim" && (
         <ReclaimDialog shell={shell} rows={dialog.rows} onClose={() => setDialog(null)}
           onMade={(je) => { setMade({ je, what: "reclaim" }); setSelected(new Set()); }} />
+      )}
+    </div>
+  );
+}
+
+/** "2025-2026" or "2025-26" → "FY 2025-26". */
+const fyLabel = (fy: string) => {
+  const m = /^(\d{4})-(\d{2}|\d{4})$/.exec(fy.trim());
+  return m ? `FY ${m[1]}-${m[2].slice(-2)}` : fy;
+};
+
+/** Reversed credit that can come back now, every period (last year's too), by financial year: one click lists it. */
+function Reclaimable({ data, active, onOpen }: { data: ReclaimableData; active: boolean; onOpen: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+      <button type="button" onClick={onOpen} aria-pressed={active}
+        title="Reversed credit that can be taken back now (bill paid, supplier filed): every period, last year's too"
+        className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium ring-1 ring-inset transition-colors ${
+          active ? "bg-accent text-white ring-accent" : BADGE.warn}`}>
+        <Icon name="undo" className="h-3.5 w-3.5" /> Reclaimable <span className="tabular-nums">{rupees(data.amount)}</span>
+        <span className="tabular-nums opacity-80">· {count(data.count)}</span>
+      </button>
+      {data.by_fy.length > 0 && (
+        <span className="text-xs tabular-nums text-ink-2">
+          {data.by_fy.map((y, i) => (
+            <span key={y.fy}>{i > 0 && " · "}{fyLabel(y.fy)} <b className="font-semibold">{rupees(y.amount)}</b> <span className="text-ink-3">({count(y.count)})</span></span>
+          ))}
+        </span>
       )}
     </div>
   );
@@ -459,7 +490,11 @@ function JeLink({ name, label }: { name: string; label: string }) {
 function Rule42Panel({ shell, boot, onBook }: { shell: GstShell; boot: ReadyBoot; onBook: (d: Dialog) => void }) {
   const gstin = oneGstin(boot, shell.gstin);
   const years = [...new Map(periodsBetween(boot.start_period, boot.latest_period).map((p) => [financialYear(p).from, financialYear(p)])).values()].reverse();
-  const [fy, setFy] = useState(years[0]?.from ?? "");
+  // A sub-choice: the year of the period chosen at the top (its last month), else the latest; it follows the top bar.
+  const topYear = shell.month ? financialYear(shell.month).from : "";
+  const start = years.some((y) => y.from === topYear) ? topYear : years[0]?.from ?? "";
+  const [fy, setFy] = useState(start);
+  useEffect(() => setFy(start), [start]);
   const fyArg = fy ? `${fy.slice(2)}-${Number(fy.slice(2)) + 1}` : "";
   const loaded = useGstLoad(
     () => (gstin && fyArg ? getRule42(gstin, fyArg) : new Promise<Rule42>(() => {})),
@@ -478,7 +513,7 @@ function Rule42Panel({ shell, boot, onBook }: { shell: GstShell; boot: ReadyBoot
           {years.map((y) => <option key={y.from} value={y.from}>{y.label}</option>)}
         </select>
       </div>
-      {!gstin && <p className="px-4 py-4 text-sm text-ink-3">Pick a GSTIN above: common credit is worked out per GSTIN.</p>}
+      {!gstin && <p className="px-4 py-4 text-sm text-ink-3">Pick a GSTIN at the top: common credit is worked out per GSTIN.</p>}
       {gstin && loaded.error && <p className="px-4 py-4 text-sm text-rose-700 dark:text-rose-400">{humanize(loaded.error)}</p>}
       {gstin && !d && !loaded.error && <p className="px-4 py-4 text-sm text-ink-3">Loading…</p>}
       {d && !d.applicable && (
@@ -531,7 +566,10 @@ function Rule42Panel({ shell, boot, onBook }: { shell: GstShell; boot: ReadyBoot
             {d.annual && (
               <tfoot className="border-t-2 border-line bg-sunken/40 font-semibold">
                 <tr>
-                  <td className="whitespace-nowrap px-4 py-2">Year true-up</td>
+                  <td className="px-4 py-2" title={d.annual.why ? humanize(d.annual.why) : undefined}>
+                    <span className="whitespace-nowrap">Year true-up · Rule 42(2)</span>
+                    {d.annual.due_by && <span className="block text-[11px] font-normal text-ink-3">by {d.annual.due_by}</span>}
+                  </td>
                   <HeadsCell h={d.annual.common} drill={drillOf(d.annual.drill, "common")} label="Common credit of the year" />
                   <td className="px-3 py-2 text-right tabular-nums">{amount(d.annual.exempt_turnover)}</td>
                   <td className="px-3 py-2 text-right tabular-nums">{amount(d.annual.total_turnover)}</td>

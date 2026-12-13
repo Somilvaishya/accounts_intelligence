@@ -20,11 +20,42 @@ export const PAGE_HELP: Record<string, HelpEntry> = {
     title: "Dashboard",
     what: "Is GST in order: what is due next, books vs portal vs IMS, and the few things that need you.",
     steps: [
+      "Pick the GSTIN (by its place) and the period at the top: every page shows that GSTIN and period. The Dashboard shows the last month of the period.",
       "Start with \"Now\": the duty due soonest. Its button opens the page that does it.",
-      "Below it, the calendar by cycle: monthly, quarterly, half-yearly, yearly. Red is overdue, amber is due.",
-      "Then \"Needs you\": what the autopilot could not settle, one button each.",
+      "Then \"Needs you\": what the autopilot could not settle, one button each. A notice or application due soon shows as one line above it.",
+      "The compliance calendar is as of today, whatever the period: it lists only steps that need action; done ones fold into one line.",
+      "\"Finish setting up\" lists only what is not done yet: one button or link each. It goes away when all is done.",
+      "On the purchases line, \"Why posting month ≠ claim month\" walks from the ITC of the bills posted in the month to the ITC claimed in its return.",
     ],
     auto: "The autopilot links exact matches, accepts them in IMS and uploads them, claims ready bills and drafts reversals, every hour.",
+  },
+  "compare:type": {
+    title: "Compare by type",
+    what: "Purchases or sales split by type: goods, services, capital goods, branch transfers, reverse charge, imports (sales: exempt, exports, SEZ).",
+    steps: [
+      "Each line is the books against GSTR-2B (purchases) or the filed GSTR-1 (sales), where the portal says it.",
+      "Open a figure for its documents; open a line to see those documents in Compare.",
+      "A branch transfer is a document between two GSTINs of the company's own PAN: check them on Branch transfers.",
+    ],
+  },
+  "compare:transfers": {
+    title: "Branch transfers",
+    what: "Invoices one of your GSTINs raised on another of your GSTINs, against the bills the receiving GSTIN booked.",
+    steps: [
+      "Each line is one pair: sender to receiver, for the month shown.",
+      "Sent and booked should be equal. A difference or an unmatched document means one side is missing or differs: open it for the documents.",
+      "Book the missing bill at the receiver, or correct the invoice at the sender.",
+    ],
+    rule: "Supplies between distinct persons (s.25(4), Schedule I) are taxable even within one company; the receiver claims the credit like any other bill.",
+  },
+  "compare:2a": {
+    title: "Compare with GSTR-2A",
+    what: "Every supplier document in GSTR-2A (it keeps changing as suppliers file), with its GSTR-2B, books and IMS status.",
+    steps: [
+      "\"2A only\": in GSTR-2A but not in your GSTR-2B yet: the supplier filed late or after the cut-off; it moves into a later GSTR-2B.",
+      "Use it to chase what is coming; claim only from GSTR-2B.",
+    ],
+    rule: "ITC follows GSTR-2B (s.16(2)(aa), Rule 36(4)); GSTR-2A is for information.",
   },
   compare: {
     title: "Compare",
@@ -73,7 +104,11 @@ export const PAGE_HELP: Record<string, HelpEntry> = {
   gstr1: {
     title: "GSTR-1",
     what: "Your filed GSTR-1 against the books, period by period.",
-    steps: ["Due the 11th (quarterly: the 13th after the quarter).", "Open a period to see each difference; amend it in the next GSTR-1."],
+    steps: [
+      "Due the 11th (quarterly: the 13th after the quarter).",
+      "Open a period: table by table (4A, 4B, 5, 6A…), books against filed, then each document that differs.",
+      "Amend a difference in the next GSTR-1.",
+    ],
     rule: "Amendments of a year are allowed until 30 November after the year, or the date its annual return is filed if earlier (s.37(3)).",
   },
   gstr3b: {
@@ -84,6 +119,28 @@ export const PAGE_HELP: Record<string, HelpEntry> = {
       "After filing: each table filed vs books. Explain or fix what differs.",
     ],
     rule: "Due the 20th (quarterly: 22nd / 24th by state). Interest at 18% on tax paid late (s.50).",
+  },
+  reconciliations: {
+    title: "Reconciliations",
+    what: "Each statement walks from one figure to another, line by line, and ends at the difference nothing explains.",
+    steps: [
+      "Read a statement top to bottom: the start figure, what is added and taken off, the end figure.",
+      "Green \"Nil\": explained to the rupee. Red: an unexplained difference: open its lines' figures for the documents and fix the cause.",
+      "\"Not known\": a figure is missing (such as a return not filed or not downloaded): it says which.",
+      "Keep the statements nil before you close the month: Month close checks them.",
+    ],
+    rule: "These are the statements an auditor asks for at GSTR-9 / 9C: books, GSTR-1, GSTR-3B and GSTR-2B tied to each other.",
+  },
+  cases: {
+    title: "Notices & applications",
+    what: "Every GST notice, order and application of the company: where it stands, when it is due, what is demanded and paid.",
+    steps: [
+      "New: record a notice, order or application (reference number, form, due date, the demand per head). It opens in Desk.",
+      "Due dates show here and on the Dashboard: red when overdue, amber in the next seven days.",
+      "When paid (DRC-03 or the cash ledger), enter the payment and whether the tax paid is claimable as ITC or an expense.",
+      "Close it with the outcome: in favour, against or partly.",
+    ],
+    rule: "Reply by the date in the notice; an order can be appealed (APL-01) within three months of it (s.107).",
   },
   close: {
     title: "Month close",
@@ -99,6 +156,7 @@ export const PAGE_HELP: Record<string, HelpEntry> = {
     title: "Reversals",
     what: "ITC to reverse: temporary (Rule 37 unpaid at 180 days, 37A supplier not filing) and permanent (Rules 42 / 43, 17(5)).",
     steps: [
+      "Reclaimable: credit reversed earlier (last year too) that can come back now. The chip opens them; book the reclaim.",
       "Due rows: book the reversal (a journal entry) in the open return's 4(B).",
       "Rule 37: the reversal is paid with interest; once the bill is paid, reclaim the credit.",
       "Rules 42 / 43: monthly, then the year's final figure before the September return (any excess with interest from 1 April).",
@@ -266,6 +324,16 @@ export const DUTY_HELP: Record<string, HelpEntry> = {
     what: "Exports and SEZ supplies without IGST need a Letter of Undertaking each year.",
     steps: ["File RFD-11 on the portal before the year starts (only if you export or supply to SEZ)."],
   },
+  cases: {
+    title: "A notice, order or application",
+    what: "A GST notice to reply to, a hearing to attend, a demand to pay, or an application you filed, by its due date.",
+    steps: [
+      "Open it under More, Notices & applications.",
+      "Reply, attend or pay by the due date; record a payment with its DRC-03 reference.",
+      "Update the status; close it with the outcome.",
+    ],
+    rule: "A demand paid after the due date carries interest (s.50); an order can be appealed within three months (s.107).",
+  },
 };
 
 /** The year by cycle, for the help drawer. */
@@ -331,9 +399,20 @@ export const GLOSSARY: [string, string][] = [
   ["Autopilot", "The routine work the system does itself, every action logged and undoable."],
 ];
 
-/** The help entry of the page at a path under /gst. */
-export function pageHelp(pathname: string): HelpEntry | undefined {
+/** The help entry's key of the page at a path under /gst: Compare's views have their own. */
+export function pageHelpKey(pathname: string, search?: URLSearchParams): string {
   const key = pathname.replace(/^\/gst\/?/, "").replace(/\/$/, "");
-  if (key === "home") return PAGE_HELP[""];
-  return PAGE_HELP[key];
+  if (key === "home") return "";
+  if (key === "compare" && search) {
+    const tab = (search.get("tab") ?? "").toLowerCase();
+    if (tab === "transfers") return "compare:transfers";
+    if (search.get("by") === "type" && (tab === "" || tab === "purchases" || tab === "sales")) return "compare:type";
+    if (search.get("source") === "2a" && (tab === "" || tab === "purchases")) return "compare:2a";
+  }
+  return key;
+}
+
+/** The help entry of the page at a path under /gst. */
+export function pageHelp(pathname: string, search?: URLSearchParams): HelpEntry | undefined {
+  return PAGE_HELP[pageHelpKey(pathname, search)];
 }

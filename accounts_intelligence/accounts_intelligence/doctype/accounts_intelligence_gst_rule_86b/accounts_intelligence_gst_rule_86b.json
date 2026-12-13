@@ -1,0 +1,51 @@
+{
+ "actions": [],
+ "creation": "2026-12-13 18:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "gstin",
+  "exemption",
+  "reason"
+ ],
+ "fields": [
+  {
+   "columns": 3,
+   "fieldname": "gstin",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "GSTIN",
+   "reqd": 1
+  },
+  {
+   "columns": 2,
+   "default": "Not known",
+   "fieldname": "exemption",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Exemption",
+   "options": "Not known\nExempt\nNot exempt",
+   "reqd": 1
+  },
+  {
+   "columns": 5,
+   "description": "Why, for example: a refund over ₹1 lakh last year of unutilised ITC (zero-rated supplies under LUT, or an inverted duty structure).",
+   "fieldname": "reason",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Reason"
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-13 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Accounts Intelligence",
+ "name": "Accounts Intelligence GST Rule 86B",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -16,6 +16,9 @@ export interface GstinRef {
   state: string;
   /** An Input Service Distributor registration: it files only GSTR-6 (the ISD page), no GSTR-1 / GSTR-3B. */
   isd?: boolean;
+  /** Where it is: the address title or the city, such as "Okhla Phase II"; absent on an older server (the state
+   * stands in for it). */
+  location?: string | null;
 }
 
 export interface Boot {
@@ -315,7 +318,7 @@ export interface PortalStatus extends GstinRef {
 
 // Month close, next actions ---------------------------------------------------------------------------------
 export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger", "reversals",
-  "jobwork", "isd", "suppliers", "annual", "home", "compare", "returns"] as const;
+  "jobwork", "isd", "suppliers", "annual", "home", "compare", "returns", "cases", "reconciliations"] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** A screen and its query string: gstin, period, tab, view, rule. */
@@ -375,6 +378,8 @@ export interface NextAction {
 
 /** One reason GST is not in order, with the screen that deals with it. */
 export interface VerdictLine {
+  /** What the line is about, such as "cases" (notices and applications due). */
+  kind?: string | null;
   tone: "red" | "amber";
   text: string;
   count: number | null;
@@ -516,7 +521,30 @@ export interface Gstr1Row {
   name: string | null;
 }
 
+/** One GSTR-1 table's figures: the tax per head, the taxable value and how many documents. */
+export type Gstr1TableHeads = Partial<TaxableHeads> & { count?: number | null };
+
+/** GSTR-1 table by table (4A, 4B, 5, 6A, 6B, 7, 8, 9B, 12…): books against filed. */
+export interface Gstr1TableRow {
+  /** Unique: "4A-intra", "6A-wp"… */
+  key?: string;
+  /** The form's table: 4A, 4B, 5, 6A… */
+  table: string;
+  /** What the line holds, such as "B2B intra-state". */
+  label?: string | null;
+  books: Gstr1TableHeads | null;
+  /** Null while the return is not filed (or its filed data is not here). */
+  filed: Gstr1TableHeads | null;
+  /** Filed less books, per head, taxable value and count; null when not filed. */
+  difference: Gstr1TableHeads | null;
+  state?: "ties" | "differs" | "na" | (string & {});
+  /** books, filed: the documents behind each. */
+  drill?: Drill | DrillRef | null;
+}
+
 export interface Gstr1Detail {
+  /** Table by table; null until the period is recomputed with them; absent on an older server. */
+  tables?: Gstr1TableRow[] | null;
   summary_books: Gstr1SummaryRow[];
   summary_filed: Gstr1SummaryRow[] | null;
   /** Why the stored result may not hold: never worked out, or the books changed since. */
@@ -735,7 +763,17 @@ export interface ReversalNote {
   message: string;
 }
 
+/** Reversed credit that can come back (reclaim due), every period including last year's, by financial year. */
+export interface Reclaimable {
+  count: number;
+  amount: number;
+  /** fy such as "2025-2026". */
+  by_fy: { fy: string; count: number; amount: number }[];
+}
+
 export interface Reversals {
+  /** Absent on an older server. */
+  reclaimable?: Reclaimable | null;
   rows: ReversalRow[];
   /** Every row whatever the state asked: due, booked, reclaim due, reclaimed, and per rule. */
   counts: Record<string, number> & { rules?: Record<string, number> };
@@ -765,8 +803,9 @@ export interface Rule42Month {
 
 export interface Rule42 {
   months: Rule42Month[];
-  /** The year's true-up: the same figures over the financial year. */
-  annual: Partial<Omit<Rule42Month, "period">> | null;
+  /** The year's true-up (Rule 42(2)): the same figures over the financial year; required against the monthly ones,
+   * and the return it goes in by. */
+  annual: (Partial<Omit<Rule42Month, "period">> & { monthly_required?: Heads | null; due_by?: string | null; fy?: string | null; why?: string | null }) | null;
   applicable: boolean;
   why: string | null;
 }
@@ -1400,7 +1439,8 @@ export interface Home {
   autopilot: AutopilotStatus;
 }
 
-export type CompareKind = "purchases" | "sales" | "reversals";
+/** purchases_2a: every GSTR-2A document with its GSTR-2B / books / IMS status and the supplier's filing. */
+export type CompareKind = "purchases" | "sales" | "reversals" | "purchases_2a";
 export type CompareView = "gaps" | "all";
 
 /** The books' side of a row: a bill (purchases), a Sales Invoice, or the reversal's bill or journal entry. */
@@ -1484,6 +1524,8 @@ export interface CompareRow {
   reclaimable?: number | null;
   /** Sales: the e-invoice. */
   einvoice?: { status: string | null; irn: string | null } | null;
+  /** GSTR-2A list: the supplier's filing as GSTR-2A has it. */
+  supplier_filing?: { gstr1_filed: boolean; gstr1_filed_on: string | null; gstr3b_filed: boolean; cancelled_on: string | null } | null;
 }
 
 export interface CompareCounts {
@@ -1558,6 +1600,42 @@ export interface CompareFilters {
 }
 
 export const getHome = (gstin?: string, period?: string) => call<Home>(m("home"), { gstin, period });
+
+/** A figure of the classification and of branch transfers: taxable value, the heads, their tax and the value (taxable
+ * + tax); a branch side also counts its documents. */
+export type ValueFigure = Partial<Heads> & { taxable?: number | null; tax?: number | null; value?: number | null; count?: number | null };
+
+/** Compare grouped by type (group_by=type, gst/classify.py): goods, services, capital goods, branch transfers in, reverse
+ * charge, imports and SEZ (purchases); goods, services, branch transfers out, exempt, exports, SEZ (sales). */
+export interface CompareTypeRow {
+  key: string;
+  type?: string | null;
+  label: string;
+  documents?: number | null;
+  /** The books. */
+  erp: ValueFigure;
+  /** GSTR-2B (purchases) or the filed GSTR-1 (sales), for the types the portal tells; null when it does not. */
+  portal: ValueFigure | null;
+  /** Books less portal tax; null when the portal side is not known. */
+  gap: number | null;
+  tone?: "ok" | "amber" | "red";
+  why?: string | null;
+  /** erp, portal: the documents behind each. */
+  drill?: Drill;
+}
+
+export interface CompareTypeTotals {
+  erp: ValueFigure;
+  portal: ValueFigure | null;
+  /** The portal's part that does not say goods, services or capital goods. */
+  portal_not_typed: ValueFigure | null;
+  drill?: Drill;
+}
+
+export type CompareByType = Omit<CompareResult, "rows"> & { rows: CompareTypeRow[]; totals?: CompareTypeTotals | null };
+
+export const getCompareByType = (kind: CompareKind, gstin: string | undefined, period: string | undefined, view: CompareView, filters: CompareFilters = {}) =>
+  call<CompareByType>(m("compare"), { kind, gstin, period, view, group_by: "type", ...filters });
 export const getCompare = (kind: CompareKind, gstin: string | undefined, period: string | undefined, view: CompareView, filters: CompareFilters = {}) =>
   call<CompareResult>(m("compare"), { kind, gstin, period, view, ...filters });
 export const getCompareBySupplier = (kind: CompareKind, gstin: string | undefined, period: string | undefined, view: CompareView, filters: CompareFilters = {}) =>
@@ -1570,7 +1648,9 @@ export const supplierFollowup = (gstin: string, supplierGstin: string, period: s
 
 /** A Needs-you action: only the app's GST methods are called; the arguments go as the server gave them. */
 export function runHomeAction(action: HomeAction) {
-  const method = action.method.replace(/^accounts_intelligence\./, "");
+  // A bare name ("pull_now", from the setup checklist) is one of api.py's.
+  const named = action.method.replace(/^accounts_intelligence\./, "");
+  const method = /^[a-z_]+$/.test(named) ? `gst.api.${named}` : named;
   if (!/^gst\.[a-z_.]+$/.test(method)) return Promise.reject(new Error(`Not an action this page can run: ${action.method}`));
   const args: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(action.args ?? {})) {
@@ -1651,7 +1731,8 @@ export const getGroupAreas = () => call<GroupAreas>("gst.group.areas", {});
 export const getChain = (a?: string, b?: string) => call<{ rows: ChainRow[]; truncated: boolean }>("gst.group.chain", { a, b });
 
 // Compliance calendar (gst/calendar.py) ------------------------------------------------------------------------------
-export type DutyCycle = "monthly" | "quarterly" | "half_yearly" | "yearly";
+/** notices: a notice, order or application with a due date (key case.<name>, help "cases"). */
+export type DutyCycle = "monthly" | "quarterly" | "half_yearly" | "yearly" | "notices";
 /** done (known done); due (open, its date not past); overdue (open, known late); unknown (not known: status not
  * checked, bills that cannot be judged, a filing not recorded); not_yet (not due to start); na (does not apply);
  * info (a date to keep, not tracked here). */
@@ -1704,3 +1785,224 @@ export async function downloadExcel(name: string, rows: (string | number | boole
   link.click();
   URL.revokeObjectURL(link.href);
 }
+
+// Round 6: setup checklist, GSTIN diagnostics, ITC bridge (gst/setup.py…), notices and applications, branch
+// transfers, reconciliation statements -------------------------------------------------------------------------------
+export type SetupKey = "otp" | "gstr1_filed" | "gstr3b_filed" | "gstr2a" | "ledger_opening" | "turnover_band" | "isd" | "supplier_status"
+  | "common_credit";
+
+/** One thing to set up once: done or not, and its one action (a POST, confirmed first) or link. */
+export interface SetupItem {
+  key: SetupKey | (string & {});
+  gstin: string | null;
+  done: boolean;
+  title: string;
+  detail: string | null;
+  /** A POST of api.py ("pull_now", "request_otp"…), confirmed first. */
+  action: HomeAction | null;
+  /** A GST page. */
+  link: PageLink | null;
+  /** A Desk route, such as Accounts Intelligence Settings. */
+  route?: string | null;
+}
+
+export const getSetupChecklist = () => call<SetupItem[]>(m("setup_checklist"), {});
+
+/** Every GSTIN on the company's addresses, and whether it is counted here: when not, why (another PAN, the address
+ * disabled, not linked to the company, no PAN on Company). */
+export interface GstinSetup {
+  /** Null for an address carrying another PAN's GSTIN (its address is named, never the GSTIN). */
+  gstin: string | null;
+  address: string | null;
+  addresses?: string[];
+  state: string | null;
+  location: string | null;
+  /** ISD, or the address's GST category. */
+  category: string | null;
+  isd?: boolean;
+  counted: boolean;
+  /** Why it is not counted. */
+  why: string | null;
+  /** Something to know about a counted one, such as an ISD whose address does not say so. */
+  note?: string | null;
+}
+
+export const getGstinSetup = () => call<GstinSetup[]>(m("gstin_setup"), {});
+
+/** A walk from one figure to another: each line adds or takes off, signed per head. */
+export interface WalkLine {
+  key?: string;
+  label: string;
+  /** "+" or "-" (the heads are then as the line shows them, under Add or Less); absent: the heads carry the sign. */
+  sign?: "+" | "-" | null;
+  heads: Partial<Heads>;
+  /** How many documents make the line, when it is documents. */
+  count?: number | null;
+  drill?: DrillRef | Drill | null;
+  note?: string | null;
+}
+
+/** ITC of the bills posted in the month (books) against the ITC claimed in the month's return, and the lines between. */
+export interface ItcBridge {
+  gstin?: string | null;
+  period?: string | null;
+  by_posting: Partial<Heads>;
+  /** Table 4(C) of the claim register for the month's return. */
+  by_claim: Partial<Heads>;
+  /** Each signed as it adds to by_posting (claimed later, not claimed, not claimable, claimed earlier, outside the
+   * register, posted earlier or later, reversals, reclaims); with them by_posting reaches by_claim. */
+  lines: WalkLine[];
+  /** by_claim less by_posting and the lines: nil. */
+  difference?: Partial<Heads> | null;
+  /** by_posting and by_claim: the documents behind each. */
+  drill?: Drill | null;
+  note?: string | null;
+}
+
+/** One GSTIN's month (gst/bridge.py). */
+export const getItcBridge = (gstin: string, period: string | undefined) => call<ItcBridge>(m("itc_bridge"), { gstin, period });
+
+// Notices and applications (Accounts Intelligence GST Case) ---------------------------------------------------------
+export const CASE_DOCTYPE = "Accounts Intelligence GST Case";
+export type CaseKind = "Notice" | "Order" | "Application";
+export const CASE_STATUSES = ["Pending", "Replied", "Hearing", "Order received", "Closed", "Appeal"] as const;
+
+/** Per head: tax, interest, penalty, late fee, and their total. */
+export type CaseHeads = Partial<Record<"tax" | "interest" | "penalty" | "late_fee" | "total", number | null>>;
+
+export interface CasePayment {
+  paid_on: string | null;
+  head: string | null;
+  amount: number;
+  /** Cash or credit ledger. */
+  paid_from: string | null;
+  /** DRC-03 / challan (CIN) reference. */
+  reference: string | null;
+  journal_entry: string | null;
+  payment_entry: string | null;
+}
+
+/** One notice, order or application (gst/cases.py). */
+export interface GstCase {
+  name: string;
+  kind: CaseKind | (string & {});
+  /** ASMT-10, DRC-01, DRC-01A, DRC-07, RFD-01, REG-14, LUT, APL-01, Other. */
+  form: string | null;
+  reference_no: string | null;
+  gstin: string | null;
+  subject?: string | null;
+  /** MMYYYY: the periods it is about. */
+  period_from?: string | null;
+  period_to?: string | null;
+  issued_on?: string | null;
+  due_date: string | null;
+  /** Next hearing, reply or compliance date: a Replied, Hearing or Appeal case is due by it. */
+  next_date?: string | null;
+  /** The date the case is due by (state, days_left): Pending its due date; an order its due date while unpaid or open
+   * to appeal; Replied / Hearing / Appeal its next date; closed none. */
+  due_by?: string | null;
+  /** CGST Act section of the demand: 73, 74, 76, 122-125, Other. */
+  section?: string | null;
+  status: string;
+  /** In favour, Against, Partly; null while open. */
+  outcome?: string | null;
+  closed_on?: string | null;
+  authority?: string | null;
+  demand?: CaseHeads | null;
+  paid?: CaseHeads | null;
+  /** Demand less paid of an open case; 0 once closed. */
+  outstanding?: number | null;
+  /** Refund and other applications. */
+  amount_applied?: number | null;
+  amount_granted?: number | null;
+  /** Tax paid: "Claimable as ITC" or "Expense". */
+  tax_treatment?: string | null;
+  notes?: string | null;
+  payments?: CasePayment[];
+  attachments?: { name: string; file_name: string | null; file_url: string | null }[];
+  /** overdue, due_soon, open, closed. */
+  state?: "overdue" | "due_soon" | "open" | "closed" | (string & {});
+  tone?: "red" | "amber" | null;
+  /** Days to the due date (negative once past). */
+  days_left?: number | null;
+  open?: boolean;
+  /** The Desk form. */
+  link?: string | null;
+}
+
+export interface CasesTotals {
+  pending: number;
+  due_7d: number;
+  overdue: number;
+  demand: number;
+  paid: number;
+  outstanding?: number;
+}
+
+export interface Cases {
+  rows: GstCase[];
+  totals: CasesTotals;
+  /** The form's choices: kind, form, status, outcome, tax_treatment, head, paid_from. */
+  options?: Record<string, string[]>;
+}
+
+export const getCases = (gstin?: string, kind?: string, status?: string) => call<Cases>(m("cases"), { gstin, kind, status });
+
+/** A line that explains a branch pair's difference: booked for another amount, in another month, not booked, no
+ * sender invoice. */
+export interface BranchLine extends ValueFigure {
+  key: string;
+  label: string;
+  drill?: DrillRef | null;
+}
+
+/** Branch transfers between two of the company's own GSTINs: the sender's invoices against the receiver's bills. */
+export interface BranchPair {
+  sender: string;
+  receiver: string;
+  /** Whether the receiver's books are here (one of the company's GSTINs on this site). */
+  receiver_books?: boolean;
+  sent: ValueFigure;
+  /** Null when the receiver's books are not here. */
+  booked: ValueFigure | null;
+  difference: ValueFigure | null;
+  matched?: number | null;
+  lines?: BranchLine[];
+  tone?: "ok" | "amber" | "red";
+  why?: string | null;
+  /** sent, booked, difference: the documents behind each. */
+  drill?: Drill | null;
+}
+
+export interface BranchTransfers {
+  period?: string | null;
+  gstins?: string[];
+  pairs: BranchPair[];
+  totals?: { sent: ValueFigure; booked: ValueFigure; difference: ValueFigure } | null;
+  note?: string | null;
+}
+
+export const getBranchTransfers = (period: string, gstin?: string) =>
+  call<BranchTransfers>(m("branch_transfers"), { period, gstin });
+
+// Reconciliation statements ------------------------------------------------------------------------------------------
+export type ReconKey = "gstr1_books" | "2b_books" | "3b_2b" | "gstr1_3b" | "rcm_cash" | "liability";
+
+/** A statement: a start figure, the lines that add or take off, the end figure, and what nothing explains. */
+export interface ReconStatement {
+  key: ReconKey | (string & {});
+  title: string;
+  /** heads null: not known (state not_known). */
+  start: { label: string; heads: Partial<Heads> | null; drill?: DrillRef | Drill | null };
+  /** Only the lines that move the figure. */
+  lines: WalkLine[];
+  end: { label: string; heads: Partial<Heads> | null; drill?: DrillRef | Drill | null };
+  /** End less start less the lines; null when not known. */
+  unexplained: Partial<Heads> | null;
+  /** nil: explained to the rupee; difference: something unexplained; not_known: a figure is missing (why). */
+  state: "nil" | "difference" | "not_known";
+  why: string | null;
+}
+
+export const getReconciliations = (gstin: string | undefined, period: string | undefined) =>
+  call<ReconStatement[] | { statements: ReconStatement[]; period?: string | null }>(m("reconciliations"), { gstin, period });

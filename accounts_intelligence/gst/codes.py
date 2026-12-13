@@ -40,6 +40,10 @@ TITLES = {
 	"L4": "Late fee due is more than late fee paid",
 	"L5": "Credit ledger differs from the books' input tax",
 	"L6": "Output tax left in the books after the set-off",
+	"L7": "Rule 86B: less than 1% of output tax paid in cash",
+	# law checks (round 6, law.py)
+	"B1": "Section 17(5): bill may carry blocked credit",
+	"B2": "Supplier credit note pending in IMS: ITC to reduce",
 	# reversals
 	"V1": "Rule 37: unpaid after 180 days, credit not reversed",
 	"V2": "Rule 37: credit reclaimed while still unpaid",

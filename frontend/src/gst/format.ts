@@ -162,7 +162,19 @@ export const PAGE_LABEL: Record<PageName, string> = {
   home: "Home",
   compare: "Compare",
   returns: "Returns",
+  cases: "Notices & applications",
+  reconciliations: "Reconciliations",
 };
+
+/** Where a GSTIN is, for a person: its location (the address title or city) and its state, once each. */
+export function gstinPlace(g: { state: string; location?: string | null } | undefined | null) {
+  if (!g) return "";
+  const place = g.location?.trim();
+  return place && place.toLowerCase() !== g.state.toLowerCase() ? `${place} · ${g.state}` : g.state;
+}
+
+/** "Okhla · Delhi · 07AAACK1234F1Z5", or "Delhi · 07…" with no location. */
+export const gstinLabel = (g: { gstin: string; state: string; location?: string | null }) => `${gstinPlace(g)} · ${g.gstin}`;
 
 
 export const STATE_LABEL: Record<StepState, string> = {
@@ -417,6 +429,8 @@ export const STATUS_VOCAB: [string, string, Tone][] = [
   ["period_mismatch", "Period mismatch", "warn"],
   ["amended", "Amended", "warn"],
   ["ims_rejected", "IMS rejected", "bad"],
+  // Purchases against GSTR-2A: in 2A, not in a GSTR-2B yet.
+  ["2a_only", "2A only", "warn"],
   // Sales.
   ["missing_in_gstr1", "Missing in GSTR-1", "bad"],
   ["missing_irn", "No IRN", "bad"],

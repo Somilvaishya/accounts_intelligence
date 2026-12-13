@@ -13,7 +13,7 @@ import { Figure, drillOf } from "../../gst/Breakup";
 import { useGstLoad } from "../../gst/fresh";
 import { count, deskUrl, humanize, type Tone } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, GstinPicker, PageHead, Tabs, oneGstin, usePeriodFilter, type PeriodFilter, periodChip } from "../../gst/ui";
+import { Badge, PageHead, Tabs, oneGstin, usePeriodFilter, type PeriodFilter, periodChip } from "../../gst/ui";
 
 type Tab = "overdue" | "open" | "closed";
 const STATE_TONE: Record<string, Tone> = { overdue: "bad", open: "warn", closed: "good" };
@@ -99,7 +99,6 @@ export default function Jobwork() {
     <div className="space-y-5">
       <PageHead title="Job work (ITC-04)" caption="Goods sent to job workers and what has come back, against the one-year (inputs) and three-year (capital goods) limits; and the ITC-04 returns."
         range filters={[periodChip(only)]} shown={data && only.active ? [all.length, data.challans.length] : null}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
 
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
@@ -112,7 +111,7 @@ export default function Jobwork() {
           <p className="-mt-2 text-sm text-ink-2">
             {CAPTION[tab]}
             {only.period && <> Showing what falls due in {only.label}: challans whose limit date is in it (an open one within {AMBER_DAYS} days of its limit counts now), and ITC-04 returns due in it.</>}
-            {only.ranged && <> The period range narrows closed challans (by the month sent) and ITC-04 returns (by the months they cover); open and overdue challans, and ITC-04 returns due or overdue, show whatever the range.</>}
+            {only.ranged && <> The period chosen at the top narrows closed challans (by the month sent) and ITC-04 returns (by the months they cover); open and overdue challans, and ITC-04 returns due or overdue, show whatever the range.</>}
           </p>
           <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`} role="tabpanel">
             <DataTable searchParam="q" rows={rows} columns={columns} rowKey={(c) => `${c.doctype}|${c.name}|${c.item_code ?? ""}`} search={search}
@@ -121,7 +120,7 @@ export default function Jobwork() {
               empty={only.period
                 ? { overdue: `Nothing went past its limit in ${only.label}.`, open: `Nothing out falls due in ${only.label}.`, closed: `Nothing that came back had its limit in ${only.label}.` }[tab]
                 : { overdue: "Nothing is past its limit.", open: "Nothing is out within its limit.",
-                  closed: only.ranged ? "Nothing sent in the period range has come back." : "Nothing has come back yet." }[tab]} />
+                  closed: only.ranged ? "Nothing sent in the period chosen has come back." : "Nothing has come back yet." }[tab]} />
           </section>
           <Itc04 shell={shell} data={data} gstin={oneGstin(boot, gstin)} only={only} />
         </>
@@ -219,7 +218,7 @@ function Itc04({ shell, data, gstin, only }: { shell: GstShell; data: JobworkDat
             })}
             {!periods.length && (
               <tr><td colSpan={5} className="px-4 py-6 text-center text-ink-3">
-                {only.period ? `No ITC-04 return falls due in ${only.label}.` : only.ranged && mine.length ? "No ITC-04 return in the period range, and none due." : "No ITC-04 period with movements."}
+                {only.period ? `No ITC-04 return falls due in ${only.label}.` : only.ranged && mine.length ? "No ITC-04 return in the period chosen, and none due." : "No ITC-04 period with movements."}
               </td></tr>
             )}
           </tbody>

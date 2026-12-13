@@ -23,7 +23,7 @@ import { useGstLoad } from "../../gst/fresh";
 import { useGst, type BillRef, type GstShell } from "../../gst/GstLayout";
 import { Help } from "../../gst/hints";
 import Table4Panel from "../../gst/Table4";
-import { Badge, GstinPicker, PageHead, PeriodPicker, Tabs, rangeLabel, type TabItem } from "../../gst/ui";
+import { Badge, PageHead, Tabs, rangeLabel, type TabItem } from "../../gst/ui";
 import { unclaimedParts } from "./Overview";
 import { Figure, drillOf } from "../../gst/Breakup";
 
@@ -171,10 +171,7 @@ export default function Claims() {
           nodoc && { key: "nodoc", label: "No supplier document", params: ["nodoc"], title: "Every bill of the tab" },
           deferred && { key: "deferred", label: "Deferred by a person", params: ["deferred"], title: "Every bill of the tab" },
           !!group && { key: "group", label: groupLabel(group), params: ["group", "step"], title: "Every stuck bill" },
-        ]}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
-        <PeriodPicker boot={boot} value={range} onChange={shell.setRange} />
-      </PageHead>
+        ]} />
 
       <Tabs label="Bills by claim state" value={tab}
         onChange={(t) => set({ tab: t, group: "", step: "", period: "", nodoc: "", notims: "", deferred: deferred && UNCLAIMED_TABS.includes(t) ? "1" : "" })}
@@ -300,7 +297,7 @@ function ClaimReadyDialog({ shell, gstin, period, onClose }: { shell: GstShell; 
       }}>
       <p>
         Claim every bill of {state} <span className="tabular-nums">{gstin}</span> that is ready for GSTR-3B <b>{label}</b>,
-        whatever period range is shown here?
+        whatever period is chosen at the top?
       </p>
       <p className="mt-2">
         {table.error ? <span className="text-rose-700 dark:text-rose-400">{table.error}</span>

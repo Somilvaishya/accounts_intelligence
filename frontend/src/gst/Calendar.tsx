@@ -1,12 +1,14 @@
 // The Dashboard's compliance calendar (api.compliance_calendar, loaded once by the layout and shared with the top bar's
-// counts): "Now" — the open duty due soonest, with its button;
-// the next dates in a strip; and every duty by cycle (monthly, quarterly, half-yearly, yearly), each a step with its
-// state, due date, open count, what to do, a link to the page that does it and its help.
-import { useState } from "react";
+// counts), as of today whatever period is chosen: "Now" (CalendarNow, at the top of the Dashboard) — the open duty due
+// soonest, with its button; then, lower down, the next dates in a strip and every duty by cycle (monthly, quarterly,
+// half-yearly, yearly, notices), each a step with its state, due date, open count, what to do, a link to the page that
+// does it and its help. Only what needs action is listed: done, not applicable and dates to keep fold into one line
+// per GSTIN; with several GSTINs each folds to its summary, except the one with the most urgent duty.
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import Icon, { type IconName } from "../components/Icon";
 import type { ComplianceCalendar, Duty, DutyCycle, DutyState } from "./api";
-import { count, humanize } from "./format";
+import { count, gstinPlace, humanize } from "./format";
 import type { GstShell } from "./GstLayout";
 
 const CYCLES: [DutyCycle, string][] = [
@@ -14,6 +16,8 @@ const CYCLES: [DutyCycle, string][] = [
   ["quarterly", "Quarterly"],
   ["half_yearly", "Half-yearly"],
   ["yearly", "Yearly"],
+  // Notices, orders and applications with a due date: shown only when there is one.
+  ["notices", "Notices"],
 ];
 
 const STATE_LOOK: Record<DutyState, { icon: IconName; label: string; cls: string }> = {
@@ -37,6 +41,12 @@ function when(due: string | null, today: string): string {
   return `${-days} ${days === -1 ? "day" : "days"} late`;
 }
 
+/** Today in the browser, as an ISO date. */
+const localToday = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
 function dueLabel(due: string | null): string {
   if (!due) return "";
   return new Date(due).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
@@ -59,20 +69,43 @@ function summary(duties: Duty[]): { text: string; tone: string } {
   return { text: parts.join(" · ") || "nothing to do", tone };
 }
 
-export default function Calendar({ shell, gstin }: { shell: GstShell; gstin: string }) {
+/** "Now": the open duty due soonest, at the top of the Dashboard. */
+export function CalendarNow({ shell, gstin }: { shell: GstShell; gstin: string }) {
   const loaded = shell.calendar;
-  const [cycle, setCycle] = useState<DutyCycle>("monthly");
   const data = loaded.data;
   if (loaded.error) return <div className="card px-4 py-3 text-sm text-rose-700 dark:text-rose-400">The compliance calendar could not load: {loaded.error}</div>;
   if (!data) return <div className="card px-4 py-3 text-sm text-ink-3">Working out what is due…</div>;
   const showGstin = !gstin && new Set(data.items.map((d) => d.gstin)).size > 1;
+  return <div className={`transition-opacity ${loaded.loading ? "opacity-60" : ""}`}><Now shell={shell} data={data} showGstin={showGstin} /></div>;
+}
+
+/** The next dates and every duty by cycle, as of today. */
+export default function Calendar({ shell, gstin }: { shell: GstShell; gstin: string }) {
+  const loaded = shell.calendar;
+  const [cycle, setCycle] = useState<DutyCycle>("monthly");
+  const data = loaded.data;
+  if (!data || loaded.error) return null;
+  const showGstin = !gstin && new Set(data.items.map((d) => d.gstin)).size > 1;
   return (
     <div className={`space-y-3 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
-      <Now shell={shell} data={data} showGstin={showGstin} />
       <Upcoming shell={shell} data={data} showGstin={showGstin} />
       <Cycles shell={shell} data={data} cycle={cycle} setCycle={setCycle} showGstin={showGstin} />
     </div>
   );
+}
+
+/** A step that asks for something: open, overdue, not known, or not yet started. Done, not applicable and dates to
+ * keep fold away. */
+const ACTIVE: DutyState[] = ["overdue", "due", "unknown", "not_yet"];
+const URGENCY: Record<string, number> = { overdue: 0, due: 1, unknown: 2, not_yet: 3 };
+
+/** The GSTIN whose group opens by itself: the one of "Now", else the one with the most urgent step (overdue first,
+ * then the earliest date). */
+function mostUrgent(data: ComplianceCalendar, duties: Duty[]): string | null {
+  if (data.now && duties.some((d) => d.gstin === data.now!.gstin)) return data.now.gstin;
+  const active = duties.filter((d) => ACTIVE.includes(d.state))
+    .sort((a, b) => URGENCY[a.state] - URGENCY[b.state] || (a.due_date ?? "9999").localeCompare(b.due_date ?? "9999"));
+  return active[0]?.gstin ?? null;
 }
 
 function Now({ shell, data, showGstin }: { shell: GstShell; data: ComplianceCalendar; showGstin: boolean }) {
@@ -145,12 +178,29 @@ function Cycles({ shell, data, cycle, setCycle, showGstin }: {
   shell: GstShell; data: ComplianceCalendar; cycle: DutyCycle; setCycle: (c: DutyCycle) => void; showGstin: boolean;
 }) {
   const duties = data.items.filter((d) => d.cycle === cycle);
+  const gstins = [...new Set(duties.map((d) => d.gstin))];
+  const urgent = mostUrgent(data, duties);
+  // With several GSTINs, each group starts folded to its summary, except the most urgent one.
+  const [opened, setOpened] = useState<Set<string>>(() => new Set(urgent ? [urgent] : []));
+  useEffect(() => setOpened(new Set(urgent ? [urgent] : [])), [cycle, urgent]);
+  const toggle = (g: string) => setOpened((o) => {
+    const n = new Set(o);
+    if (n.has(g)) n.delete(g);
+    else n.add(g);
+    return n;
+  });
+  const place = (g: string) => gstinPlace(shell.boot?.gstins.find((x) => x.gstin === g));
   return (
     <section className="card overflow-hidden" aria-label="Compliance calendar">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2">
-        <h2 className="font-semibold tracking-tight">Compliance calendar</h2>
+        <h2 className="font-semibold tracking-tight">
+          Compliance calendar
+          <span className="ml-2 text-xs font-normal text-ink-3" title="What is due as of today, whatever period is chosen at the top">
+            {data.today === localToday() ? "as of today" : `as of ${dueLabel(data.today)}`}, whatever the period
+          </span>
+        </h2>
         <div role="tablist" aria-label="Cycle" className="flex gap-1 overflow-x-auto">
-          {CYCLES.map(([key, label]) => {
+          {CYCLES.filter(([key]) => key !== "notices" || cycle === key || data.items.some((d) => d.cycle === key)).map(([key, label]) => {
             const open = data.items.filter((d) => d.cycle === key && OPEN.includes(d.state));
             const late = open.some((d) => d.state === "overdue");
             return (
@@ -167,24 +217,55 @@ function Cycles({ shell, data, cycle, setCycle, showGstin }: {
       </div>
       {!duties.length && <p className="px-4 py-4 text-sm text-ink-3">Nothing in this cycle for the GSTINs shown.</p>}
       {/* One list per GSTIN when several are shown, each numbered in its own order. */}
-      {[...new Set(duties.map((d) => d.gstin))].map((g) => {
+      {gstins.map((g) => {
         const own = duties.filter((d) => d.gstin === g);
         const said = summary(own);
+        const open = !showGstin || opened.has(g);
         return (
-          <div key={g}>
+          <div key={g} className="border-b border-line last:border-b-0">
             {showGstin && (
-              <h3 className="flex items-center gap-2 border-b border-line bg-sunken/50 px-4 py-1.5 text-xs font-semibold tabular-nums">
-                {g}
-                <span className={`font-normal ${said.tone}`}>{said.text}</span>
-              </h3>
+              <button type="button" onClick={() => toggle(g)} aria-expanded={open}
+                className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 bg-sunken/50 px-4 py-2 text-left text-xs hover:bg-sunken">
+                <Icon name="chevronRight" className={`h-3.5 w-3.5 shrink-0 text-ink-3 transition-transform ${open ? "rotate-90" : ""}`} />
+                <span className="font-semibold tabular-nums">{g}</span>
+                {place(g) && <span className="text-ink-2">{place(g)}</span>}
+                <span className={`font-medium ${said.tone}`}>· {said.text}</span>
+              </button>
             )}
-            <ol className="divide-y divide-line">
-              {own.map((d, i) => <DutyRow key={`${d.gstin}|${d.key}`} shell={shell} duty={d} n={i + 1} today={data.today} showGstin={false} />)}
-            </ol>
+            {open && <Steps shell={shell} own={own} today={data.today} />}
           </div>
         );
       })}
     </section>
+  );
+}
+
+/** A GSTIN's steps that ask for something; the rest (done, not applicable, dates to keep) as one line that shows them. */
+function Steps({ shell, own, today }: { shell: GstShell; own: Duty[]; today: string }) {
+  const [all, setAll] = useState(false);
+  const numbered = own.map((d, i) => ({ d, n: i + 1 }));
+  const active = numbered.filter(({ d }) => ACTIVE.includes(d.state));
+  const rest = numbered.filter(({ d }) => !ACTIVE.includes(d.state));
+  const shown = all ? numbered : active;
+  const n = (state: DutyState) => rest.filter(({ d }) => d.state === state).length;
+  const folded = [n("done") && `${n("done")} done`, n("na") && `${n("na")} not applicable`,
+    n("info") && `${n("info")} ${n("info") === 1 ? "date" : "dates"} to keep`].filter(Boolean).join(" · ");
+  return (
+    <>
+      {shown.length > 0 && (
+        <ol className="divide-y divide-line">
+          {shown.map(({ d, n: i }) => <DutyRow key={`${d.gstin}|${d.key}`} shell={shell} duty={d} n={i} today={today} showGstin={false} />)}
+        </ol>
+      )}
+      {rest.length > 0 && (
+        <button type="button" onClick={() => setAll(!all)} aria-expanded={all}
+          className="flex w-full items-center gap-2 border-t border-line px-4 py-2 text-left text-xs text-ink-3 hover:bg-sunken/40">
+          <Icon name="check" className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+          <span>{folded}</span>
+          <span className="font-medium text-accent">· {all ? "hide" : "show"}</span>
+        </button>
+      )}
+    </>
   );
 }
 

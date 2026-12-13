@@ -13,9 +13,9 @@ import {
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
 import { useGstLoad } from "../../gst/fresh";
-import { HEAD_LABEL, count, humanize, imsTone, isBill, isPeriod, periodLabel, periodsBetween, rupees, taxOf } from "../../gst/format";
+import { HEAD_LABEL, count, humanize, imsTone, isBill, isPeriod, periodLabel, rupees, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, Dialog, ErrorText, GstinChooser, OneGstinPicker, PageHead, Tabs, oneGstin } from "../../gst/ui";
+import { Badge, Dialog, ErrorText, GstinChooser, PageHead, Tabs, oneGstin } from "../../gst/ui";
 
 const VIEW_LABEL: Record<ImsView, string> = { decide: "To decide", upload: "To upload", unmatched: "Unmatched", all: "All" };
 
@@ -36,7 +36,9 @@ export default function Ims() {
   const [params, setParams] = useSearchParams();
   const gstin = boot ? oneGstin(boot, shell.gstin) : "";
   const view: ImsView = (IMS_VIEWS as readonly string[]).includes(params.get("view") ?? "") ? (params.get("view") as ImsView) : "decide";
-  const period = isPeriod(params.get("period")) ? params.get("period")! : "";
+  // The GSTR-2B period: one a link asked for, else the last month of the period chosen at the top, else every period.
+  const ownPeriod = isPeriod(params.get("period")) ? params.get("period")! : "";
+  const period = ownPeriod || shell.month || "";
   const q = (params.get("q") ?? "").trim();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [refused, setRefused] = useState<Record<string, string>>({});
@@ -81,19 +83,12 @@ export default function Ims() {
   return (
     <div className="space-y-5">
       <PageHead title="IMS & matching" caption="Decide each supplier document, upload the decisions to the portal, and match documents to bills."
+        month={ownPeriod ? null : shell.month ?? null}
         shown={fresh && q ? [rows.length, fresh.rows.length] : null}
         filters={[
-          !!period && { key: "period", label: <>GSTR-2B period: {periodLabel(period)}</>, params: ["period", "quarter"], title: "Every period" },
+          !!ownPeriod && { key: "period", label: <>GSTR-2B period: {periodLabel(ownPeriod)}</>, params: ["period", "quarter"], title: "The period chosen at the top" },
           !!q && { key: "q", label: <>Document: <span className="break-all">{q}</span></>, params: ["q"], title: "Every document" },
-        ]}>
-        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
-        {gstin && (
-          <select className="field" value={period} onChange={(e) => set({ period: e.target.value })} aria-label="Period">
-            <option value="">Every period</option>
-            {periodsBetween(boot.start_period, boot.latest_period).reverse().map((p) => <option key={p} value={p}>{periodLabel(p)}</option>)}
-          </select>
-        )}
-      </PageHead>
+        ]} />
 
       {!gstin && <GstinChooser boot={boot} noIsd title="Pick a GSTIN: IMS is decided and uploaded per GSTIN" onPick={shell.setGstin} />}
       {gstin && (

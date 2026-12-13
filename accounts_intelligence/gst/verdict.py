@@ -3,6 +3,8 @@ say why not, in this order, each only when it has something:
 
 	returns overdue        red    GSTR-1 / GSTR-3B known not filed after their due date (gst/filing.py)
 	status not known       amber  returns past their due date whose filing status was not checked since
+	notices due            red / amber  notices, orders and applications overdue (red) or due within 7 days (amber;
+	                                    gst/cases.py); a closed one never
 	red issues             red    unexplained red issues of every area but missing data (the Issues page's count)
 	ITC lost or expiring   red / amber  R15: unclaimed bills past (red) or near (amber) their Section 16(4) limit, posted
 	                                    from the start period on
@@ -18,7 +20,7 @@ import frappe
 from frappe.utils import flt, getdate
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import bills, close, periods
+from accounts_intelligence.gst import bills, cases, close, periods
 
 RED, AMBER = "red", "amber"
 
@@ -102,6 +104,10 @@ def work_out(gstin: str | None = None) -> dict:
 			len(unknown), None, {"page": "portal", "params": {"gstin": unknown[0][0]}},
 			f"{_plural(len(unknown), 'status', 'statuses')} not known",
 		)  # fmt: skip
+	due_cases = cases.summary(cases.due(gstins))  # round 6: notices and applications due within 7 days or overdue
+	if due_cases:
+		line(due_cases["tone"], f"{due_cases['title']}: {due_cases['detail']}", due_cases["count"], due_cases["amount"],
+			 cases.link(gstin), due_cases["title"], "cases")  # fmt: skip
 	red = [i for i in found if i["area"] != "data" and not i["explained"] and i["severity"] == RED]
 	if red:
 		line(RED, f"{_plural(len(red), 'red issue')} not explained.", len(red), None, {"page": "issues", "params": own},

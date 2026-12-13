@@ -640,9 +640,14 @@ class TestRule37Drafts(Rule37Case):
 
 
 class TestRule42Drafts(Rule42Case):
+	"""Rules 42 / 43 drafts only on common credit a person marked (setting "Marked bills only"): never on the "Non-stock
+	items" default's estimate, never on a figure whose classification is to be checked (E ÷ F = 1), never a Rule 42(2)
+	true-up (booked by hand)."""
+
 	def setUp(self):
 		super().setUp()
-		frappe.db.set_single_value(gst.SETTINGS, {"gst_autopilot": 1, "gst_reversal_account": None})
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_autopilot": 1, "gst_reversal_account": None,
+												  "gst_common_credit_basis": "Marked bills only"})  # fmt: skip
 		frappe.db.delete(LOG, {"source": autopilot.AUTOPILOT})
 
 	def test_drafts_the_rules_42_43_difference(self):
@@ -653,3 +658,17 @@ class TestRule42Drafts(Rule42Case):
 		row = frappe.get_all(REVERSAL, filters={"rule": "Rule 42"}, fields=["status", "due_period", "cgst"])
 		self.assertEqual([(r.status, r.due_period, r.cgst) for r in row], [("Draft", "112026", 4.5)])
 		self.assertEqual(autopilot.run(COMPANY_GSTIN)["gstins"][COMPANY_GSTIN]["drafts"], 0)
+
+	def test_never_drafts_on_the_non_stock_default(self):
+		frappe.db.set_single_value(gst.SETTINGS, "gst_common_credit_basis", "Non-stock items")
+		self.sales()
+		self.common()  # marked, but the basis is the default: the autopilot books nothing on it
+		self.claimed()
+		self.assertEqual(autopilot.run(COMPANY_GSTIN)["gstins"][COMPANY_GSTIN]["drafts"], 0)
+		self.assertEqual(frappe.get_all(REVERSAL, filters={"rule": "Rule 42"}), [])
+
+	def test_never_drafts_when_every_sale_is_exempt(self):
+		self.sales(taxable=0)  # E ÷ F = 1: check the classification first
+		self.common()
+		self.assertEqual(autopilot.run(COMPANY_GSTIN)["gstins"][COMPANY_GSTIN]["drafts"], 0)
+		self.assertEqual(frappe.get_all(REVERSAL, filters={"rule": "Rule 42"}), [])

@@ -110,6 +110,7 @@ SOURCES = (
 	Source("Accounts Intelligence GST Annual", "gstin", True),
 	Source("Accounts Intelligence GST Review", "gstin", True, periods=("period",)),
 	Source("Accounts Intelligence GSTIN Status", "gstin", True),
+	Source("Accounts Intelligence GST Case", "gstin", True),
 	# The action log names no GSTIN and is never modified after it is written (creation). A refusal changes nothing;
 	# what a claim, an IMS action, an explanation or a tie-out changes is counted in its own records, so a key of a
 	# GSTIN counts only the rows that name it (a pull's, an upload's: "<GSTIN>: ...").

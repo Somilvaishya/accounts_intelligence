@@ -18,7 +18,7 @@ import { Figure, drillOf } from "../../gst/Breakup";
 import { useGstLoad } from "../../gst/fresh";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodeTag, CodedText } from "../../gst/hints";
-import { Badge, ErrorText, GstinChooser, OneGstinPicker, PageHead, oneGstin } from "../../gst/ui";
+import { Badge, ErrorText, GstinChooser, PageHead, oneGstin } from "../../gst/ui";
 
 const GSTR9: [string, string][] = [
   ["4", "4 Outward supplies on which tax is payable"],
@@ -56,7 +56,7 @@ const NOT_KNOWN = "Not known: what this figure is built from (a return or its do
 /** "2026-2027" for the financial year a period falls in. */
 const fyOf = (period: string) => {
   const y = financialYear(period);
-  return { key: `${y.from.slice(2)}-${y.to.slice(2)}`, label: y.label };
+  return { key: `${y.from.slice(2)}-${y.to.slice(2)}`, label: y.label, from: y.from, to: y.to };
 };
 
 type Dialog = { kind: "edit"; line: AnnualLine; cols: readonly Col[] } | { kind: "explain"; item: RedItem } | { kind: "reopen"; item: RedItem };
@@ -67,7 +67,8 @@ export default function Annual() {
   const [params, setParams] = useSearchParams();
   const gstin = boot ? oneGstin(boot, shell.gstin) : "";
   const years = boot ? [...new Map(periodsBetween(boot.start_period, boot.latest_period).map((p) => [fyOf(p).key, fyOf(p)])).values()].reverse() : [];
-  const asked = params.get("fy") ?? "";
+  // A link's year, else the year of the period chosen at the top (its last month), else the latest.
+  const asked = params.get("fy") || (shell.month ? fyOf(shell.month).key : "");
   const fy = years.some((y) => y.key === asked) ? asked : years[0]?.key ?? "";
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [busy, setBusy] = useState(false);
@@ -95,9 +96,18 @@ export default function Annual() {
   return (
     <div className="space-y-5">
       <PageHead title="Annual (GSTR-9 / 9C)" caption="The year's annual return built from what was filed and claimed, and the books reconciled with it. Each line says where it comes from.">
-        <OneGstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
         <select className="field" value={fy} aria-label="Financial year"
-          onChange={(e) => setParams((p) => { const n = new URLSearchParams(p); n.set("fy", e.target.value); return n; }, { replace: true })}>
+          onChange={(e) => setParams((p) => {
+            // Another year here is the period of every page: April to March of it at the top.
+            const n = new URLSearchParams(p);
+            const y = years.find((x) => x.key === e.target.value);
+            n.delete("fy");
+            if (y) {
+              n.set("from", y.from);
+              n.set("to", y.to);
+            }
+            return n;
+          }, { replace: true })}>
           {years.map((y) => <option key={y.key} value={y.key}>{y.label}</option>)}
         </select>
       </PageHead>

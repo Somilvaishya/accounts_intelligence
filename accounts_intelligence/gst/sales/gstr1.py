@@ -347,6 +347,8 @@ def compute(gstin: str, period: str, save: bool = True, today=None) -> dict:
 	filed = attached_json(log.name) if is_filed and log.filed else None
 
 	due = due_date(gstin, period, preference)
+	from accounts_intelligence.gst.sales import tables
+
 	result = {
 		"gstin": gstin,
 		"return_type": RETURN_TYPE,
@@ -360,6 +362,7 @@ def compute(gstin: str, period: str, save: bool = True, today=None) -> dict:
 		"difference": None,
 		"counts": dict.fromkeys(COUNT_KEYS.values(), 0),
 		"rows": {"rows": [], "truncated": False, "total": 0},
+		"tables": tables.compare(gstin, books, filed),  # table by table (round 6, U11)
 		"stale": 0,
 		"checked_on": started,
 	}
@@ -388,7 +391,7 @@ def compute(gstin: str, period: str, save: bool = True, today=None) -> dict:
 	return result
 
 
-JSON_FIELDS = ("books", "filed", "difference", "counts", "books_summary", "filed_summary", "rows")
+JSON_FIELDS = ("books", "filed", "difference", "counts", "books_summary", "filed_summary", "rows", "tables")
 
 
 def _dumps(value):
@@ -655,6 +658,8 @@ def detail(gstin: str, period: str) -> dict:
 		"summary_books": (record or {}).get("books_summary") or [],
 		"summary_filed": (record or {}).get("filed_summary"),
 		"rows": (record or {}).get("rows", {}).get("rows", []),
+		# table by table (round 6, U11; tables.py): None when the period was not worked out with them
+		"tables": (record or {}).get("tables"),
 		"note": note,
 	}
 
@@ -738,8 +743,23 @@ def _s1(gstins) -> list[dict]:
 	return out
 
 
+def _docstatus_at(to: int) -> str:
+	"""SQL: when the Sales Invoice `si` was submitted (to 1) or cancelled (to 2), by Frappe's Version row of that
+	docstatus change (Sales Invoice tracks changes); NULL when it has none (inserted already submitted, or tracking
+	off)."""
+	return f"""(select min(v.creation) from `tabVersion` v
+		where v.ref_doctype = 'Sales Invoice' and v.docname = si.name
+			and json_contains(json_extract(v.data, '$.changed'), '[["docstatus", {to - 1}, {to}]]'))"""
+
+
 def _s2(gstins) -> list[dict]:
-	"""Sales documents of a filed GSTR-1 period made (or cancelled) after its filing date."""
+	"""Sales documents of a filed GSTR-1 period made (or cancelled) after its filing date.
+
+	Round 6 (G8 noise): only the document's own submit or cancel counts, never a later write to its row or its ledger:
+	submitted = its Version row of docstatus 0 → 1, else its creation (a draft made before the filing and submitted
+	after is still found); cancelled = its Version row of 1 → 2, else its last change. A repost (Repost Item Valuation,
+	Repost Accounting Ledger) makes its GL Entries again and payments, outstanding or status touch its row: neither
+	changes what GSTR-1 carries. A row not changed after the filing date at all is left out before Versions are read."""
 	start = periods.key(gst.start_period())
 	found = []
 	for gstin in gstins:
@@ -749,10 +769,10 @@ def _s2(gstins) -> list[dict]:
 				continue
 			log = logs.get((gstin, period))
 			from_date, to_date = date_range(gstin, period, log.filing_preference if log else None)
-			# submitted: when its first GL Entry was made (a draft made before the filing may be submitted after);
-			# cancelled: when it was last changed
+			# submitted / cancelled: when that docstatus change was made (_docstatus_at), not when the row or its GL
+			# Entries were last written
 			for row in frappe.db.sql(
-				"""
+				f"""
 				select si.name, si.posting_date, si.docstatus, si.customer_name, si.grand_total, si.is_return,
 					si.creation, si.modified
 				from `tabSales Invoice` si
@@ -760,11 +780,9 @@ def _s2(gstins) -> list[dict]:
 					and ifnull(si.is_opening, 'No') != 'Yes'
 					and si.posting_date between %(from_date)s and %(to_date)s
 					and ifnull(si.billing_address_gstin, '') != si.company_gstin
-					and ((si.docstatus = 1 and date(coalesce(
-							(select min(gle.creation) from `tabGL Entry` gle
-							where gle.voucher_type = 'Sales Invoice' and gle.voucher_no = si.name),
-							si.creation)) > %(filed_on)s)
-						or (si.docstatus = 2 and date(si.modified) > %(filed_on)s))
+					and date(si.modified) > %(filed_on)s
+					and ((si.docstatus = 1 and date(coalesce({_docstatus_at(1)}, si.creation)) > %(filed_on)s)
+						or (si.docstatus = 2 and date(coalesce({_docstatus_at(2)}, si.modified)) > %(filed_on)s))
 				order by si.posting_date, si.name
 				""",
 				{"gstin": gstin, "from_date": from_date, "to_date": to_date, "filed_on": filed_on},

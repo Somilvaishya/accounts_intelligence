@@ -7,6 +7,7 @@ import { GST_ON, GST_ONLY, GST_SECTION, IS_SERVER } from "./gst/SectionSwitch";
 import Layout from "./Layout";
 import Dashboard from "./pages/Dashboard";
 import Annual from "./pages/gst/Annual";
+import Cases from "./pages/gst/Cases";
 import Claims from "./pages/gst/Claims";
 import Close from "./pages/gst/Close";
 import Compare from "./pages/gst/Compare";
@@ -22,6 +23,7 @@ import Issues from "./pages/gst/Issues";
 import Ledger from "./pages/gst/Ledger";
 import Overview from "./pages/gst/Overview";
 import Portal from "./pages/gst/Portal";
+import Reconciliations from "./pages/gst/Reconciliations";
 import Reversals from "./pages/gst/Reversals";
 import Isd from "./pages/gst/Isd";
 import Jobwork from "./pages/gst/Jobwork";
@@ -79,6 +81,8 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
             {GST_ON && <Route path="periods" element={<Moved to="/gst/gstr3b" />} />}
             {GST_ON && <Route path="ledger" element={<Ledger />} />}
             {GST_ON && <Route path="annual" element={<Annual />} />}
+            {GST_ON && <Route path="cases" element={<Cases />} />}
+            {GST_ON && <Route path="reconciliations" element={<Reconciliations />} />}
             {GST_ON && <Route path="portal" element={<Portal />} />}
             {IS_SERVER && <Route path="group" element={<GroupGrid />} />}
             {IS_SERVER && <Route path="group/chain" element={<GroupChain />} />}

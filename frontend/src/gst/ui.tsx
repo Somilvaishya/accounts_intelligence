@@ -1,4 +1,5 @@
-// Small building blocks of the GST pages: badges, dialogs, tiles and the period and GSTIN pickers.
+// Small building blocks of the GST pages: badges, dialogs, tiles, the page head and the GSTIN chooser of a page that
+// needs one GSTIN. The GSTIN and period selectors every page reads are the top bar's (Scope.tsx).
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
@@ -7,8 +8,9 @@ import type { Boot, DrillRef, ReadyBoot, Tile } from "./api";
 import { Figure } from "./Breakup";
 import { Freshness } from "./fresh";
 import type { GstShell } from "./GstLayout";
+import { periodShort } from "./Scope";
 import {
-  BADGE, count, financialYear, isPeriod, periodKey, periodLabel, periodsBetween, quarter, rupees, shiftPeriod, taxOf, type Tone,
+  BADGE, count, gstinPlace, isPeriod, periodKey, periodLabel, periodsBetween, quarter, rupees, taxOf, type Tone,
 } from "./format";
 
 export function Badge({ tone = "muted", children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
@@ -30,29 +32,28 @@ export interface ActiveFilter {
   title?: string;
 }
 
-/** The page's title, caption and controls; under them how fresh its data is (Refresh), and every filter it applies
- * as a chip with a ×: the GSTIN and, when `range`, the shared period range (both kept from page to page), then the
- * page's own `filters`. `shown`: the page's list, filtered and in all, said as "N of M" while a filter is set. */
-export function PageHead({ title, caption, children, filters = [], range = false, shown }: {
+/** The page's title, caption and controls; under them how fresh its data is (Refresh), and every filter of the page's
+ * own as a chip with a ×. The GSTIN and the period are the top bar's (Scope.tsx): not repeated here, except to say
+ * what the page does with the period: `month`, the one month a page of one month shows (the end of the period
+ * chosen, else its own default such as the open period); `every`, a page the period does not narrow. `range`: the
+ * page narrows its list to the period, `shown` then says "N of M". */
+export function PageHead({ title, caption, children, filters = [], range = false, month, monthWhy = "the open period", every = false, shown }: {
   title: string; caption?: ReactNode; children?: ReactNode;
   filters?: (ActiveFilter | null | false | undefined | "")[];
   /** The page applies the shared period range (from – to) to what it shows. */
   range?: boolean;
+  /** The one month the page shows. */
+  month?: string | null;
+  /** What that month is when no period is chosen at the top: "the open period". */
+  monthWhy?: string;
+  /** The period chosen does not narrow this page. */
+  every?: boolean;
   shown?: [number, number] | null;
 }) {
   const shell = useOutletContext<GstShell | undefined>();
   const [, setParams] = useSearchParams();
   const chips: ActiveFilter[] = [];
   const boot = shell?.boot;
-  if (shell && boot && shell.gstin && boot.gstins.length > 1) {
-    const state = boot.gstins.find((g) => g.gstin === shell.gstin)?.state;
-    chips.push({ key: "gstin", label: <>GSTIN: {state ? `${state} · ` : ""}<span className="tabular-nums">{shell.gstin}</span></>,
-      params: ["gstin"], title: "Every GSTIN" });
-  }
-  if (range && shell && boot?.start_period && (shell.range.from || shell.range.to)) {
-    chips.push({ key: "range", label: <>Period: {rangeLabel(boot as ReadyBoot, shell.range)}</>, params: ["from", "to"],
-      title: `Every period since ${periodLabel(boot.start_period)}` });
-  }
   for (const f of filters) if (f) chips.push(f);
   // One change of the address for every chip cleared: two changes in a row would each start from the same address.
   const drop = (list: ActiveFilter[]) => {
@@ -66,21 +67,37 @@ export function PageHead({ title, caption, children, filters = [], range = false
     }
     for (const chip of list) if (!chip.params?.length) chip.onClear?.();
   };
+  const chosen = !!shell && !!(shell.range.from || shell.range.to);
+  const oneMonth = chosen && shell!.range.from === shell!.range.to;
+  let note: ReactNode = null;
+  if (month && isPeriod(month) && boot?.start_period) {
+    if (!chosen) note = <>Shows {periodLabel(month)}, {monthWhy}. Pick a month at the top for another.</>;
+    else if (!oneMonth || shell!.range.to !== month) {
+      note = <>Shows one month, {periodLabel(month)}{shell!.range.to === month ? <>: the last of {periodShort(boot, shell!.range)}</> : null}.</>;
+    }
+  } else if (every && chosen) {
+    note = <>Every period: the period chosen at the top does not narrow this page.</>;
+  }
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
           {caption && <p className="mt-0.5 text-sm text-ink-3">{caption}</p>}
+          {note && (
+            <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-ink-2">
+              <Icon name="calendar" className="h-3.5 w-3.5 shrink-0 text-accent" /> <span>{note}</span>
+            </p>
+          )}
           <Freshness />
         </div>
         {children && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{children}</div>}
       </div>
-      {chips.length > 0 && (
+      {(chips.length > 0 || (range && shown && shown[0] !== shown[1])) && (
         <div className="flex flex-wrap items-center gap-1.5" aria-label="Filters">
-          <span className="caps mr-0.5">Filtered</span>
+          {chips.length > 0 && <span className="caps mr-0.5">Filtered</span>}
           {chips.map((chip) => <Chip key={chip.key} filter={chip} onClear={() => drop([chip])} />)}
-          {shown && <span className="text-xs tabular-nums text-ink-3">· {count(shown[0])} of {count(shown[1])} shown</span>}
+          {shown && <span className="text-xs tabular-nums text-ink-3">{chips.length ? "· " : ""}{count(shown[0])} of {count(shown[1])} shown{!chips.length && range ? ": the period chosen" : ""}</span>}
           {chips.length > 1 && (
             <button type="button" className="text-xs text-ink-3 underline hover:text-ink" onClick={() => drop(chips)}>Clear all</button>
           )}
@@ -212,109 +229,10 @@ export function CountCard({ label, value, to, tone, caption }: { label: string; 
 
 /** An ISD registration on a page of GSTR-1 / GSTR-3B work: shown, not chosen. */
 const ISD_NOTE = "ISD: see the ISD page";
-const gstinOption = (g: Boot["gstins"][number], noIsd: boolean) => (
-  <option key={g.gstin} value={g.gstin} disabled={noIsd && !!g.isd}>
-    {g.state} · {g.gstin}{noIsd && g.isd ? ` · ${ISD_NOTE}` : ""}
-  </option>
-);
-
-/** `noIsd`: the page is about GSTR-1 / GSTR-3B work, which an ISD registration does not have. */
-export function GstinPicker({ boot, value, onChange, noIsd = false }: { boot: Boot; value: string; onChange: (gstin: string) => void; noIsd?: boolean }) {
-  if (boot.gstins.length < 2) {
-    const only = boot.gstins[0];
-    return only ? <span className="text-sm text-ink-2">{only.state} · <span className="tabular-nums">{only.gstin}</span></span> : null;
-  }
-  return (
-    <select className="field max-w-full" value={value} onChange={(e) => onChange(e.target.value)} aria-label="GSTIN">
-      <option value="">Overall · {boot.gstins.length} GSTINs</option>
-      {boot.gstins.map((g) => gstinOption(g, noIsd))}
-    </select>
-  );
-}
 
 export interface Range {
   from?: string;
   to?: string;
-}
-
-type Mode = "all" | "month" | "quarter" | "year" | "range";
-
-function modeOf(range: Range): Mode {
-  const { from, to } = range;
-  if (!from || !to) return "all";
-  if (from === to) return "month";
-  const q = quarter(from);
-  if (q.from === from && q.to === to) return "quarter";
-  const fy = financialYear(from);
-  if (fy.from === from && fy.to === to) return "year";
-  return "range";
-}
-
-/** Month, quarter, financial year or any range of periods; "all" is the server's default range (start to now). */
-export function PeriodPicker({ boot, value, onChange }: { boot: ReadyBoot; value: Range; onChange: (range: Range) => void }) {
-  const latest = boot.latest_period;
-  const first = shiftPeriod(boot.start_period, -12);
-  const months = periodsBetween(first, latest).reverse();
-  // Only an end (a link "up to this period"): a range from the start period, not "since the start".
-  const filled: Range = value.to && !value.from ? { from: boot.start_period, to: value.to } : value;
-  const [mode, setMode] = useState<Mode>(() => modeOf(filled));
-  useEffect(() => setMode((current) => (current === "range" && modeOf(filled) !== "all" ? current : modeOf(filled))), [filled.from, filled.to]);
-
-  const quarters = [...new Map(months.map((p) => [quarter(p).from, quarter(p)])).values()];
-  const years = [...new Map(months.map((p) => [financialYear(p).from, financialYear(p)])).values()];
-
-  const choose = (next: Mode) => {
-    setMode(next);
-    if (next === "all") onChange({});
-    if (next === "month") onChange({ from: latest, to: latest });
-    if (next === "quarter") onChange({ from: quarter(latest).from, to: quarter(latest).to });
-    if (next === "year") onChange({ from: financialYear(latest).from, to: financialYear(latest).to });
-    if (next === "range") onChange({ from: value.from ?? boot.start_period, to: value.to ?? latest });
-  };
-  const from = value.from ?? boot.start_period;
-  const to = value.to ?? latest;
-
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-sm">
-      <select className="field" value={mode} onChange={(e) => choose(e.target.value as Mode)} aria-label="Period type">
-        <option value="all">Since {periodLabel(boot.start_period)}</option>
-        <option value="month">Month</option>
-        <option value="quarter">Quarter</option>
-        <option value="year">Financial year</option>
-        <option value="range">From – to</option>
-      </select>
-      {mode === "month" && (
-        <select className="field" value={from} onChange={(e) => onChange({ from: e.target.value, to: e.target.value })} aria-label="Month">
-          {months.map((p) => <option key={p} value={p}>{periodLabel(p)}</option>)}
-        </select>
-      )}
-      {mode === "quarter" && (
-        <select className="field" value={quarter(from).from} aria-label="Quarter"
-          onChange={(e) => onChange({ from: e.target.value, to: quarter(e.target.value).to })}>
-          {quarters.map((q) => <option key={q.from} value={q.from}>{q.label}</option>)}
-        </select>
-      )}
-      {mode === "year" && (
-        <select className="field" value={financialYear(from).from} aria-label="Financial year"
-          onChange={(e) => onChange({ from: e.target.value, to: financialYear(e.target.value).to })}>
-          {years.map((y) => <option key={y.from} value={y.from}>{y.label}</option>)}
-        </select>
-      )}
-      {mode === "range" && (
-        <>
-          <select className="field" value={from} aria-label="From"
-            onChange={(e) => onChange({ from: e.target.value, to: periodKey(e.target.value) > periodKey(to) ? e.target.value : to })}>
-            {months.map((p) => <option key={p} value={p}>{periodLabel(p)}</option>)}
-          </select>
-          <span className="text-ink-3">to</span>
-          <select className="field" value={to} aria-label="To"
-            onChange={(e) => onChange({ from: periodKey(e.target.value) < periodKey(from) ? e.target.value : from, to: e.target.value })}>
-            {months.map((p) => <option key={p} value={p}>{periodLabel(p)}</option>)}
-          </select>
-        </>
-      )}
-    </div>
-  );
 }
 
 /** The GSTR-3B period a page was opened for, such as by a month close step: `period` in the address, with
@@ -485,17 +403,6 @@ export function oneGstin(boot: Boot, gstin: string) {
   return gstin || (boot.gstins.length === 1 ? boot.gstins[0].gstin : "");
 }
 
-/** The GSTIN picker of a page that needs one GSTIN (no "Overall"). */
-export function OneGstinPicker({ boot, value, onChange, noIsd = false }: { boot: Boot; value: string; onChange: (gstin: string) => void; noIsd?: boolean }) {
-  if (boot.gstins.length < 2) return <GstinPicker boot={boot} value={value} onChange={onChange} noIsd={noIsd} />;
-  return (
-    <select className="field max-w-full" value={value} onChange={(e) => onChange(e.target.value)} aria-label="GSTIN">
-      {!value && <option value="">Choose a GSTIN…</option>}
-      {boot.gstins.map((g) => gstinOption(g, noIsd))}
-    </select>
-  );
-}
-
 /** "Pick a GSTIN": every GSTIN of the company as a card, with what `note` says about it. */
 export function GstinChooser({ boot, title, onPick, note, noIsd = false }: {
   boot: Boot; title: string; onPick: (gstin: string) => void; note?: (gstin: string) => ReactNode; noIsd?: boolean;
@@ -508,7 +415,7 @@ export function GstinChooser({ boot, title, onPick, note, noIsd = false }: {
           <button key={g.gstin} type="button" onClick={() => onPick(g.gstin)} disabled={noIsd && !!g.isd} title={noIsd && g.isd ? ISD_NOTE : undefined}
             className="flex items-center justify-between gap-3 rounded-lg border border-line px-3 py-2.5 text-left transition-colors enabled:hover:border-accent/50 enabled:hover:bg-sunken disabled:opacity-50">
             <span className="min-w-0">
-              <span className="block font-medium">{g.state}</span>
+              <span className="block font-medium">{gstinPlace(g)}</span>
               <span className="block text-xs tabular-nums text-ink-3">{g.gstin}</span>
             </span>
             <span className="shrink-0 text-right text-xs">{noIsd && g.isd ? <span className="text-ink-3">{ISD_NOTE}</span> : note?.(g.gstin)}</span>

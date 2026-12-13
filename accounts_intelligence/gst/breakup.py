@@ -1340,6 +1340,65 @@ def compare_documents(ask):
 	return compare.figure(ask)
 
 
+# ── classification and branch transfers (gst/classify.py) ───────────────────
+
+
+@figure("compare.type", "Compare: by type", BOOKS, gstins="return", company=True)
+def compare_type(ask):
+	"""One type of Compare's "By type" (kind, type, side, supplier in extra): classify.figure."""
+	from accounts_intelligence.gst import classify
+
+	return classify.figure(ask)
+
+
+@figure("branch.sent", "Branch transfers: sent", BOOKS, gstins="any", period="month")
+def branch_sent(ask):
+	"""The sender's sales invoices to the receiver (receiver in extra) of the month."""
+	from accounts_intelligence.gst import classify
+
+	return classify.branch_figure(ask, "sent")
+
+
+@figure("branch.booked", "Branch transfers: booked", BOOKS, gstins="any", period="month")
+def branch_booked(ask):
+	"""The receiver's purchase invoices from the sender (receiver in extra) of the month."""
+	from accounts_intelligence.gst import classify
+
+	return classify.branch_figure(ask, "booked")
+
+
+@figure("branch.difference", "Branch transfers: difference", BOOKS, gstins="any", period="month")
+def branch_difference(ask):
+	"""Sent less booked of the month, by the documents that make it."""
+	from accounts_intelligence.gst import classify
+
+	return classify.branch_figure(ask, "difference")
+
+
+@figure("branch.line", "Branch transfers: a line of the difference", BOOKS, gstins="any", period="month")
+def branch_line(ask):
+	"""One line of the difference (line in extra)."""
+	from accounts_intelligence.gst import classify
+
+	return classify.branch_figure(ask, "line")
+
+
+@figure("recon.line", "Reconciliation statement", BOOKS)
+def recon_line(ask):
+	"""A reconciliation statement's start, end or line (statement, line in extra): recon.figure."""
+	from accounts_intelligence.gst import recon
+
+	return recon.figure(ask)
+
+
+@figure("itc_bridge.line", "ITC by posting month and by claim", REGISTER)
+def itc_bridge_line(ask):
+	"""A line of the ITC bridge (line in extra; "by_posting" for its start): bridge.figure."""
+	from accounts_intelligence.gst import bridge
+
+	return bridge.figure(ask)
+
+
 # ── drill entries on the pages' responses ───────────────────────────────────
 
 
@@ -1497,6 +1556,8 @@ def verdict_amount(ask):
 
 
 def _reversal_ref(r: dict) -> str:
+	if r.get("annual"):  # round 6: a Rule 42(2) true-up row, one per year and state (due / reclaim due)
+		return f"{r['fy']} {r['state']}"
 	return r["reference_name"] or r["register"] or r["period_due"] or ""
 
 
@@ -1534,6 +1595,8 @@ def reversal_row(ask):
 	if rule == RULE_17_5:
 		rows = section_17_5_rows(ask.gstin, found["period_due"])
 		return {"total": total, "rows": rows, "title": title}
+	if found.get("annual"):
+		return {**true_up_rows(ask, found), "title": f"Rule 42(2) true-up of {found['fy']}"}
 	if found["register"]:
 		doctype, name = ("Journal Entry", found["journal_entry"]) if found["journal_entry"] else (
 			"Accounts Intelligence GST Reversal", found["register"])
@@ -1545,6 +1608,44 @@ def reversal_row(ask):
 		"Booked more than required on a head: nothing more to reverse there", negative, -1, kind=BRIDGE)]  # fmt: skip
 	result["total"], result["title"] = total, title
 	return result
+
+
+def true_up_rows(ask, found) -> dict:
+	"""A Rule 42(2) true-up row (round 6): each common bill's credit × the year's E ÷ F (the year's required reversal),
+	less the monthly Rule 42 reversals required, less what was booked after the year beyond each month's own requirement
+	(due row); a claim back is the same walk the other way. Heads going the other way are on the year's other row."""
+	from accounts_intelligence.gst.reversal import rule42
+
+	year = rule42.parse_fy(found["fy"])
+	result, cache, _year = _rule42(ask, found["fy"])
+	annual = result["annual"]
+	tu = rule42.true_up(ask.gstin, year, result, cache)
+	share = flt(annual["ratio"])
+	listed = set(rule42.return_periods(ask.gstin, year))
+	bills = [b for b in rule42.common_bills(ask.gstin) if periods.return_period(ask.gstin, b.claimed_in) in listed]
+	due = found["state"] == "due"
+	sign = 1 if due else -1
+	rows = [row("Purchase Invoice", b.name, b.invoice_date, {h: flt(v) * share for h, v in b.inputs.items()},
+				f"Common credit claimed in {b.claimed_in} × the year's E ÷ F ({share * 100:.4f}%)", sign=sign)
+			for b in bills if any(b.inputs.values())]  # fmt: skip
+	difference = annual["difference"]
+	lines = [line("The year's monthly Rule 42 reversals required (each month's common credit × its E ÷ F)",
+				  annual["monthly_required"], -sign, kind=BRIDGE)]  # fmt: skip
+	if due:
+		after = tu["booked_after"] if tu else heads_of({})
+		lines.append(line("Booked after the year beyond each month's own requirement (the true-up booked)", after, -1,
+						  kind=BRIDGE))  # fmt: skip
+		lines.append(line("Heads with nothing more to reverse (less is required, or it is booked)",
+						  {h: max(flt(after[h]) - flt(difference[h]), 0.0) for h in HEADS}, kind=BRIDGE))  # fmt: skip
+	else:
+		lines.append(line("Heads with more to reverse: on the year's due row",
+						  {h: max(flt(difference[h]), 0.0) for h in HEADS}, kind=BRIDGE))  # fmt: skip
+	total = heads_of(found)
+	made = plus(total_of(rows, HEADS), {h: sum(x["heads"][h] for x in lines) for h in HEADS})
+	left = {h: flt(total[h] - flt(made.get(h)), 2) for h in HEADS}
+	if any(abs(v) >= 0.005 for v in left.values()):
+		lines.append(line("Rounding: each bill's share is rounded, the year's figure is not", left, kind=ROUNDED))
+	return {"total": total, "rows": rows, "reconcile": lines}
 
 
 def rule37_paid(name: str, day) -> frappe._dict | None:
@@ -2256,8 +2357,17 @@ def mark_gstr1(rows: list) -> list:
 	return rows
 
 
+@figure("gstr1.table", "GSTR-1: a table", BOOKS)
+def gstr1_table(ask):
+	"""One side (books, filed) of a GSTR-1 table entry (table, side in extra): sales/tables.figure."""
+	from accounts_intelligence.gst.sales import tables
+
+	return tables.figure(ask)
+
+
 def mark_gstr1_detail(result: dict, gstin: str, period: str) -> dict:
-	"""api.gstr1_detail: summary_books[].drill / summary_filed[].drill {amounts}: the row's documents."""
+	"""api.gstr1_detail: summary_books[].drill / summary_filed[].drill {amounts}: the row's documents; tables[].drill
+	{books, filed}: the table entry's documents on that side (round 6)."""
 	from accounts_intelligence.gst import periods as p
 
 	period = p.return_period(gstin, period)
@@ -2265,6 +2375,9 @@ def mark_gstr1_detail(result: dict, gstin: str, period: str) -> dict:
 		for r in result.get(key) or []:
 			if r.get("description") and r.get("description") != "Net Liability from Amendments":
 				r["drill"] = {"amounts": drill(f"gstr1.{side}", gstin, period, section=r["description"])}
+	for entry in result.get("tables") or []:
+		entry["drill"] = {side: drill("gstr1.table", gstin, period, table=entry["key"], side=side)
+						  for side in ("books", "filed") if entry.get(side) is not None}  # fmt: skip
 	return result
 
 

@@ -409,6 +409,7 @@ doc_events = {
 	"Accounts Intelligence GST Reversal": _GST_CACHE_RECORD_EVENTS,
 	"Accounts Intelligence GST Review": _GST_CACHE_RECORD_EVENTS,
 	"Accounts Intelligence GSTIN Status": _GST_CACHE_RECORD_EVENTS,
+	"Accounts Intelligence GST Case": _GST_CACHE_RECORD_EVENTS,
 	# Sales (gst/sales/): no submit, cancel or GST-relevant change in a filed GSTR-1 period (block.py); a changed
 	# sales document marks its GSTR-1 period stale and recomputes it (gstr1.py).
 	"Sales Invoice": {

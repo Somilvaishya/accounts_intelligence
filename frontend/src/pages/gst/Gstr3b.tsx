@@ -3,7 +3,7 @@
 // Fix register), outward and reverse-charge supplies, exempt supplies, interest and late fee, and payment. An open
 // period opens into the figures to file.
 import { Fragment, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import Icon from "../../components/Icon";
 import { ago, date } from "../../format";
 import { Message } from "../../Layout";
@@ -15,7 +15,7 @@ import {
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
   BADGE, DUE_LABEL, DUE_TONE, GSTR3B_TONE, HEAD_LABEL, HELP, PAGE_LABEL, TABLE_LABEL, TABLE_STATE_LABEL, TABLE_TONE, amount, byPeriod, count,
-  humanize, periodLabel, placeOfSupply, rupees, taxOf, zeroHeads, type Tone,
+  gstinPlace, humanize, periodLabel, placeOfSupply, rupees, taxOf, zeroHeads, type Tone,
 } from "../../gst/format";
 import { useGstLoad } from "../../gst/fresh";
 import { useGst, type GstShell } from "../../gst/GstLayout";
@@ -23,7 +23,7 @@ import { CodedText, StatusUnknownHint } from "../../gst/hints";
 import { LABEL_4A, LABEL_4B } from "../../gst/Table4";
 import TieOut from "../../gst/TieOut";
 import { Figure, drillOf } from "../../gst/Breakup";
-import { Badge, Dialog, ErrorText, GstinPicker, PageHead, PeriodPicker, Tabs, inRange } from "../../gst/ui";
+import { Badge, Dialog, ErrorText, PageHead, Tabs, inRange } from "../../gst/ui";
 
 type DetailTab = "4" | "3.1" | "5" | "5.1" | "6.1";
 const DETAIL_TABS: [DetailTab, string, Gstr3bTable[]][] = [
@@ -36,12 +36,25 @@ const DETAIL_TABS: [DetailTab, string, Gstr3bTable[]][] = [
 
 type Dialogs = { kind: "due"; period: Gstr3bPeriod } | { kind: "hand"; period: Gstr3bPeriod; table: "5.1" | "6.1" };
 
+/** GSTR-3B's Reconciliations (Month close's step links tab=reconciliations): the Reconciliations page, with the
+ * link's GSTIN and period. */
 export default function Gstr3b() {
+  const [params] = useSearchParams();
+  if (params.get("tab") === "reconciliations") {
+    const q = new URLSearchParams(params);
+    q.delete("tab");
+    return <Navigate to={`/gst/reconciliations${q.toString() ? `?${q}` : ""}`} replace />;
+  }
+  return <Gstr3bPeriods />;
+}
+
+function Gstr3bPeriods() {
   const shell = useGst();
   const { gstin } = shell;
   const boot = readyBoot(shell);
   const [params] = useSearchParams();
-  const wanted = params.get("period");
+  // A link's period opens; with one GSTIN and one month chosen at the top, that month opens.
+  const wanted = params.get("period") ?? (shell.range.from && shell.range.from === shell.range.to ? shell.range.to : null);
   const [openRow, setOpenRow] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialogs | null>(null);
   const loaded = useGstLoad(() => whenBoot(shell, () => getGstr3bPeriods(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
@@ -62,8 +75,6 @@ export default function Gstr3b() {
     <div className="space-y-5">
       <PageHead title="GSTR-3B" caption="Every table of each GSTR-3B against the books, how late it was filed, and interest and late fee due against paid. Open a period for its tables, or for an open one, the figures to file."
         range shown={loaded.data && (shell.range.from || shell.range.to) ? [list.length, every.length] : null}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
-        <PeriodPicker boot={boot} value={shell.range} onChange={shell.setRange} />
       </PageHead>
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
@@ -81,7 +92,7 @@ export default function Gstr3b() {
         <div className={`space-y-5 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
           {[...byGstin.entries()].map(([g, periods]) => (
             <section key={g} className="card overflow-hidden">
-              <GstinHead gstin={g} periods={periods} state={periods[0]?.state || boot.gstins.find((x) => x.gstin === g)?.state || g} />
+              <GstinHead gstin={g} periods={periods} state={gstinPlace(boot.gstins.find((x) => x.gstin === g)) || periods[0]?.state || g} />
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[1040px] text-sm">
                   <thead className="bg-sunken/60 text-left">

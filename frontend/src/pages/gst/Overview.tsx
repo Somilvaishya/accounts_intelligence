@@ -12,11 +12,11 @@ import {
 import { Figure, drillOf } from "../../gst/Breakup";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { useGstLoad } from "../../gst/fresh";
-import { count, deskUrl, periodLabel, rupees, taxOf } from "../../gst/format";
+import { count, deskUrl, gstinPlace, periodLabel, rupees, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { PullsOff } from "../../gst/hints";
 import NextActions from "../../gst/NextActions";
-import { CountCard, GstinPicker, PageHead, PeriodPicker, TileCard, rangeLabel } from "../../gst/ui";
+import { CountCard, PageHead, TileCard, rangeLabel } from "../../gst/ui";
 import Verdict from "../../gst/Verdict";
 
 const NONE: Tile = { count: 0, igst: 0, cgst: 0, sgst: 0, cess: 0 };
@@ -53,7 +53,6 @@ export default function Overview() {
   return (
     <div className="space-y-6">
       <PageHead title="GST overview" caption={<>{boot.company} · whether GST is in order, what to do next, then where the bills stand</>} range>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} />
       </PageHead>
 
       {!!data?.setup?.length && <Setup items={data.setup} boot={boot} />}
@@ -67,7 +66,6 @@ export default function Overview() {
             <h2 className="text-lg font-semibold tracking-tight">Bills</h2>
             <p className="text-xs text-ink-3">Posted or claimed {rangeLabel(boot, range)}</p>
           </div>
-          <PeriodPicker boot={boot} value={range} onChange={shell.setRange} />
         </div>
         {loaded.error && <Message tone="error">{loaded.error}</Message>}
         {!loaded.error && !data && <Message>Loading…</Message>}
@@ -82,7 +80,7 @@ export default function Overview() {
         <section className={`space-y-3 transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
           <div>
             <h2 className="text-lg font-semibold tracking-tight">Issues</h2>
-            <p className="text-xs text-ink-3">Every period from {periodLabel(boot.start_period)}, whatever the bills range above</p>
+            <p className="text-xs text-ink-3">Every period from {periodLabel(boot.start_period)}, whatever the period chosen at the top</p>
           </div>
           <IssueTiles shell={shell} gstin={gstin} red={scope.red} missing={scope.missing} />
         </section>
@@ -218,7 +216,7 @@ function ByGstin({ shell, rows }: { shell: GstShell; rows: GstinOverview[] }) {
                 return (
                   <tr key={g.gstin} className="align-top hover:bg-sunken/40">
                     <td className="px-4 py-2.5">
-                      <button className="text-left font-medium hover:text-accent" onClick={() => shell.setGstin(g.gstin)}>{g.state}</button>
+                      <button className="text-left font-medium hover:text-accent" onClick={() => shell.setGstin(g.gstin)}>{gstinPlace(shell.boot?.gstins.find((x) => x.gstin === g.gstin) ?? g)}</button>
                       <div className="text-xs tabular-nums text-ink-3">{g.gstin}</div>
                       {!g.session_valid && <div className="text-[11px] text-amber-700 dark:text-amber-400">portal session expired</div>}
                     </td>

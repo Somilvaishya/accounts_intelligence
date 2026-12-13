@@ -14,7 +14,7 @@ import { BADGE, HELP, PERIOD_TONE, codeOrder, codeTitle, lookup, periodLabel, pu
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { CodeTag, CodedText, PullsOff } from "../../gst/hints";
 import OtpDialog from "../../gst/OtpDialog";
-import { Badge, GstinPicker, PageHead, usePeriodFilter, type PeriodFilter, periodChip } from "../../gst/ui";
+import { Badge, PageHead, usePeriodFilter, type PeriodFilter, periodChip } from "../../gst/ui";
 
 type Dialogs = { kind: "pull" | "regenerate" | "otp"; gstin: PortalStatus; check?: Regenerate2bCheck };
 
@@ -48,7 +48,6 @@ export default function Portal() {
     <div className="space-y-5">
       <PageHead title="Portal data" caption={<>What has arrived from the GST portal, month by month · pulls from the portal are {pullsOn(boot) ? "on" : "off"}</>}
         range filters={[periodChip(only)]}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
       </PageHead>
 
       <PullsOff boot={boot} note="Pull now, Regenerate 2B and the OTP login stay off until then." />

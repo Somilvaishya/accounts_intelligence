@@ -25,7 +25,10 @@ fails takes back its own writes only and is recorded; the next step runs):
 	         check of the chain applies)
 	draft    Rule 37 reversals due (V1) and Rules 42 / 43 differences are booked as draft journal entries in the first
 	         open period from the one each is due in (reversal/book.py; never submitted); a bill or period with a
-	         standing register row is left as it is
+	         standing register row is left as it is. Rules 42 / 43 only with the setting "Common Credit (Rules 42/43)"
+	         at "Marked bills only" (common credit a person marked): never on the "Non-stock items" default's
+	         estimate, never a period whose figure is in doubt (rule42.doubt: E ÷ F = 1, check the classification),
+	         never a Rule 42(2) true-up (booked by hand)
 	upload   last, by a run that commits only: the autopilot's own acceptances not sent yet are sent (ims.upload), once,
 	         only with "Pull from GST Portal" on and a valid session, and only when nothing else waits to be uploaded
 	         (a person's decision waiting is theirs to send); committed the moment the portal takes it
@@ -642,6 +645,10 @@ def _draft(gstin, result, dry_run):
 	for period, items in by_period.items():
 		_book(gstin, RULE_37, items, period, result, dry_run)
 
+	from accounts_intelligence.gst.reversal import rule42
+
+	if rule42.basis() != rule42.MARKED_ONLY:
+		return  # the "Non-stock items" default is an estimate: a person books it, the autopilot never does
 	standing = set(
 		frappe.get_all(
 			DOCTYPE,
@@ -655,6 +662,8 @@ def _draft(gstin, result, dry_run):
 			due, key = row["period_due"], f"{RULE_42}:{row['period_due']}"
 			if row["register"] or row["state"] != DUE or due in standing or key in drafted:
 				continue
+			if row.get("annual") or row.get("doubt"):
+				continue  # a true-up, or a figure to check first (E ÷ F = 1): a person's to book
 			period = _first_open(gstin, due)
 			if period:
 				by_period.setdefault(period, []).append(({"period": due}, key))

@@ -7,17 +7,17 @@ import Icon from "../../components/Icon";
 import { ago, date } from "../../format";
 import { Message } from "../../Layout";
 import {
-  GSTR1_STATUSES, HEADS, STATUS_UNKNOWN, getGstr1Detail, getGstr1Periods, recomputeGstr1, type Gstr1Period, type Gstr1Row,
-  type Gstr1SummaryRow, type Heads, type TaxableHeads,
+  GSTR1_STATUSES, HEADS, STATUS_UNKNOWN, getGstr1Detail, getGstr1Periods, recomputeGstr1, type Drill, type DrillRef, type Gstr1Period, type Gstr1Row,
+  type Gstr1SummaryRow, type Gstr1TableRow, type Heads, type TaxableHeads,
 } from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
 import { Figure, drillOf } from "../../gst/Breakup";
 import { useGstLoad } from "../../gst/fresh";
-import { GSTR1_TONE, HEAD_LABEL, HELP, amount, byPeriod, count, deskUrl, humanize, periodLabel, rupees, settingsRoute, taxOf } from "../../gst/format";
+import { GSTR1_TONE, HEAD_LABEL, HELP, amount, byPeriod, count, deskUrl, gstinPlace, humanize, periodLabel, rupees, settingsRoute, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { StatusUnknownHint } from "../../gst/hints";
-import { Badge, GstinPicker, PageHead, PeriodPicker, inRange } from "../../gst/ui";
+import { Badge, PageHead, inRange } from "../../gst/ui";
 
 const NO_DATA = "Filed – no data";
 
@@ -26,7 +26,8 @@ export default function Gstr1() {
   const { gstin } = shell;
   const boot = readyBoot(shell);
   const [params] = useSearchParams();
-  const wanted = params.get("period");
+  // A link's period opens; with one GSTIN and one month chosen at the top, that month opens.
+  const wanted = params.get("period") ?? (shell.range.from && shell.range.from === shell.range.to ? shell.range.to : null);
   const [openRow, setOpenRow] = useState<string | null>(null);
   const loaded = useGstLoad(() => whenBoot(shell, () => getGstr1Periods(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
 
@@ -44,8 +45,6 @@ export default function Gstr1() {
     <div className="space-y-5">
       <PageHead title="GSTR-1" caption="Sales as filed against the books, period by period. Open a period to see India Compliance's summary of both and the documents that differ."
         range shown={loaded.data && (shell.range.from || shell.range.to) ? [list.length, every.length] : null}>
-        <GstinPicker boot={boot} value={gstin} onChange={shell.setGstin} noIsd />
-        <PeriodPicker boot={boot} value={shell.range} onChange={shell.setRange} />
       </PageHead>
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
@@ -74,7 +73,7 @@ export default function Gstr1() {
             <section key={g} className="card overflow-hidden">
               <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line px-4 py-3">
                 <h2 className="font-semibold tracking-tight">
-                  {periods[0]?.state || boot.gstins.find((x) => x.gstin === g)?.state || g}{" "}
+                  {gstinPlace(boot.gstins.find((x) => x.gstin === g)) || periods[0]?.state || g}{" "}
                   <span className="text-sm font-normal tabular-nums text-ink-3">{g}</span>
                 </h2>
                 <span className="text-xs text-ink-3">
@@ -228,6 +227,12 @@ function Detail({ period: p, shell }: { period: Gstr1Period; shell: GstShell }) 
       )}
       {d && (
         <>
+          {!!d.tables?.length && <Tables rows={d.tables} period={p} />}
+          {d.tables === null && (
+            <p className="text-xs text-ink-3">
+              Table by table (4A, 4B, 5, 6A…): worked out on the next recompute of this period{shell.boot?.can_act ? " (Recompute above)" : ""}.
+            </p>
+          )}
           <div className="grid gap-4 xl:grid-cols-2">
             <Summary title="Books" rows={d.summary_books}
               empty={p.books ? "Nothing in this period." : "Not worked out yet: recompute the period to see the books' figures."} />
@@ -271,6 +276,80 @@ function explain(p: Gstr1Period) {
     case "Not computed": return "Filed, and the filed data is here, but the books are not compared with it yet: recompute it.";
     default: return "Not worked out yet: recompute it.";
   }
+}
+
+/** The documents behind one side of a table: a Drill per side, or one reference (the books'). */
+function tableDrill(d: Gstr1TableRow["drill"], side: "books" | "filed" | "difference"): DrillRef | undefined {
+  if (!d) return undefined;
+  if (typeof (d as DrillRef).figure === "string") return side === "books" && (d as DrillRef).figure ? (d as DrillRef) : undefined;
+  return drillOf(d as Drill, side);
+}
+
+/** GSTR-1 table by table: the books against the filed return, each with its taxable value, tax and documents. */
+function Tables({ rows, period: p }: { rows: Gstr1TableRow[]; period: Gstr1Period }) {
+  const cell = (r: Gstr1TableRow, side: "books" | "filed", what: "taxable" | "tax") => {
+    const h = r[side];
+    if (!h) return <span className="text-ink-3">—</span>;
+    const value = what === "taxable" ? h.taxable ?? 0 : taxOf(h as Partial<Heads>);
+    const d = tableDrill(r.drill, side);
+    return d && value ? <Figure drill={d} shown={what === "taxable" ? value : (h as Partial<Heads>)} label={`GSTR-1 ${r.table} ${side} ${what}`}>{amount(value)}</Figure> : amount(value);
+  };
+  // Books less filed, as the page's other columns: the server's difference is filed less books.
+  const round2 = (v: number) => Math.round(v * 100) / 100;
+  const diffOf = (r: Gstr1TableRow) => (r.difference ? round2(-taxOf(r.difference as Partial<Heads>))
+    : r.books && r.filed ? round2(taxOf(r.books as Partial<Heads>) - taxOf(r.filed as Partial<Heads>)) : null);
+  const diffTaxable = (r: Gstr1TableRow) => (r.difference ? round2(-(r.difference.taxable ?? 0))
+    : r.books && r.filed ? round2((r.books.taxable ?? 0) - (r.filed.taxable ?? 0)) : null);
+  return (
+    <section className="card overflow-hidden" aria-label="GSTR-1 table by table">
+      <div className="border-b border-line px-4 py-2.5">
+        <h3 className="font-semibold tracking-tight">Table by table</h3>
+        <p className="text-xs text-ink-3">Each GSTR-1 table, the books against what was filed{p.filed ? "" : " (not filed yet: the books only)"}. Open a figure for its documents.</p>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[860px] text-xs">
+          <thead className="bg-sunken/60">
+            <tr className="caps text-right">
+              <th className="px-3 py-2 text-left font-semibold">Table</th>
+              <th className="px-2 py-2 font-semibold">Books taxable</th>
+              <th className="px-2 py-2 font-semibold">Books tax</th>
+              <th className="px-2 py-2 font-semibold">Docs</th>
+              <th className="px-2 py-2 font-semibold">Filed taxable</th>
+              <th className="px-2 py-2 font-semibold">Filed tax</th>
+              <th className="px-2 py-2 font-semibold">Docs</th>
+              <th className="px-3 py-2 font-semibold">Books − filed</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {rows.map((r, i) => {
+              const diff = diffOf(r);
+              const dt = diffTaxable(r);
+              const off = r.state ? r.state === "differs" : (diff != null && Math.abs(diff) >= 1) || (dt != null && Math.abs(dt) >= 1);
+              const dd = tableDrill(r.drill, "difference");
+              return (
+                <tr key={r.key ?? `${r.table}|${i}`} className={off ? "bg-rose-50/40 dark:bg-rose-500/5" : ""}>
+                  <td className="px-3 py-1.5">
+                    <span className="font-semibold">{r.table}</span>
+                    {r.label && <span className="ml-1.5 text-ink-2">{r.label}</span>}
+                  </td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{cell(r, "books", "taxable")}</td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{cell(r, "books", "tax")}</td>
+                  <td className="px-2 py-1.5 text-right tabular-nums text-ink-3">{count(r.books?.count ?? null)}</td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{cell(r, "filed", "taxable")}</td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{cell(r, "filed", "tax")}</td>
+                  <td className="px-2 py-1.5 text-right tabular-nums text-ink-3">{count(r.filed?.count ?? null)}</td>
+                  <td className={`whitespace-nowrap px-3 py-1.5 text-right tabular-nums ${off ? "font-semibold text-rose-700 dark:text-rose-400" : "text-ink-3"}`}
+                    title={dt != null ? `Taxable ${amount(dt)}` : undefined}>
+                    {diff == null ? "—" : dd && off ? <Figure drill={dd} shown={diff} label={`GSTR-1 ${r.table} books less filed`}>{amount(diff)}</Figure> : amount(diff)}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
 }
 
 const SUMMARY_HEADS: [keyof Gstr1SummaryRow, string][] = [

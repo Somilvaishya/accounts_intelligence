@@ -378,7 +378,7 @@ def pending_uploads(rgs) -> dict[str, int]:
 def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls, purchases_rows=(), uploads=None) -> list[dict]:
 	"""Only what autopilot cannot settle, grouped; red first, then by amount. Open up to the period (the buckets' scope):
 	each item's link opens the rows it counts."""
-	from accounts_intelligence.gst import cache, pull, verdict
+	from accounts_intelligence.gst import cache, cases, law, pull, verdict
 	from accounts_intelligence.gst import missing as missing_data
 	from accounts_intelligence.gst.reversal import DOCTYPE, DRAFT
 
@@ -408,6 +408,10 @@ def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls, purchase
 		items.append(_need("status_unknown", f"{_plural(len(unknown), 'return')} whose filing status is not known",
 						   len(unknown), None, AMBER, verdict._named(unknown, len(rgs) > 1) + ".", action,
 						   _link("portal", gstin=g if one else gstin)))  # fmt: skip
+	due_cases = cases.summary(cases.due(own))  # round 6: notices and applications due within 7 days or overdue
+	if due_cases:
+		items.append(_need("cases", due_cases["title"], due_cases["count"], due_cases["amount"], due_cases["tone"],
+						   due_cases["detail"], None, cases.link(gstin)))  # fmt: skip
 	month = compare._month(period)
 	if rgs:
 		unclaimed = cache.claims_of("Unclaimed", rgs, None, period)
@@ -488,6 +492,10 @@ def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls, purchase
 		items.append(_need("issues", f"{_plural(len(issues), 'red issue')} to fix or explain", len(issues), None, RED,
 						   ", ".join(f"{c} ({n})" for c, n in sorted(codes.items())) + ".", None,
 						   _link("issues", gstin=gstin)))  # fmt: skip
+	watch = law.need(found, gstin, period)  # round 6: amber law checks (Rule 86B, 17(5), credit notes in IMS), up to the period
+	if watch:
+		items.append(_need("law_checks", watch["title"], watch["count"], watch["amount"], AMBER, watch["detail"], None,
+						   watch["link"]))  # fmt: skip
 	data = [i for i in found if i["area"] == "data" and i["code"] not in ("D8", "D2")
 			and not (i["code"] == "D6" and i["gstin"] in otp)]  # fmt: skip
 	if data:
