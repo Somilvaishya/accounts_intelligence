@@ -1,0 +1,92 @@
+{
+ "actions": [],
+ "creation": "2026-12-13 12:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "paid_on",
+  "head",
+  "amount",
+  "paid_from",
+  "reference",
+  "column_break_links",
+  "journal_entry",
+  "payment_entry"
+ ],
+ "fields": [
+  {
+   "fieldname": "paid_on",
+   "fieldtype": "Date",
+   "label": "Paid On",
+   "in_list_view": 1,
+   "reqd": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "head",
+   "fieldtype": "Select",
+   "label": "Head",
+   "options": "Tax\nInterest\nPenalty\nLate fee\nOther",
+   "in_list_view": 1,
+   "reqd": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "label": "Amount",
+   "options": "INR",
+   "in_list_view": 1,
+   "reqd": 1,
+   "columns": 2,
+   "non_negative": 1
+  },
+  {
+   "fieldname": "paid_from",
+   "fieldtype": "Select",
+   "label": "Paid From",
+   "options": "Cash ledger\nCredit ledger\nAdjusted against refund\nOther",
+   "in_list_view": 1,
+   "columns": 2,
+   "default": "Cash ledger"
+  },
+  {
+   "fieldname": "reference",
+   "fieldtype": "Data",
+   "label": "Reference",
+   "description": "DRC-03 ARN, challan CIN or the portal's reference.",
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "column_break_links",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "journal_entry",
+   "fieldtype": "Link",
+   "label": "Journal Entry",
+   "options": "Journal Entry",
+   "columns": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "payment_entry",
+   "fieldtype": "Link",
+   "label": "Payment Entry",
+   "options": "Payment Entry"
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-13 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Accounts Intelligence",
+ "name": "Accounts Intelligence GST Case Payment",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

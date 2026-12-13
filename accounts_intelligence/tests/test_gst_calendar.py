@@ -57,7 +57,8 @@ class TestShape(CalendarCase):
 			self.assertIn(item["state"], calendar.STATES)
 		keys = [(i["gstin"], i["key"]) for i in found]
 		self.assertEqual(len(keys), len(set(keys)), "one item per GSTIN and key")
-		self.assertEqual({i["cycle"] for i in found}, set(calendar.CYCLES))
+		# the notices cycle has an item only for an open case with a due date (test_gst_cases)
+		self.assertEqual({i["cycle"] for i in found}, set(calendar.CYCLES) - {"notices"})
 
 	def test_the_endpoint_is_a_cached_get_for_viewers(self):
 		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(api.compliance_calendar), ["GET"])

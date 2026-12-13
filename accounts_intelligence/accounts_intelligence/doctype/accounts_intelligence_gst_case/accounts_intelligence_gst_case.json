@@ -1,0 +1,375 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "format:GST-CASE-{YYYY}-{#####}",
+ "creation": "2026-12-13 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "title",
+  "kind",
+  "form",
+  "reference_no",
+  "gstin",
+  "subject",
+  "column_break_dates",
+  "issued_on",
+  "due_date",
+  "period_from",
+  "period_to",
+  "status_section",
+  "status",
+  "outcome",
+  "column_break_status",
+  "closed_on",
+  "authority",
+  "demand_section",
+  "demand_tax",
+  "demand_interest",
+  "column_break_demand",
+  "demand_penalty",
+  "demand_late_fee",
+  "column_break_demand_total",
+  "demand_total",
+  "application_section",
+  "amount_applied",
+  "column_break_application",
+  "amount_granted",
+  "paid_section",
+  "payments",
+  "tax_treatment",
+  "column_break_paid",
+  "paid_tax",
+  "paid_interest",
+  "paid_penalty",
+  "paid_late_fee",
+  "paid_total",
+  "notes_section",
+  "notes"
+ ],
+ "fields": [
+  {
+   "fieldname": "title",
+   "fieldtype": "Data",
+   "label": "Title",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "kind",
+   "fieldtype": "Select",
+   "label": "Kind",
+   "options": "Notice\nOrder\nApplication",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "default": "Notice"
+  },
+  {
+   "fieldname": "form",
+   "fieldtype": "Select",
+   "label": "Form",
+   "options": "ASMT-10\nADT-01\nADT-02\nDRC-01\nDRC-01A\nDRC-01B\nDRC-01C\nDRC-07\nREG-03\nREG-17\nREG-14\nREG-21\nRFD-01\nRFD-08\nLUT\nAPL-01\nAPL-04\nOther",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "reference_no",
+   "fieldtype": "Data",
+   "label": "Reference No",
+   "description": "The notice, order or application (ARN) number.",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "gstin",
+   "fieldtype": "Data",
+   "label": "GSTIN",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "subject",
+   "fieldtype": "Small Text",
+   "label": "Subject",
+   "description": "What it is about, in a line."
+  },
+  {
+   "fieldname": "column_break_dates",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "issued_on",
+   "fieldtype": "Date",
+   "label": "Issued / Filed On"
+  },
+  {
+   "fieldname": "due_date",
+   "fieldtype": "Date",
+   "label": "Due Date",
+   "description": "Reply, hearing or payment due.",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "period_from",
+   "fieldtype": "Data",
+   "label": "Period From",
+   "description": "MMYYYY, e.g. 042025.",
+   "length": 6
+  },
+  {
+   "fieldname": "period_to",
+   "fieldtype": "Data",
+   "label": "Period To",
+   "description": "MMYYYY; the same as Period From when blank.",
+   "length": 6
+  },
+  {
+   "fieldname": "status_section",
+   "fieldtype": "Section Break",
+   "label": "Status"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Pending\nReplied\nHearing\nOrder received\nClosed\nAppeal",
+   "default": "Pending",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "outcome",
+   "fieldtype": "Select",
+   "label": "Outcome",
+   "options": "\nIn favour\nAgainst\nPartly",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "column_break_status",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "closed_on",
+   "fieldtype": "Date",
+   "label": "Closed On",
+   "depends_on": "eval:doc.status=='Closed'"
+  },
+  {
+   "fieldname": "authority",
+   "fieldtype": "Data",
+   "label": "Authority",
+   "description": "Officer or jurisdiction, if useful."
+  },
+  {
+   "fieldname": "demand_section",
+   "fieldtype": "Section Break",
+   "label": "Demand"
+  },
+  {
+   "fieldname": "demand_tax",
+   "fieldtype": "Currency",
+   "label": "Tax",
+   "options": "INR",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "demand_interest",
+   "fieldtype": "Currency",
+   "label": "Interest",
+   "options": "INR",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "column_break_demand",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "demand_penalty",
+   "fieldtype": "Currency",
+   "label": "Penalty",
+   "options": "INR",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "demand_late_fee",
+   "fieldtype": "Currency",
+   "label": "Late Fee",
+   "options": "INR",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "column_break_demand_total",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "demand_total",
+   "fieldtype": "Currency",
+   "label": "Total Demand",
+   "options": "INR",
+   "read_only": 1
+  },
+  {
+   "fieldname": "application_section",
+   "fieldtype": "Section Break",
+   "label": "Application",
+   "depends_on": "eval:doc.kind=='Application'"
+  },
+  {
+   "fieldname": "amount_applied",
+   "fieldtype": "Currency",
+   "label": "Amount Applied For",
+   "options": "INR",
+   "non_negative": 1,
+   "description": "Refund or amount claimed in the application."
+  },
+  {
+   "fieldname": "column_break_application",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "amount_granted",
+   "fieldtype": "Currency",
+   "label": "Amount Granted",
+   "options": "INR",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "paid_section",
+   "fieldtype": "Section Break",
+   "label": "Paid / Settled"
+  },
+  {
+   "fieldname": "payments",
+   "fieldtype": "Table",
+   "label": "Payments",
+   "options": "Accounts Intelligence GST Case Payment"
+  },
+  {
+   "fieldname": "tax_treatment",
+   "fieldtype": "Select",
+   "label": "Tax Paid Is",
+   "options": "\nClaimable as ITC\nExpense",
+   "description": "Required once tax is paid: claimable as ITC, or an expense."
+  },
+  {
+   "fieldname": "column_break_paid",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "paid_tax",
+   "fieldtype": "Currency",
+   "label": "Tax Paid",
+   "options": "INR",
+   "read_only": 1
+  },
+  {
+   "fieldname": "paid_interest",
+   "fieldtype": "Currency",
+   "label": "Interest Paid",
+   "options": "INR",
+   "read_only": 1
+  },
+  {
+   "fieldname": "paid_penalty",
+   "fieldtype": "Currency",
+   "label": "Penalty Paid",
+   "options": "INR",
+   "read_only": 1
+  },
+  {
+   "fieldname": "paid_late_fee",
+   "fieldtype": "Currency",
+   "label": "Late Fee Paid",
+   "options": "INR",
+   "read_only": 1
+  },
+  {
+   "fieldname": "paid_total",
+   "fieldtype": "Currency",
+   "label": "Total Paid",
+   "options": "INR",
+   "read_only": 1
+  },
+  {
+   "fieldname": "notes_section",
+   "fieldtype": "Section Break",
+   "label": "Notes"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Text Editor",
+   "label": "Notes"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-13 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Accounts Intelligence",
+ "name": "Accounts Intelligence GST Case",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Intelligence Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Intelligence User"
+  }
+ ],
+ "show_title_field_in_link": 1,
+ "sort_field": "due_date",
+ "sort_order": "ASC",
+ "states": [],
+ "title_field": "title",
+ "track_changes": 1
+}

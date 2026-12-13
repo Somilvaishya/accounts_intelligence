@@ -1,0 +1,217 @@
+"""Tests for the register of GST notices, orders and applications (Accounts Intelligence GST Case, gst/cases.py): one
+record per case with its form, reference, GSTIN, periods, dates, status, outcome, demand and what was paid against it
+(per head: tax, interest, penalty, late fee), whether the tax paid is claimable as ITC or an expense, and its
+attachments; the list with its totals (api.cases), saving one (api.case_save), and a case due within 7 days or overdue
+on the compliance calendar, in Needs you and in the verdict (closed never)."""
+
+import os
+from unittest.mock import patch
+
+import frappe
+from frappe.utils import add_days, getdate
+
+from accounts_intelligence import gst
+from accounts_intelligence.gst import api, calendar, cases, home, verdict
+from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN, GSTTestCase
+
+OTHER_GSTIN = "29AAQCA8719H1Z2"  # another registration of the company (Karnataka)
+FOREIGN_GSTIN = "27AABCR6898M1ZN"  # not the company's PAN
+NA_ITEM = {"key": "itc04", "cycle": "yearly", "gstin": COMPANY_GSTIN, "state": "na", "due_date": None}
+
+
+def case(**kwargs):
+	values = {"doctype": cases.DOCTYPE, "kind": "Notice", "form": "DRC-01", "reference_no": "ZD0712260001",
+			  "gstin": COMPANY_GSTIN, "issued_on": add_days(getdate(), -20), "status": "Pending",
+			  "subject": "Short payment of tax", **kwargs}  # fmt: skip
+	return frappe.get_doc(values).insert(ignore_permissions=True)
+
+
+def user_with(roles, email):
+	frappe.set_user("Administrator")
+	if not frappe.db.exists("User", email):
+		frappe.get_doc({"doctype": "User", "email": email, "first_name": "Case", "send_welcome_email": 0}).insert(
+			ignore_permissions=True
+		)
+	user = frappe.get_doc("User", email)
+	user.set("roles", [])
+	user.add_roles(*roles)
+	return email
+
+
+class CaseTest(GSTTestCase):
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		frappe.db.delete(cases.DOCTYPE)
+		frappe.db.delete(cases.PAYMENT)
+		self.today = getdate()
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		super().tearDown()
+
+
+class TestRecord(CaseTest):
+	def test_a_case_is_of_an_own_gstin(self):
+		with self.assertRaises(frappe.ValidationError):
+			case(gstin=FOREIGN_GSTIN)
+		self.assertEqual(case(gstin=OTHER_GSTIN).gstin, OTHER_GSTIN)
+
+	def test_demand_and_paid_are_totalled_per_head(self):
+		doc = case(demand_tax=100000, demand_interest=18000, demand_penalty=10000, demand_late_fee=0,
+				   tax_treatment="Expense",
+				   payments=[{"head": "Tax", "amount": 60000, "paid_on": self.today, "paid_from": "Cash ledger",
+							  "reference": "DRC03-1"},
+							 {"head": "Tax", "amount": 40000, "paid_on": self.today, "paid_from": "Credit ledger"},
+							 {"head": "Interest", "amount": 18000, "paid_on": self.today, "paid_from": "Cash ledger"}])  # fmt: skip
+		self.assertEqual(doc.demand_total, 128000)
+		self.assertEqual((doc.paid_tax, doc.paid_interest, doc.paid_penalty, doc.paid_late_fee), (100000, 18000, 0, 0))
+		self.assertEqual(doc.paid_total, 118000)
+
+	def test_tax_paid_needs_its_treatment(self):
+		payment = [{"head": "Tax", "amount": 500, "paid_on": self.today, "paid_from": "Cash ledger"}]
+		with self.assertRaises(frappe.ValidationError):
+			case(payments=payment)
+		self.assertEqual(case(payments=payment, tax_treatment="Claimable as ITC").tax_treatment, "Claimable as ITC")
+		case(reference_no="X2", payments=[{"head": "Penalty", "amount": 500, "paid_on": self.today,
+										   "paid_from": "Cash ledger"}])  # fmt: skip
+
+	def test_amounts_and_periods_are_checked(self):
+		with self.assertRaises(frappe.ValidationError):
+			case(demand_tax=-1)
+		with self.assertRaises(frappe.ValidationError):
+			case(period_from="132026")
+		with self.assertRaises(frappe.ValidationError):
+			case(period_from="102026", period_to="042026")
+		doc = case(period_from="042025")
+		self.assertEqual((doc.period_from, doc.period_to), ("042025", "042025"))
+
+	def test_closing_a_case_dates_it(self):
+		doc = case(status="Closed", outcome="In favour")
+		self.assertEqual(getdate(doc.closed_on), self.today)
+
+	def test_viewers_read_and_claim_roles_write(self):
+		doc = case()
+		frappe.set_user(user_with(["Accounts User"], "ai-case-viewer@example.com"))
+		self.assertTrue(frappe.has_permission(cases.DOCTYPE, "read", doc.name))
+		self.assertFalse(frappe.has_permission(cases.DOCTYPE, "write", doc.name))
+		self.assertFalse(frappe.has_permission(cases.DOCTYPE, "create"))
+		frappe.set_user(user_with(["Accounts Manager"], "ai-case-writer@example.com"))
+		self.assertTrue(frappe.has_permission(cases.DOCTYPE, "write", doc.name))
+		self.assertTrue(frappe.has_permission(cases.DOCTYPE, "create"))
+
+
+class TestList(CaseTest):
+	def setUp(self):
+		super().setUp()
+		self.overdue = case(reference_no="A1", due_date=add_days(self.today, -2), demand_tax=1000)
+		self.soon = case(reference_no="A2", due_date=add_days(self.today, 3), demand_penalty=500, status="Hearing")
+		self.later = case(reference_no="A3", due_date=add_days(self.today, 30), kind="Application", form="RFD-01",
+						  amount_applied=25000)  # fmt: skip
+		self.closed = case(reference_no="A4", due_date=add_days(self.today, -40), status="Closed", outcome="Against",
+						   demand_tax=200, tax_treatment="Expense",
+						   payments=[{"head": "Tax", "amount": 200, "paid_on": self.today, "paid_from": "Cash ledger",
+									  "reference": "DRC03-9"}])  # fmt: skip
+
+	def test_rows_say_where_each_case_stands(self):
+		rows = {r["reference_no"]: r for r in cases.listed()["rows"]}
+		self.assertEqual((rows["A1"]["state"], rows["A1"]["tone"], rows["A1"]["days_left"]), ("overdue", "red", -2))
+		self.assertEqual((rows["A2"]["state"], rows["A2"]["tone"]), ("due_soon", "amber"))
+		self.assertEqual((rows["A3"]["state"], rows["A3"]["tone"]), ("open", None))
+		self.assertEqual((rows["A4"]["state"], rows["A4"]["tone"]), ("closed", None))
+		self.assertEqual(rows["A4"]["paid"]["tax"], 200)
+		self.assertEqual(rows["A4"]["payments"][0]["reference"], "DRC03-9")
+		self.assertEqual(rows["A3"]["amount_applied"], 25000)
+		self.assertEqual(rows["A1"]["link"], f"/app/accounts-intelligence-gst-case/{self.overdue.name}")
+		# most urgent first: overdue, due soon, open by date, closed last
+		self.assertEqual([r["reference_no"] for r in cases.listed()["rows"]], ["A1", "A2", "A3", "A4"])
+
+	def test_totals_count_open_due_and_overdue(self):
+		totals = cases.listed()["totals"]
+		self.assertEqual((totals["pending"], totals["due_7d"], totals["overdue"]), (3, 1, 1))
+		self.assertEqual((totals["demand"], totals["paid"]), (1700, 200))
+		self.assertEqual(totals["outstanding"], 1500)
+
+	def test_filters(self):
+		self.assertEqual({r["reference_no"] for r in cases.listed(kind="Application")["rows"]}, {"A3"})
+		self.assertEqual({r["reference_no"] for r in cases.listed(status="Closed")["rows"]}, {"A4"})
+		self.assertEqual({r["reference_no"] for r in cases.listed(status="open")["rows"]}, {"A1", "A2", "A3"})
+		case(reference_no="B1", gstin=OTHER_GSTIN)
+		self.assertEqual({r["reference_no"] for r in cases.listed(gstin=OTHER_GSTIN)["rows"]}, {"B1"})
+
+	def test_attachments_are_listed(self):
+		attached = frappe.get_doc({"doctype": "File", "file_name": "notice.txt", "content": b"notice", "is_private": 1,
+								   "attached_to_doctype": cases.DOCTYPE, "attached_to_name": self.overdue.name}).insert(
+			ignore_permissions=True)  # fmt: skip
+		path = attached.get_full_path()
+		self.addCleanup(lambda: os.path.exists(path) and os.remove(path))  # the rollback does not take the file away
+		rows = {r["reference_no"]: r for r in cases.listed()["rows"]}
+		self.assertEqual([(a["name"], a["file_url"]) for a in rows["A1"]["attachments"]], [(attached.name, attached.file_url)])
+		self.assertEqual(rows["A2"]["attachments"], [])
+
+	def test_endpoint_is_a_cached_get_for_viewers(self):
+		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(api.cases), ["GET"])
+		self.assertTrue(getattr(api.cases, "fresh_path", None))
+		result = api.cases(COMPANY_GSTIN, refresh=1)
+		self.assertLessEqual({"rows", "totals", "options"}, set(result))
+		with self.assertRaises(frappe.ValidationError):
+			api.cases(FOREIGN_GSTIN)
+		frappe.set_user(user_with([], "ai-case-nobody@example.com"))
+		with self.assertRaises(frappe.PermissionError):
+			api.cases()
+
+
+class TestSave(CaseTest):
+	def test_case_save_creates_and_edits(self):
+		row = api.case_save({"kind": "Order", "form": "DRC-07", "reference_no": "O-1", "gstin": COMPANY_GSTIN,
+							 "due_date": str(add_days(self.today, 5)), "demand_tax": 900, "tax_treatment": "Expense",
+							 "payments": [{"head": "Tax", "amount": 900, "paid_on": str(self.today),
+										   "paid_from": "Cash ledger", "reference": "DRC03-2"}]})  # fmt: skip
+		self.assertEqual((row["form"], row["paid"]["tax"], row["state"]), ("DRC-07", 900, "due_soon"))
+		row = api.case_save({"name": row["name"], "status": "Closed", "outcome": "Partly"})
+		self.assertEqual((row["status"], row["outcome"], row["paid"]["tax"]), ("Closed", "Partly", 900))
+		self.assertEqual(frappe.db.count(cases.DOCTYPE), 1)
+
+	def test_case_save_is_for_the_claim_roles(self):
+		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(api.case_save), ["POST"])
+		frappe.set_user(user_with(["Accounts User"], "ai-case-viewer@example.com"))
+		with self.assertRaises(frappe.PermissionError):
+			api.case_save({"kind": "Notice", "form": "ASMT-10", "gstin": COMPANY_GSTIN})
+		frappe.set_user("Administrator")
+		with self.assertRaises(frappe.ValidationError):
+			api.case_save({"kind": "Notice", "form": "ASMT-10", "gstin": FOREIGN_GSTIN})
+		with self.assertRaises(frappe.ValidationError):
+			api.case_save({"kind": "Notice", "form": "ASMT-10", "gstin": COMPANY_GSTIN, "owner": "x@example.com"})
+
+
+class TestDue(CaseTest):
+	def test_calendar_dates_each_open_case(self):
+		overdue = case(reference_no="C1", due_date=add_days(self.today, -1))
+		case(reference_no="C2", due_date=add_days(self.today, 10), kind="Application", form="RFD-01")
+		case(reference_no="C3", due_date=add_days(self.today, -5), status="Closed")
+		case(reference_no="C4")  # no due date
+		with patch.object(calendar, "_monthly", return_value=[]), patch.object(calendar, "_quarterly", return_value=[]), \
+			patch.object(calendar, "_itc04", return_value=NA_ITEM), patch.object(calendar, "_yearly", return_value=[]):  # fmt: skip
+			found = [i for i in calendar.calendar(COMPANY_GSTIN)["items"] if i["cycle"] == "notices"]
+		self.assertIn("notices", calendar.CYCLES)
+		by_key = {i["key"]: i for i in found}
+		self.assertEqual(set(by_key), {f"case.{overdue.name}", f"case.{frappe.db.get_value(cases.DOCTYPE, {'reference_no': 'C2'})}"})
+		item = by_key[f"case.{overdue.name}"]
+		self.assertEqual((item["state"], item["due_date"], item["link"]["page"]), ("overdue", str(add_days(self.today, -1)), "cases"))
+		self.assertIn("C1", item["title"])
+
+	def test_needs_you_and_verdict_say_what_is_due(self):
+		self.assertFalse([n for n in home.home(COMPANY_GSTIN)["needs_you"] if n["key"] == "cases"])
+		case(reference_no="D1", due_date=add_days(self.today, 4), demand_tax=700)
+		case(reference_no="D2", due_date=add_days(self.today, 40))
+		case(reference_no="D3", due_date=add_days(self.today, -9), status="Closed")
+		need = [n for n in home.home(COMPANY_GSTIN)["needs_you"] if n["key"] == "cases"]
+		self.assertEqual((len(need), need[0]["count"], need[0]["tone"], need[0]["amount"]), (1, 1, "amber", 700))
+		self.assertEqual(need[0]["link"]["page"], "cases")
+		line = [ln for ln in verdict.work_out(COMPANY_GSTIN)["lines"] if ln["kind"] == "cases"]
+		self.assertEqual((len(line), line[0]["tone"]), (1, "amber"))
+		case(reference_no="D4", due_date=add_days(self.today, -1))
+		need = [n for n in home.home(COMPANY_GSTIN)["needs_you"] if n["key"] == "cases"][0]
+		self.assertEqual((need["count"], need["tone"]), (2, "red"))
+		answer = verdict.work_out(COMPANY_GSTIN)
+		self.assertEqual([ln["tone"] for ln in answer["lines"] if ln["kind"] == "cases"], ["red"])
+		self.assertFalse(answer["in_order"])

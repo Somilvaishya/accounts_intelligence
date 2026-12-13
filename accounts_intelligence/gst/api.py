@@ -1075,3 +1075,50 @@ def supplier_followup(gstin: str, supplier_gstin: str, period: str) -> dict:
 	from accounts_intelligence.gst import compare as grid
 
 	return grid.followup(gstin, supplier_gstin, period)
+
+
+# ── notices, orders and applications (round 6, gst/cases.py) ────────────────
+
+CASE_ROLES = tuple(dict.fromkeys((*ACT_ROLES, *EXPLAIN_ROLES)))
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def cases(gstin: str | None = None, kind: str | None = None, status: str | None = None) -> dict:
+	"""The register of GST notices, orders and applications: {rows (most urgent first), totals {pending, due_7d,
+	overdue, demand, paid, outstanding}, options (the form's choices)}; status a status or "open"."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	from accounts_intelligence.gst import cases as register
+
+	return register.listed(gstin or None, kind or None, status or None)
+
+
+@frappe.whitelist(methods=["POST"])
+def case_save(values: str | dict) -> dict:
+	"""Create a case, or change one (values carry its name): the form's fields (cases.FIELDS) and, when given, its
+	payments (replacing the ones it had). Returns the case as api.cases lists it."""
+	require(CASE_ROLES)
+	from accounts_intelligence.gst import cases as register
+
+	values = frappe.parse_json(values) if isinstance(values, str) else dict(values or {})
+	if not isinstance(values, dict):
+		frappe.throw(_("values must be an object."))
+	unknown = set(values) - {"name", "payments", *register.FIELDS}
+	if unknown:
+		frappe.throw(_("{0}: not a field of a case.").format(", ".join(sorted(unknown))))
+	if values.get("gstin"):
+		_own_gstin(values["gstin"])
+	if values.get("name"):
+		doc = frappe.get_doc(register.DOCTYPE, values["name"])
+		doc.check_permission("write")
+	else:
+		doc = frappe.new_doc(register.DOCTYPE)
+	doc.update({k: values[k] for k in register.FIELDS if k in values})
+	if "payments" in values:
+		rows = values["payments"] or []
+		if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+			frappe.throw(_("payments must be a list of objects."))
+		doc.set("payments", [{k: r.get(k) for k in register.PAYMENT_FIELDS} for r in rows])
+	doc.save()
+	return next(r for r in register.rows_of([doc.gstin]) if r["name"] == doc.name)
