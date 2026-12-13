@@ -729,15 +729,54 @@ REVERSAL_RULE_LINES = {"Rule 37": "7A", "Rule 42": "7C", "Rule 43": "7D"}
 JE_HEADS = {"igst": "igst", "cgst": "cgst", "sgst": "sgst", "cess": "cess", "cess_non_advol": "cess"}
 
 
+def reversal_entries(gstin: str, year: int) -> dict:
+	"""{journal entry: {"date", "line", "values" per head}} of every submitted "Reversal Of ITC" journal entry of the
+	GSTIN posted in the year, other than those of the reversal register's Rules 37 / 42 / 43 (7A / 7C / 7D): line "7E"
+	when its remark or title names section 17(5) (reversal.permanent_named), whatever its Reversal Type ("Others" puts it
+	in 4(B)(2), V5 lists it; "As per rules 42 & 43" in 4(B)(1)); "7H" for every other (Rule 37A's, Rule 38's: GSTR-9 has
+	no line of its own for Rule 38)."""
+	from accounts_intelligence.gst.reversal import DOCTYPE as REGISTER
+	from accounts_intelligence.gst.reversal import RULE_17_5, permanent_named
+
+	ruled = frappe.get_all(REGISTER, filters={"gstin": gstin, "rule": ["in", list(REVERSAL_RULE_LINES)],
+											  "journal_entry": ["is", "set"]}, pluck="journal_entry")  # fmt: skip
+	found = {}
+	for entry in frappe.db.sql(
+		"""
+		select je.name, je.posting_date, je.user_remark, je.title, jea.gst_tax_type as tax_type,
+			sum(jea.credit_in_account_currency - jea.debit_in_account_currency) as amount
+		from `tabJournal Entry` je
+		join `tabJournal Entry Account` jea on jea.parent = je.name and jea.parenttype = 'Journal Entry'
+		where je.docstatus = 1 and je.company_gstin = %(gstin)s and je.voucher_type = 'Reversal Of ITC'
+			and je.posting_date between %(start)s and %(end)s and ifnull(je.is_opening, 'No') = 'No'
+			and ifnull(jea.gst_tax_type, '') != '' and je.name not in %(ruled)s
+		group by je.name, je.posting_date, je.user_remark, je.title, jea.gst_tax_type
+		""",
+		{"gstin": gstin, "start": periods.to_date(f"04{year}"), "end": year_end(year), "ruled": ruled or [""]},
+		as_dict=True,
+	):  # fmt: skip
+		head = JE_HEADS.get(entry.tax_type)
+		if not head:
+			continue
+		if entry.name not in found:
+			named = RULE_17_5 in (permanent_named(entry.user_remark), permanent_named(entry.title))
+			found[entry.name] = {"date": entry.posting_date, "line": "7E" if named else "7H",
+								 "values": dict.fromkeys(("igst", "cgst", "sgst", "cess"), 0.0)}  # fmt: skip
+		values = found[entry.name]["values"]
+		values[head] = flt(values[head] + flt(entry.amount), 2)
+	return found
+
+
 def reversal_lines(gstin: str, year: int) -> dict:
 	"""7A, 7C, 7D from the reversal register (rows booked: their journal entry submitted, by the return it is posted
-	in), 7H from every other submitted "Reversal Of ITC" journal entry posted in the year (Rule 37A's among them), and
-	Table 12: the year's credit reversed in the next year's returns up to October (Rule 37 / 37A rows of bills claimed in
-	the year, Rule 42 / 43 rows due for a period of the year)."""
+	in), 7E's section 17(5) journal entries and 7H from every other submitted "Reversal Of ITC" journal entry posted in
+	the year (reversal_entries: Rule 37A's and Rule 38's among them), and Table 12: the year's credit reversed in the
+	next year's returns up to October (Rule 37 / 37A rows of bills claimed in the year, Rule 42 / 43 rows due for a period
+	of the year)."""
 	from accounts_intelligence.gst.reversal import DOCTYPE as REGISTER
 
 	this_year, window = set(months(year)), set(next_window(year))
-	lines = {key: figures() for key in ("7A", "7C", "7D", "7H", "12")}
+	lines = {key: figures() for key in ("7A", "7C", "7D", "7E", "7H", "12")}
 	rows = frappe.get_all(
 		REGISTER,
 		filters={"gstin": gstin, "status": ["in", ["Reversed", "Reclaim due", "Reclaimed"]]},
@@ -761,28 +800,8 @@ def reversal_lines(gstin: str, year: int) -> dict:
 			)
 			if of_year:
 				add(lines["12"], figures(None, row))
-	ruled = [
-		r.journal_entry for r in frappe.get_all(
-			REGISTER, filters={"gstin": gstin, "rule": ["in", list(REVERSAL_RULE_LINES)], "journal_entry": ["is", "set"]},
-			fields=["journal_entry"],
-		)
-	]  # fmt: skip
-	for entry in frappe.db.sql(
-		"""
-		select jea.gst_tax_type as tax_type, sum(jea.credit_in_account_currency - jea.debit_in_account_currency) as amount
-		from `tabJournal Entry` je
-		join `tabJournal Entry Account` jea on jea.parent = je.name and jea.parenttype = 'Journal Entry'
-		where je.docstatus = 1 and je.company_gstin = %(gstin)s and je.voucher_type = 'Reversal Of ITC'
-			and je.posting_date between %(start)s and %(end)s and ifnull(je.is_opening, 'No') = 'No'
-			and ifnull(jea.gst_tax_type, '') != '' and je.name not in %(ruled)s
-		group by jea.gst_tax_type
-		""",
-		{"gstin": gstin, "start": periods.to_date(f"04{year}"), "end": year_end(year), "ruled": ruled or [""]},
-		as_dict=True,
-	):  # fmt: skip
-		head = JE_HEADS.get(entry.tax_type)
-		if head:
-			add(lines["7H"], figures(None, {head: entry.amount}))
+	for entry in reversal_entries(gstin, year).values():
+		add(lines[entry["line"]], figures(None, entry["values"]))
 	return lines
 
 
@@ -901,7 +920,9 @@ def build(gstin: str, year: int, day) -> tuple[dict, list[str]]:
 	for key in ("7A", "7C", "7D"):
 		lines[key] = _with_source(reversals[key], REGISTER)
 	lines["7H"] = _with_source(reversals["7H"], BOOKS)
-	lines["7E"]["source"] = BOOKS  # India Compliance's blocked items of the bills
+	# India Compliance's blocked items of the bills, and the section 17(5) reversal journal entries
+	add(lines["7E"], figures(None, reversals["7E"]))
+	lines["7E"]["source"] = BOOKS
 	lines["8A"] = _with_source(portal_side["line"], GSTR2B)
 	lines["8G"] = _with_source(imports_paid(gstin, year), BOOKS)
 	lines["10"] = _with_source(later_side["10"], later_side["sources"]["10"])
@@ -1008,12 +1029,12 @@ LAYOUT = {
 		("7B", "As per rule 39 (typed by hand)", MANUAL),
 		("7C", "As per rule 42: the reversal register", BASE),
 		("7D", "As per rule 43: the reversal register", BASE),
-		("7E", "As per section 17(5): items blocked on the year's bills", BASE),
+		("7E", "As per section 17(5): items blocked on the year's bills and 17(5) reversal journal entries", BASE),
 		("7F", "Reversal of TRAN-I credit (typed by hand)", MANUAL),
 		("7G", "Reversal of TRAN-II credit (typed by hand)", MANUAL),
 		(
 			"7H",
-			"Other reversals (rule 37A included): ITC reversal journal entries of the year not in A, C or D",
+			"Other reversals (rules 37A and 38 included): ITC reversal journal entries of the year not in A, C, D or E",
 			BASE,
 		),
 		("7I", "Total ITC reversed (A to H)", total("7A", "7B", "7C", "7D", "7E", "7F", "7G", "7H")),

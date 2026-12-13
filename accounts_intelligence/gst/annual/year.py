@@ -36,9 +36,10 @@ from accounts_intelligence.gst.annual import (
 NEVER = "The year is not worked out yet: Recompute works it out from the returns, the register and the books."
 # Raise when stored years were worked out wrongly and must be worked out again (after_migrate does it):
 # 2 (2026-12-13): GSTR-3B 6.1's credit used read with GSTN's heads the right way round (Table 9, paid through ITC).
-SHAPE = 2
-OUTDATED = ("The year was worked out before a correction (GSTR-3B 6.1's credit used, Table 9) and is being worked out "
-			"again: Recompute works it out now.")  # fmt: skip
+# 3 (2026-12-13): section 17(5) reversal journal entries in 7E, not 7H.
+SHAPE = 3
+OUTDATED = ("The year was worked out before a correction (GSTR-3B 6.1's credit used in Table 9; section 17(5) reversal "
+			"journal entries in 7E) and is being worked out again: Recompute works it out now.")  # fmt: skip
 
 
 def _today():

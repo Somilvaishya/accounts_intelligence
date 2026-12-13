@@ -2823,6 +2823,8 @@ def annual_line(ask):
 		rows, source = annual_boe_rows(ask.gstin, year, keys), BOOKS
 	else:
 		rows, source = annual_register_rows(ask.gstin, year, key, keys), REGISTER
+		if key == "7E":  # the bills' blocked items and the section 17(5) reversal journal entries
+			rows += annual_entry_rows(ask.gstin, year, key, keys)
 	lines = _changed_line(computed_on, total, rows, [], keys)
 	if source == FILED and key in ANNUAL_3B:
 		lines.append(line("Each GSTR-3B's filed table: the portal gives the table, not its documents", {}, kind=BRIDGE))
@@ -3130,8 +3132,8 @@ def annual_register_rows(gstin, year, key, keys) -> list:
 
 
 def annual_reversal_rows(gstin, year, key, keys) -> list:
-	"""7A / 7C / 7D / 12 by register row (its journal entry), 7H by journal entry (gstr9.reversal_lines)."""
-	from accounts_intelligence.gst.annual import gstr9, months, next_window, year_end
+	"""7A / 7C / 7D / 12 by register row (its journal entry), 7H by journal entry (gstr9.reversal_entries)."""
+	from accounts_intelligence.gst.annual import gstr9, months, next_window
 	from accounts_intelligence.gst.reversal import DOCTYPE as REGISTER
 
 	this_year, window = set(months(year)), set(next_window(year))
@@ -3158,29 +3160,18 @@ def annual_reversal_rows(gstin, year, key, keys) -> list:
 				out.append(row(doctype, name, None, r, f"{r.rule} reversed in {r.period}" + (
 					f" ({r.reference_name})" if r.reference_name else ""), keys=keys))  # fmt: skip
 		return out
-	ruled = frappe.get_all(REGISTER, filters={"gstin": gstin, "rule": ["in", list(gstr9.REVERSAL_RULE_LINES)],
-											  "journal_entry": ["is", "set"]}, pluck="journal_entry")  # fmt: skip
-	found = {}
-	for entry in frappe.db.sql(
-		"""
-		select je.name, je.posting_date, jea.gst_tax_type as tax_type,
-			sum(jea.credit_in_account_currency - jea.debit_in_account_currency) as amount
-		from `tabJournal Entry` je
-		join `tabJournal Entry Account` jea on jea.parent = je.name and jea.parenttype = 'Journal Entry'
-		where je.docstatus = 1 and je.company_gstin = %(gstin)s and je.voucher_type = 'Reversal Of ITC'
-			and je.posting_date between %(start)s and %(end)s and ifnull(je.is_opening, 'No') = 'No'
-			and ifnull(jea.gst_tax_type, '') != '' and je.name not in %(ruled)s
-		group by je.name, je.posting_date, jea.gst_tax_type
-		""",
-		{"gstin": gstin, "start": periods.to_date(f"04{year}"), "end": year_end(year), "ruled": ruled or [""]},
-		as_dict=True,
-	):  # fmt: skip
-		head = gstr9.JE_HEADS.get(entry.tax_type)
-		if head:
-			item = found.setdefault(entry.name, {"date": entry.posting_date, "values": dict.fromkeys(HEADS, 0.0)})
-			item["values"][head] = flt(item["values"][head] + flt(entry.amount), 2)
-	return [row("Journal Entry", n, v["date"], v["values"], "ITC reversal journal entry, not through the register", keys=keys)
-			for n, v in found.items()]  # fmt: skip
+	return annual_entry_rows(gstin, year, "7H", keys)
+
+
+def annual_entry_rows(gstin, year, key, keys) -> list:
+	"""The "Reversal Of ITC" journal entries of a line, 7E (section 17(5)) or 7H (every other), as
+	gstr9.reversal_entries places them."""
+	from accounts_intelligence.gst.annual import gstr9
+
+	note = ("Section 17(5) reversal journal entry, not through the register" if key == "7E"
+			else "ITC reversal journal entry, not through the register")  # fmt: skip
+	return [row("Journal Entry", n, v["date"], v["values"], note, keys=keys)
+			for n, v in gstr9.reversal_entries(gstin, year).items() if v["line"] == key]  # fmt: skip
 
 
 def annual_2b_rows(gstin, year, keys) -> list:

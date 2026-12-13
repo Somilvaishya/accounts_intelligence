@@ -945,6 +945,25 @@ class TestAnnualBreakup(Checks, CreditCase):
 		self.assertEqual(six["title"], f"GSTR-9 2026-2027: 6A {next(i for i in result['tables']['6'] if i['key'] == '6A')['label']}")
 		self.assertNotIn("drill", next(i for i in result["tables"]["6"] if i["key"] == "6I"))  # a total of lines
 
+	def test_7e_opens_the_17_5_reversal_journal_entries_and_7h_the_others(self):
+		from accounts_intelligence.tests.test_gst_reversal_register import journal
+
+		self.gstr3b("112026")
+		blocked = journal(amount=2, posting_date="2026-11-30")
+		blocked.user_remark = "Section 17(5): staff welfare"
+		blocked.save()
+		blocked.submit()
+		other = journal(amount=5, posting_date="2026-11-30", submit=True)
+		self.compute()
+		result = api.annual(COMPANY_GSTIN, FY)
+		lines = {i["key"]: i for i in result["tables"]["7"]}
+		for key, entry, missing in (("7E", blocked, other), ("7H", other, blocked)):
+			shown = {c: lines[key][c] for c in ("taxable", "igst", "cgst", "sgst", "cess") if lines[key][c] is not None}
+			found = self.adds_up(open_drill(lines[key]["drill"]["amounts"]), shown)
+			names = {r["name"] for r in found["rows"]}
+			self.assertIn(entry.name, names, key)
+			self.assertNotIn(missing.name, names, key)
+
 
 def hsn_row(hsn, uom, taxable, cgst, sgst, igst=0, rate=18):
 	return {f"{hsn} - {uom} - {float(rate)}": {

@@ -404,6 +404,31 @@ class TestCredit(CreditCase):
 		self.assertEqual(self.values(result, "7", "7I"), self.heads(None, 0, 15, 15))
 		self.assertEqual(self.values(result, "7", "7J"), self.heads(None, 0, -6, -6))  # 6O 9 + 6H 0 − 15
 
+	def test_a_17_5_reversal_journal_entry_is_7e_whatever_its_type_and_rule_38_stays_7h(self):
+		"""Audit 2026-12-13 (1.6): a "Reversal Of ITC" journal entry whose remark or title names section 17(5) is 7E,
+		typed "Others" (4(B)(2), V5 lists it) or "As per rules 42 & 43" (4(B)(1)); Rule 38 has no GSTR-9 line of its own
+		and stays in 7H with every other reversal not through the register."""
+		from accounts_intelligence.tests.test_gst_reversal_register import journal
+
+		self.gstr3b("112026")
+
+		def reversal(amount, reason, **values):
+			doc = journal(amount=amount, posting_date="2026-11-30", reason=reason)
+			doc.update(values)
+			doc.save()
+			return doc.submit() or doc
+
+		reversal(2, "Others", user_remark="ITC on staff food reversed: section 17(5)")
+		reversal(3, "As per rules 42 & 43 of CGST Rules", title="Blocked credit u/s 17 (5) — car insurance")
+		reversal(4, "As per rules 42 & 43 of CGST Rules", user_remark="Rule 38: banking company's 50%")
+		reversal(5, "Others", user_remark="Supplier not paid")
+		result = self.compute()
+		self.assertEqual(self.values(result, "7", "7E"), self.heads(None, 0, 5, 5))
+		self.assertEqual(self.line(result, "7", "7E")["source"], "Books")
+		self.assertEqual(self.values(result, "7", "7H"), self.heads(None, 0, 9, 9))
+		self.assertIn("17(5) reversal journal entries", self.line(result, "7", "7E")["label"])
+		self.assertIn("not in A, C, D or E", self.line(result, "7", "7H")["label"])
+
 	def test_table_8_from_gstr2b(self):
 		self.gstr3b("112026")  # 6H (in 8B) comes from 4(D)(1)
 		self.gstr2b("112026")
