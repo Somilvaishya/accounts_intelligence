@@ -1171,8 +1171,14 @@ class TestIndiaComplianceVersions(GSTR1TestCase):
 
 		from accounts_intelligence.gst import breakup
 
+		from india_compliance.gst_india.utils import gstr_1 as old_layout
+		from india_compliance.gst_returns.fields.gstr1 import SubCategory
+
 		values = [s.value for s in breakup.gstr1_subcategory()]
 		self.assertIn("B2B Regular", values)
-		with patch.dict(sys.modules, {"india_compliance.gst_returns.fields.gstr1": None}):
+		# an India Compliance of the old layout: no gst_returns package, the enum under gst_india.utils.gstr_1 (the
+		# bench runs 16.12, which has only the new one, so the old one is put back for the test)
+		with patch.dict(sys.modules, {"india_compliance.gst_returns.fields.gstr1": None}), \
+			 patch.object(old_layout, "GSTR1_SubCategory", SubCategory, create=True):  # fmt: skip
 			self.assertIn("B2B Regular", [s.value for s in breakup.gstr1_subcategory()])
 

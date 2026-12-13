@@ -743,8 +743,12 @@ class TestOneScope(HomeCase):
 
 	def test_followup_goes_to_the_primary_contact_else_the_first_linked_one(self):
 		supplier = "_Test Registered Supplier"
-		other = frappe.get_doc({"doctype": "Supplier", "supplier_name": "AI Other Supplier", "supplier_group": frappe.db.get_value(
-			"Supplier", supplier, "supplier_group")}).insert(ignore_permissions=True).name  # fmt: skip
+		# ERPNext 16.63 refuses a group-type Supplier Group on a supplier: a leaf one
+		group = frappe.db.get_value("Supplier Group", {"is_group": 0}) or frappe.get_doc(
+			{"doctype": "Supplier Group", "supplier_group_name": "AI Test Suppliers", "parent_supplier_group": "All Supplier Groups"}
+		).insert(ignore_permissions=True).name  # fmt: skip
+		other = frappe.get_doc({"doctype": "Supplier", "supplier_name": "AI Other Supplier", "supplier_group": group}
+							   ).insert(ignore_permissions=True).name  # fmt: skip
 		theirs = self.contact("Their Desk", "theirs@example.com", suppliers=(other,))
 		frappe.db.set_value("Supplier", other, "supplier_primary_contact", theirs)
 		# another supplier's primary contact, not linked to ours: never ours

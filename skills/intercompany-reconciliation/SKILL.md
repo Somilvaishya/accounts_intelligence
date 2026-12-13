@@ -66,8 +66,8 @@ Show what will be saved and ask first. Never call these on your own initiative.
   documents are matched automatically again, or open.
 
 None of these change either company's books: the fix for a real difference is an entry on the company
-site. `accounts_intelligence.assistant.ask` answers in words from the same figures but spends the site's AI
-budget; read the methods above instead.
+site. In Frappe Flow, the agent "Inter-company Assistant" reads the same figures through its tools
+(`accounts_intelligence/intercompany_*`); outside Flow, read the methods above.
 
 Not for agents: `accounts_intelligence.api.*` (signed site-to-site calls) and `accounts_intelligence.auth.admin.*`
 (connecting, approving and revoking sites, keys): leave those to a person on the settings form.

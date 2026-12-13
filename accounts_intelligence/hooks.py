@@ -424,3 +424,17 @@ doc_events = {
 		"on_update_after_submit": ["accounts_intelligence.gst.sales.gstr1.mark_stale", _GSTR3B_STALE, _GST_CACHE],
 	},
 }
+
+# AI on Frappe Flow (v16.65+; flow_agents.py, flow_tools.py): the GST and inter-company assistants, and every read-only
+# tool for agents made in the desk too. Flow reads these after migrate; on a Frappe without Flow nothing reads them.
+flow_agents = ["accounts_intelligence.flow_agents.agents"]
+flow_tools = [
+	f"accounts_intelligence.flow_tools.{name}"
+	for name in (
+		"gst_verdict", "gst_dashboard", "gst_issues", "gst_compare", "gst_reconciliations", "gst_gstr3b_periods",
+		"gst_gstr3b_to_file", "gst_gstr1", "gst_credit_ledger", "gst_itc_bridge", "gst_suppliers", "gst_reversals",
+		"gst_calendar", "gst_tds_tcs", "gst_notices", "gst_annual", "gst_setup", "gst_documents",
+		"intercompany_summary", "intercompany_pair", "intercompany_open_items", "intercompany_find_document",
+		"intercompany_email_facts", "intercompany_related_parties",
+	)
+]  # fmt: skip

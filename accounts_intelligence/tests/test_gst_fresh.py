@@ -779,7 +779,7 @@ class TestEveryGet(GSTTestCase):
 				fn = getattr(module, name)
 				if not callable(fn) or fn not in frappe.whitelisted:
 					continue
-				if frappe.allowed_http_methods_for_whitelisted_func.get(fn) != ["GET"]:
+				if set(frappe.allowed_http_methods_for_whitelisted_func.get(fn) or ()) - {"QUERY"} != {"GET"}:
 					continue
 				cached = getattr(fn, "fresh_path", None)
 				with self.subTest(endpoint=name):

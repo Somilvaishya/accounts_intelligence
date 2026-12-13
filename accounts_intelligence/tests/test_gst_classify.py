@@ -290,7 +290,7 @@ class TestBranchTransfers(ClassifyCase):
 		self.assertEqual([(p["sender"], p["receiver"]) for p in seen["pairs"]], [(COMPANY_GSTIN, BRANCH)])
 
 	def test_the_endpoint_is_a_cached_get_for_viewers(self):
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(api.branch_transfers), ["GET"])
+		self.assertEqual(set(frappe.allowed_http_methods_for_whitelisted_func.get(api.branch_transfers)) - {"QUERY"}, {"GET"})
 		self.assertTrue(getattr(api.branch_transfers, "fresh_path", None))
 		self.assertEqual(api.branch_transfers(self.period)["period"], self.period)
 		with self.assertRaises(frappe.ValidationError):
