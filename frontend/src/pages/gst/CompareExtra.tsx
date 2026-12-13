@@ -65,7 +65,8 @@ export function ByType({ shell, tab, data }: { shell: GstShell; tab: CompareKind
               <tr key={r.key} className={`${r.documents ? "cursor-pointer hover:bg-sunken/40" : "text-ink-3"}`} onClick={() => r.documents && openRow(r)}>
                 <td className="px-4 py-2.5">
                   <span className={r.documents ? "font-medium" : ""}>{r.label}</span>
-                  {r.why && <span className="block text-xs text-amber-700 dark:text-amber-400">{humanize(r.why)}</span>}
+                  {/* A row's note is a warning only when the row is off; "not in GSTR-2B" on a row that has no portal side is plain information. */}
+                  {r.why && <span className={`block text-xs ${r.tone === "amber" || r.tone === "red" ? "text-amber-700 dark:text-amber-400" : "text-ink-3"}`}>{humanize(r.why)}</span>}
                 </td>
                 <td className="px-3 py-2.5 text-right tabular-nums">{count(r.documents ?? 0)}</td>
                 <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{fig(`${r.label}: books taxable`, r.erp, r.erp?.taxable, r.drill, "erp")}</td>
@@ -161,7 +162,7 @@ export function BranchTransfersView({ shell, boot, period }: { shell: GstShell; 
                         {place(r.sender)} <Icon name="arrowRight" className="h-3.5 w-3.5 text-ink-3" /> {place(r.receiver)}
                       </span>
                       <span className="block text-[11px] tabular-nums text-ink-3">{r.sender} → {r.receiver}</span>
-                      {r.why && <span className="block text-xs text-amber-700 dark:text-amber-400">{humanize(r.why)}</span>}
+                      {r.why && <span className={`block text-xs ${off(r) ? "text-amber-700 dark:text-amber-400" : "text-ink-3"}`}>{humanize(r.why)}</span>}
                       {!!r.lines?.length && (
                         <ul className="mt-1.5 space-y-0.5 text-xs">
                           {r.lines.map((l) => (
