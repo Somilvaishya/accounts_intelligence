@@ -326,8 +326,8 @@ website_route_rules = [{"from_route": "/intelligence/<path:app_path>", "to_route
 # present only while India Compliance is installed.
 # The GST pages' cache-first answers (gst/fresh.py): modified indexed where "records changed since" is counted, and a new
 # epoch on every migrate (no answer of the code before a deploy is served after it).
-# The stored GSTR-9 years worked out by code since corrected (an older shape) are worked out again on every migrate
-# (gst/annual/year.py).
+# The stored GSTR-9 years worked out by code since corrected (an older shape): migrate only queues a long-queue job
+# that works out again those still due (gst/annual/year.py after_migrate / recompute_outdated).
 after_install = [
 	"accounts_intelligence.account.setup",
 	"accounts_intelligence.roles.setup",
