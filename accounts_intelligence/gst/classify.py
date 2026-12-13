@@ -226,9 +226,14 @@ def books_parts(kind, gstin, period, supplier=None) -> dict:
 # ── the portal's side ───────────────────────────────────────────────────────
 
 
-def gstr2b_parts(gstin, period, supplier=None) -> dict:
-	"""{type or None (not typed): [document]} of the period's GSTR-2B documents."""
+def gstr2b_parts(gstin, period, supplier=None) -> dict | None:
+	"""{type or None (not typed): [document]} of the period's GSTR-2B documents; None until the GSTR-2B of each of its
+	months is downloaded (compare.gstr2b_state)."""
+	from accounts_intelligence.gst import compare
+
 	pan, months = _pan(), tieout.months(gstin, period)
+	if compare.gstr2b_state(gstin, months)[0]:
+		return None
 	found = {}
 	for d in frappe.get_all(INWARD, filters={"company_gstin": gstin, "is_downloaded_from_2b": 1, "return_period_2b": ["in", months]},
 							fields=["name", "bill_no", "bill_date", "supplier_name", "supplier_gstin", "classification",
@@ -364,7 +369,7 @@ def by_type(kind, gstin=None, period=None, supplier=None) -> dict:
 	elif kind == "sales":
 		note = "GSTR-1 of the period is not filed, or its filed data is not downloaded: its side is not known."
 	else:
-		note = "GSTR-2B of the period is not downloaded."
+		note = "GSTR-2B of the period is not downloaded (or not out yet): its side is not known."
 	return {"kind": kind, "period": period, "scope": "period", "scope_label": compare.scope_label(period, "period"),
 			"gstins": gstins, "group_by": "type", "rows": rows,
 			"counts": {"all": len(rows), "matched": sum(1 for r in rows if r["tone"] == "ok"),

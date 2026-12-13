@@ -44,7 +44,12 @@ class ClassifyCase(GSTTestCase):
 			frappe.db.sql(f"update `tab{doctype}` set docstatus = 2 where company_gstin in %(own)s", {"own": own})
 		frappe.db.delete(INWARD, {"company_gstin": ["in", own]})
 		frappe.db.delete("GST Return Log", {"gstin": ["in", own]})
+		frappe.db.delete("GSTR Import Log", {"gstin": ["in", own]})
 		self.period = this_period()
+
+	def downloaded(self, period):
+		frappe.get_doc({"doctype": "GSTR Import Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR2b",
+						"return_period": period}).insert(ignore_permissions=True)  # fmt: skip
 
 	def pi(self, items, **kwargs):
 		kwargs.setdefault("is_in_state", 1)
@@ -114,6 +119,7 @@ class TestPurchasesByType(ClassifyCase):
 		self.make_inward(self.mixed, return_period_2b=self.period, is_downloaded_from_2b=1, sup_return_period=self.period)
 		self.make_inward(self.imported, return_period_2b=self.period, is_downloaded_from_2b=1, classification="IMPG",
 						 sup_return_period=self.period)  # fmt: skip
+		self.downloaded(self.period)
 		result = compare.compare("purchases", COMPANY_GSTIN, self.period, group_by="type")
 		rows = {r["type"]: r for r in result["rows"]}
 		self.assertEqual(rows["branch_in"]["portal"]["igst"] + rows["branch_in"]["portal"]["cgst"], 9)
@@ -129,6 +135,11 @@ class TestPurchasesByType(ClassifyCase):
 			self.assertTrue(found["adds_up"])
 			self.assertEqual(found["total"]["taxable"], totals[side]["taxable"])
 		self.assertTrue(opened(rows["branch_in"]["drill"]["portal"])["adds_up"])
+
+	def test_the_portal_side_is_not_known_before_gstr2b_is_downloaded(self):
+		self.assertTrue(all(r["portal"] is None for r in self.result["rows"]))
+		self.assertIsNone(self.result["totals"]["portal"])
+		self.assertIn("GSTR-2B", self.result["note"])
 
 	def test_supplier_filter(self):
 		result = compare.compare("purchases", COMPANY_GSTIN, self.period, group_by="type", supplier=BRANCH)
