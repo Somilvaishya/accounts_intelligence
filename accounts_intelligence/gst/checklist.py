@@ -18,6 +18,8 @@ POST of api.py the page may call, or a dotted gst.<module>.<function>), link Pag
 	                 payable...) is mapped to a GSTIN in Accounts Intelligence Settings (gst/account_roles.py); the
 	                 action maps every suggestion (apply_suggestion, of account_roles.py); what the names cannot place
 	                 is mapped by hand
+	isd_registration an ISD registration when the company has more than one regular GSTIN (section 20 as substituted
+	                 from 1-4-2025: common input services go through an ISD; gst/other/isd.py setup_item)
 
 An ISD registration files no GSTR-1 / GSTR-3B and has no GSTR-2A (round 3, R7): the per-GSTIN items are of the GSTINs
 that file returns. Nothing here writes; nothing reaches the GST portal.
@@ -200,6 +202,9 @@ def items() -> list[dict]:
 					 link=_link("reversals", rule="Rule 42"), route=SETTINGS_ROUTE if none else None))  # fmt: skip
 
 	out.append(roles_item(company))
+	from accounts_intelligence.gst.other import isd
+
+	out.append(isd.setup_item())  # section 20 from 1-4-2025: several regular GSTINs need an ISD registration
 	return out
 
 

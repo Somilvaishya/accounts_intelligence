@@ -14,7 +14,7 @@ from accounts_intelligence.tests.test_gst_api import _user
 
 KEYS = {"key", "gstin", "done", "title", "detail", "action", "link", "route"}
 ALL = {"otp", "gstr1_filed", "gstr3b_filed", "gstr2a", "ledger_opening", "turnover_band", "isd", "supplier_status",
-	   "common_credit", "account_roles"}  # fmt: skip
+	   "common_credit", "account_roles", "isd_registration"}  # fmt: skip
 
 
 def item(code, gstin=COMPANY_GSTIN, period="102026", **kw):
@@ -101,6 +101,16 @@ class TestSetupChecklist(GSTTestCase):
 		band = self.one(self.items(), "turnover_band")
 		self.assertTrue(band["done"])
 		self.assertIn("Up to 1.5 Cr", band["detail"])
+
+	def test_an_isd_registration_for_common_services(self):
+		"""Section 20 from 1-4-2025: several regular GSTINs and no ISD registration is a setup line (isd.setup_item)."""
+		from accounts_intelligence.gst.other import isd
+
+		line = self.one(self.items(), "isd_registration")
+		self.assertEqual(line, isd.setup_item())
+		missing = {**isd.setup_item(), "done": False, "detail": "no ISD", "link": {"page": "isd", "params": {}}}
+		with patch.object(isd, "setup_item", return_value=missing):
+			self.assertFalse(self.one(self.items(), "isd_registration")["done"])
 
 	def test_isd_and_every_gstin_of_the_pan(self):
 		self.assertTrue(self.one(self.items(), "isd")["done"])
