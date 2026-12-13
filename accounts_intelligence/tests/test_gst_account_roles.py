@@ -127,3 +127,162 @@ class TestRules(RolesCase):
 		row = role_row(COMPANY_GSTIN, account_roles.PENALTY, "All", "GST Penalty", "Indirect Expenses - _TIRC")
 		with self.assertRaisesRegex(frappe.ValidationError, "twice"):
 			self.check(row, dict(row))
+
+
+# ── suggest / apply_suggestion ──────────────────────────────────────────────
+
+LIABILITIES, EXPENSES = "Duties and Taxes - _TIRC", "Indirect Expenses - _TIRC"
+
+
+def kg_chart():
+	"""The K.G. Overseas / GGIL naming, on the test company's Karnataka registration (Gujarat has three GSTINs)."""
+	return {
+		"ecl": account("Electronic Credit Ledger-IGST-Karnataka"),
+		"ecal": account("ECAL-CGST-KA"),
+		"unclaim": account("Unclaim SGST KA", LIABILITIES),
+		"payable": account("C Gst Payable - Karnataka", LIABILITIES),
+		"payable_i": account("I Gst Payable - Karnataka", LIABILITIES),
+		"payable_i_dup": account("IGST Payable-KA", LIABILITIES),
+		"old": account("Gst Payable - Karnataka Old", LIABILITIES),
+		"negative": account("Output GST Negative Liability-Karnataka"),
+		"ercm": account("E-RCM-IGST-Karnataka"),
+		"interest": account("Interest on Gst Liability", EXPENSES),
+		"penalty": account("GST Penalty-KA", EXPENSES),
+		"suspense": account("Opening Gst Liability Mismatch"),
+		"gujarat": account("Electronic Credit Ledger-CGST-Gujarat"),
+		"company_wide": account("GST PAYABLE", LIABILITIES),
+		"group": account("Un-Claimed GST", group=True),
+		"group_child": account("Unclaimed IGST", "Un-Claimed GST - _TIRC"),
+		"rate": account("Input Igst Rcm 5%"),
+		"unclear": account("Gst Reverse Ac"),
+		"internal": account("Internal Non GST Purchase", EXPENSES),
+	}
+
+
+class TestSuggest(RolesCase):
+	def proposals(self):
+		return account_roles.propose(COMPANY)
+
+	def find(self, found, account, **match):
+		rows = [r for r in found["rows"] if r["account"] == account and all(r[k] == v for k, v in match.items())]
+		return rows
+
+	def test_rows_from_the_names(self):
+		chart = kg_chart()
+		found = self.proposals()
+		self.assertEqual(set(found), {"company", "gstins", "rows", "unplaced", "redundant", "classification",
+									  "india_compliance"})  # fmt: skip
+		expect = {
+			"ecl": (account_roles.CREDIT_LEDGER, "IGST"), "ecal": (account_roles.CASH_LEDGER, "CGST"),
+			"unclaim": (account_roles.UNCLAIMED, "SGST"), "payable": (account_roles.TAX_PAYABLE, "CGST"),
+			"payable_i": (account_roles.TAX_PAYABLE, "IGST"), "payable_i_dup": (account_roles.TAX_PAYABLE, "IGST"),
+			"negative": (account_roles.NEGATIVE_LIABILITY, "All"), "ercm": (account_roles.RCM_STATEMENT, "IGST"),
+			"penalty": (account_roles.PENALTY, "All"),
+		}  # fmt: skip
+		for key, (role, head) in expect.items():
+			rows = self.find(found, chart[key])
+			self.assertEqual([(r["gstin"], r["role"], r["tax_head"]) for r in rows], [(KA_GSTIN, role, head)], key)
+			self.assertTrue(rows[0]["why"])
+			self.assertFalse(rows[0]["mapped"])
+		# an expense with no place in its name serves every GSTIN of the company
+		own = {r["gstin"] for r in found["gstins"]}
+		self.assertEqual({r["gstin"] for r in self.find(found, chart["interest"], role=account_roles.INTEREST)}, own)
+		self.assertEqual({r["gstin"] for r in self.find(found, chart["internal"], role=account_roles.INTERNAL)}, own)
+		self.assertEqual({r["gstin"] for r in self.find(found, chart["suspense"], role=account_roles.SUSPENSE)}, own)
+		# nothing written
+		self.assertEqual(account_roles.rows(), [])
+
+	def test_what_cannot_be_placed_or_looks_redundant(self):
+		chart = kg_chart()
+		found = self.proposals()
+		[gujarat] = [r for r in found["unplaced"] if r["account"] == chart["gujarat"]]
+		self.assertEqual((gujarat["role"], gujarat["tax_head"]), (account_roles.CREDIT_LEDGER, "CGST"))
+		self.assertIn("24AAQCA8719H1ZC", gujarat["why"])
+		self.assertEqual(self.find(found, chart["gujarat"]), [])
+		redundant = {r["account"]: r for r in found["redundant"]}
+		for key, words in (("old", "legacy"), ("company_wide", "company-wide"), ("group", "group"),
+						   ("group_child", "company-wide"), ("rate", "rate"), ("unclear", "use"),
+						   ("payable_i_dup", "duplicate")):  # fmt: skip
+			self.assertIn(chart[key], redundant, key)
+			self.assertIn(words, redundant[chart[key]]["why"].lower(), key)
+			self.assertTrue(redundant[chart[key]]["advice"], key)
+		self.assertIn("disable", redundant[chart["old"]]["advice"])
+		self.assertIn(chart["payable_i"], redundant[chart["payable_i_dup"]]["why"])
+		self.assertNotIn(chart["ecl"], redundant)
+		for account_name in account_roles.ic_accounts(COMPANY):
+			self.assertNotIn(account_name, redundant)
+			self.assertEqual(self.find(found, account_name), [])
+		# unused: a GST account with no entries at all
+		self.assertIn("Output Tax CGST Refund - _TIRC", redundant)
+		self.assertIn("no entries", redundant["Output Tax CGST Refund - _TIRC"]["why"])
+
+	def test_classification(self):
+		chart = kg_chart()
+		found = {r["account"]: r for r in self.proposals()["classification"]}
+		self.assertEqual((found[chart["unclaim"]]["root_type"], found[chart["unclaim"]]["expected"]), ("Liability", "Asset"))
+		self.assertNotIn(chart["ecl"], found)
+		self.assertNotIn(chart["payable"], found)
+
+	def test_one_gstin_takes_every_account_without_a_place(self):
+		from unittest.mock import patch
+
+		chart = kg_chart()
+		with patch.object(gst, "company_gstins", return_value=[KA_GSTIN]):
+			found = self.proposals()
+		[row] = self.find(found, chart["group_child"])
+		self.assertEqual((row["gstin"], row["role"], row["tax_head"]), (KA_GSTIN, account_roles.UNCLAIMED, "IGST"))
+		self.assertEqual(self.find(found, chart["gujarat"])[0]["gstin"], KA_GSTIN)
+
+	def test_mapped_rows_are_marked(self):
+		chart = kg_chart()
+		map_roles({"gstin": KA_GSTIN, "role": account_roles.CREDIT_LEDGER, "tax_head": "IGST", "account": chart["ecl"]},
+				  {"gstin": KA_GSTIN, "role": account_roles.SUSPENSE, "tax_head": "All", "account": chart["ercm"]})  # fmt: skip
+		found = self.proposals()
+		self.assertTrue(self.find(found, chart["ecl"])[0]["mapped"])
+		[ercm] = self.find(found, chart["ercm"])
+		self.assertFalse(ercm["mapped"])
+		self.assertEqual(ercm["mapped_as"], f"{account_roles.SUSPENSE} (All) of {KA_GSTIN}")
+
+
+class TestApply(RolesCase):
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		super().tearDown()
+
+	def test_apply_every_suggestion_then_nothing_more(self):
+		chart = kg_chart()
+		result = account_roles.apply_suggestion()
+		self.assertGreater(result["added"], 10)
+		stored = {(r.gstin, r.role, r.tax_head, r.account) for r in account_roles.rows()}
+		self.assertIn((KA_GSTIN, account_roles.CREDIT_LEDGER, "IGST", chart["ecl"]), stored)
+		self.assertFalse(any(r[3] == chart["gujarat"] for r in stored))  # not placed: not written
+		self.assertEqual(account_roles.apply_suggestion()["added"], 0)
+
+	def test_apply_chosen_rows(self):
+		import json
+
+		chart = kg_chart()
+		chosen = [{"gstin": KA_GSTIN, "role": account_roles.CREDIT_LEDGER, "tax_head": "CGST", "account": chart["gujarat"]}]
+		self.assertEqual(account_roles.apply_suggestion(json.dumps(chosen))["added"], 1)
+		self.assertEqual([r.account for r in account_roles.rows()], [chart["gujarat"]])
+		with self.assertRaisesRegex(frappe.ValidationError, "one role"):
+			account_roles.apply_suggestion([{**chosen[0], "role": account_roles.UNCLAIMED}])
+		with self.assertRaisesRegex(frappe.ValidationError, "gstin, role, tax_head and account"):
+			account_roles.apply_suggestion([{"gstin": KA_GSTIN}])
+
+	def test_roles(self):
+		from accounts_intelligence.tests.test_gst_api import _user
+
+		kg_chart()
+		clerk = _user("ai-gst-clerk@example.com", ["Accounts User"])
+		nobody = _user("ai-gst-nobody@example.com", ["Blogger"])
+		manager = _user("ai-gst-manager@example.com", ["Accounts Manager"])
+		frappe.set_user(clerk)
+		self.assertIn("rows", account_roles.suggest())
+		self.assertRaises(frappe.PermissionError, account_roles.apply_suggestion)
+		with self.assertRaisesRegex(frappe.ValidationError, "this site's company"):
+			account_roles.suggest("_Test Company")
+		frappe.set_user(nobody)
+		self.assertRaises(frappe.PermissionError, account_roles.suggest)
+		frappe.set_user(manager)
+		self.assertGreater(account_roles.apply_suggestion()["added"], 0)

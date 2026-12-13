@@ -11,6 +11,7 @@ frappe.ui.form.on("Accounts Intelligence Settings", {
 	refresh(frm) {
 		// Plain HTTP only works in developer mode. Elsewhere the switch is shown only while it is on, so it can be turned off.
 		frm.toggle_display("allow_http_for_testing", Boolean(frappe.boot.developer_mode || frm.doc.allow_http_for_testing));
+		setup_gst_roles(frm);
 		frm.set_intro("");
 		if (!frm.doc.mode) {
 			frm.set_intro(__("Choose this site's mode and save. A key pair for this site is created on the first save."), "blue");
@@ -21,6 +22,55 @@ frappe.ui.form.on("Accounts Intelligence Settings", {
 		setup_key_buttons(frm);
 	},
 });
+
+// GST account roles (gst/account_roles.py): proposed from the account names, mapped on request; nothing is written
+// until the button in the dialog is pressed, and nothing is ever deleted or disabled.
+const ROLES = "accounts_intelligence.gst.account_roles";
+
+function setup_gst_roles(frm) {
+	if (!frm.doc.gst_enabled || frm.is_dirty()) return;
+	frm.add_custom_button(__("Suggest GST account roles"), () => suggest_gst_roles(frm), __("GST"));
+}
+
+function roles_table(columns, rows) {
+	const esc = frappe.utils.escape_html;
+	if (!rows.length) return `<p class="text-muted">${__("None.")}</p>`;
+	const head = columns.map(([label]) => `<th>${esc(label)}</th>`).join("");
+	const body = rows.map((row) => `<tr>${columns.map(([, value]) => `<td>${esc(String(value(row) ?? ""))}</td>`).join("")}</tr>`).join("");
+	return `<table class="table table-bordered table-condensed small"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+function suggest_gst_roles(frm) {
+	frappe.call({ method: `${ROLES}.suggest`, type: "GET", freeze: true }).then(({ message: found }) => {
+		if (!found) return;
+		const fresh = found.rows.filter((r) => !r.mapped && !r.mapped_as);
+		const html = [
+			`<h5>${__("To map ({0})", [fresh.length])}</h5>`,
+			roles_table([[__("GSTIN"), (r) => r.gstin], [__("Role"), (r) => r.role], [__("Head"), (r) => r.tax_head], [__("Account"), (r) => r.account], [__("Why"), (r) => r.why]], fresh),
+			`<h5>${__("Cannot be placed: map by hand ({0})", [found.unplaced.length])}</h5>`,
+			roles_table([[__("Account"), (r) => r.account], [__("Role"), (r) => r.role], [__("Why"), (r) => r.why]], found.unplaced),
+			`<h5>${__("Look redundant or legacy ({0})", [found.redundant.length])}</h5>`,
+			roles_table([[__("Account"), (r) => r.account], [__("Why"), (r) => r.why], [__("Advice"), (r) => r.advice], [__("Entries"), (r) => r.gl_entries], [__("Balance"), (r) => format_currency(r.balance)]], found.redundant),
+			`<h5>${__("Under the wrong root type ({0})", [found.classification.length])}</h5>`,
+			roles_table([[__("Account"), (r) => r.account], [__("Is under"), (r) => r.root_type], [__("Belongs under"), (r) => r.expected], [__("Why"), (r) => r.why]], found.classification),
+		].join("");
+		const dialog = new frappe.ui.Dialog({
+			title: __("Suggested GST account roles"),
+			size: "extra-large",
+			fields: [{ fieldtype: "HTML", fieldname: "body", options: html }],
+			primary_action_label: fresh.length ? __("Map the {0} rows", [fresh.length]) : __("Close"),
+			primary_action() {
+				if (!fresh.length) return dialog.hide();
+				frappe.call({ method: `${ROLES}.apply_suggestion`, freeze: true }).then(({ message }) => {
+					dialog.hide();
+					frappe.show_alert({ message: __("{0} rows mapped", [message ? message.added : 0]), indicator: "green" });
+					frm.reload_doc();
+				});
+			},
+		});
+		dialog.show();
+	});
+}
 
 function setup_key_buttons(frm) {
 	const group = __("Key");

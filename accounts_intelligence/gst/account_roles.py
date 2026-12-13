@@ -28,10 +28,19 @@ registration's balance (BALANCE roles) belongs to one GSTIN, an expense account 
 
 Readers: rows, accounts(gstin, *roles) ({account: head key, or None for All}), itc_accounts(gstin) (the books' ITC of
 the GSTIN besides India Compliance's Input accounts, P1-4), payable_accounts(gstin). Nothing here reaches the portal.
+
+suggest (GET) proposes rows from the account names (propose: role words, head words, and the state, state code or city
+of the company's addresses for the GSTIN; with one GSTIN every account is its), lists what it cannot place, what looks
+redundant or legacy (advice: move the balance, then disable; never delete) and accounts under the wrong root type; it
+writes nothing. apply_suggestion (POST) writes chosen rows (or every suggested one not mapped yet) into the table, under
+the same rules. The settings form has a "Suggest GST account roles" button for both.
 """
+
+import re
 
 import frappe
 from frappe import _
+from frappe.utils import flt
 
 from accounts_intelligence import gst
 
@@ -98,6 +107,9 @@ def rows(gstin: str | None = None) -> list:
 		if cache is not None:
 			cache[key] = found
 	return [r for r in found if gstin is None or r.gstin == gstin]
+
+
+_table = rows  # apply_suggestion's argument is named rows
 
 
 def accounts(gstin: str, *roles: str) -> dict:
@@ -211,3 +223,342 @@ def validate(table: list, company: str | None, tds_tcs: set | None = None):
 					account, ", ".join(sorted(found))
 				)
 			)
+
+
+# ── suggest: roles from the account names ───────────────────────────────────
+
+# the usual two-letter codes of the states (vehicle registration style), as account names write them: HR, DL, UP...
+STATE_ABBR = {
+	"Andaman and Nicobar Islands": ("AN",), "Andhra Pradesh": ("AP",), "Arunachal Pradesh": ("AR",), "Assam": ("AS",),
+	"Bihar": ("BR",), "Chandigarh": ("CH",), "Chhattisgarh": ("CG", "CT"),
+	"Dadra and Nagar Haveli and Daman and Diu": ("DN", "DD"), "Delhi": ("DL",), "Goa": ("GA",), "Gujarat": ("GJ",),
+	"Haryana": ("HR",), "Himachal Pradesh": ("HP",), "Jammu and Kashmir": ("JK",), "Jharkhand": ("JH",),
+	"Karnataka": ("KA",), "Kerala": ("KL",), "Ladakh": ("LA",), "Lakshadweep Islands": ("LD",),
+	"Madhya Pradesh": ("MP",), "Maharashtra": ("MH",), "Manipur": ("MN",), "Meghalaya": ("ML",), "Mizoram": ("MZ",),
+	"Nagaland": ("NL",), "Odisha": ("OD", "OR"), "Puducherry": ("PY",), "Punjab": ("PB",), "Rajasthan": ("RJ",),
+	"Sikkim": ("SK",), "Tamil Nadu": ("TN",), "Telangana": ("TS", "TG"), "Tripura": ("TR",), "Uttar Pradesh": ("UP",),
+	"Uttarakhand": ("UK", "UT"), "West Bengal": ("WB",),
+}  # fmt: skip
+GST_WORD = re.compile(r"\b(gst|igst|cgst|sgst|utgst|cess|itc|i gst|c gst|s gst|e rcm|ecl|ecal)\b")
+TDS_WORD = re.compile(r"\b(tds|tcs)\b")
+HEAD_WORDS = {
+	"IGST": re.compile(r"\b(igst|i gst|integrated tax)\b"),
+	"CGST": re.compile(r"\b(cgst|c gst|central tax)\b"),
+	"SGST": re.compile(r"\b(sgst|s gst|utgst|ut gst|state tax)\b"),
+	"Cess": re.compile(r"\bcess\b"),
+}
+# (role, pattern, needs a GST word): the first that matches the name wins
+ROLE_WORDS = (
+	(INTERNAL, re.compile(r"\binternal non ?gst\b"), False),
+	(CREDIT_LEDGER, re.compile(r"\b(electronic credit ledger|credit ledger|ecl)\b"), False),
+	(CASH_LEDGER, re.compile(r"\b(electronic cash ledger|cash ledger|ecal)\b"), False),
+	(RCM_STATEMENT, re.compile(r"\be ?rcm\b"), False),
+	(NEGATIVE_LIABILITY, re.compile(r"\bnegative liab"), False),
+	(SUSPENSE, re.compile(r"\b(mismatch|suspense)\b"), True),
+	(UNCLAIMED, re.compile(r"\bun ?claim"), True),
+	(RECLAIMABLE, re.compile(r"\b(ecrs|reclaim)"), True),
+	(PERMANENT, re.compile(r"\b(gst expense|itc expense|ineligible itc|itc written off|blocked credit)\b"), False),
+	(PENALTY, re.compile(r"\bpenalt"), True),
+	(LATE_FEE, re.compile(r"\blate fee"), True),
+	(INTEREST, re.compile(r"\binterest\b"), True),
+	(TAX_PAYABLE, re.compile(r"\bpayable\b"), True),
+)
+OLD_WORD = re.compile(r"\b(old|legacy)\b")
+RATE_WORD = re.compile(r"\d+(\.\d+)? ?%")
+UNCLEAR_WORD = re.compile(r"\brevers")
+IC_ROOT = {"Input": "Asset", "Output": "Liability", "Purchase Reverse Charge": "Liability",
+		   "Sales Reverse Charge": "Liability"}  # fmt: skip
+MOVE = "Move its balance to {0} by a journal entry carrying the GSTIN, then disable it (never delete: its history stays)."
+
+
+def _norm(text: str) -> str:
+	return " " + " ".join(re.sub(r"[^a-z0-9%.]+", " ", (text or "").lower()).replace(" . ", " ").split()) + " "
+
+
+def read_name(name: str) -> dict:
+	"""What an account's name says: {gst (a GST word), role, heads, old, rate, unclear, tds}."""
+	norm = _norm(name)
+	gst_word = bool(GST_WORD.search(norm))
+	role = next((r for r, pattern, needs in ROLE_WORDS if pattern.search(norm) and (gst_word or not needs)), None)
+	return {
+		"gst": gst_word or role is not None,
+		"role": role,
+		"heads": [head for head, pattern in HEAD_WORDS.items() if pattern.search(norm)],
+		"old": bool(OLD_WORD.search(norm)),
+		"rate": bool(RATE_WORD.search(norm)) and gst_word,
+		"unclear": role is None and gst_word and bool(UNCLEAR_WORD.search(norm)),
+		"tds": bool(TDS_WORD.search(norm)),
+	}
+
+
+def places(company: str, own: list) -> list[dict]:
+	"""Per own GSTIN, the words an account name places it by: {gstin, state, isd, phrases (state names and cities,
+	normalised), abbrs (state codes, upper case)}."""
+	from india_compliance.gst_india.constants import STATE_NUMBERS
+
+	state_of = {number: state for state, number in STATE_NUMBERS.items()}
+	addresses = frappe.db.sql(
+		"""
+		select address.gstin, address.state, address.gst_state, address.city
+		from `tabAddress` address
+		join `tabDynamic Link` link on link.parent = address.name and link.parenttype = 'Address'
+		where link.link_doctype = 'Company' and link.link_name = %s and address.disabled = 0
+			and ifnull(address.gstin, '') != ''
+		""",
+		company,
+		as_dict=True,
+	)
+	isd = set(gst.isd_gstins(company))
+	out = []
+	for gstin in own:
+		state = state_of.get(gstin[:2])
+		names = {state} | {v for a in addresses if a.gstin == gstin for v in (a.state, a.gst_state)}
+		cities = {a.city for a in addresses if a.gstin == gstin}
+		phrases = {_norm(v).strip() for v in names | cities if v and _norm(v).strip()}
+		abbrs = {code for n in names if n for code in STATE_ABBR.get(n, ())}
+		out.append({"gstin": gstin, "state": state, "isd": gstin in isd, "phrases": phrases, "abbrs": abbrs})
+	return out
+
+
+def _placed(name: str, found: list[dict]) -> list[str]:
+	norm, tokens = _norm(name), set(re.split(r"[^A-Za-z0-9]+", name or ""))
+	return [p["gstin"] for p in found
+			if any(f" {phrase} " in norm for phrase in p["phrases"]) or p["abbrs"] & tokens]  # fmt: skip
+
+
+def _gl(company: str, names: list) -> dict:
+	"""{account: (GL entries, balance debit − credit)} of the accounts (cancelled entries left out)."""
+	if not names:
+		return {}
+	return {
+		r.account: (int(r.entries), flt(r.balance, 2))
+		for r in frappe.db.sql(
+			"""select account, count(*) as entries, sum(debit - credit) as balance from `tabGL Entry`
+			where company = %s and is_cancelled = 0 and account in %s group by account""",
+			(company, names),
+			as_dict=True,
+		)
+	}
+
+
+def propose(company: str | None = None) -> dict:
+	"""The suggestion for the company (the site's): {company, gstins [{gstin, state, isd}], rows [{gstin, role, tax_head,
+	account, why, mapped, mapped_as, gl_entries, balance}], unplaced [{account, role, tax_head, why, gstins}],
+	redundant [{account, why, advice, gl_entries, balance}], classification [{account, root_type, expected, why}],
+	india_compliance {account type: [accounts]}}. Writes nothing."""
+	company = company or gst.site_company()
+	own = gst.company_gstins(company)
+	found_places = places(company, own) if own else []
+	ic = ic_accounts(company)
+	skip = set(ic) | tds_tcs_accounts()
+	chart = frappe.get_all(
+		"Account",
+		filters={"company": company, "disabled": 0},
+		fields=["name", "account_name", "root_type", "is_group"],
+		order_by="name",
+	)
+	read = {a.name: read_name(a.account_name) for a in chart if a.name not in skip}
+	read = {n: r for n, r in read.items() if r["gst"] and not r["tds"]}
+	gl = _gl(company, [n for n, r in read.items()])
+	accounts_by = {a.name: a for a in chart}
+	mapped = rows()
+	exact = {(r.gstin, r.role, r.tax_head, r.account) for r in mapped}
+	mapped_as = {}
+	for r in mapped:
+		mapped_as.setdefault(r.account, f"{r.role} ({r.tax_head}) of {r.gstin}")
+
+	suggestions, unplaced, redundant = [], [], {}
+
+	def flag(name, why, advice):
+		entries, balance = gl.get(name, (0, 0.0))
+		redundant.setdefault(name, {"account": name, "why": why, "advice": advice, "gl_entries": entries,
+									"balance": balance})  # fmt: skip
+
+	for name, what in read.items():
+		account = accounts_by[name]
+		role, heads = what["role"], what["heads"]
+		entries, balance = gl.get(name, (0, 0.0))
+		if account.is_group:
+			if role:
+				flag(name, f"A group that reads like a {role} account.",
+					 "A role takes ledger accounts: map its ledgers and keep this as a group with no postings.")
+			continue
+		if what["old"]:
+			flag(name, "Legacy (\"Old\" in its name).", MOVE.format(f"the current {role or 'GST'} account of its GSTIN"))
+			continue
+		if what["rate"]:
+			flag(name, "Rate-specific: GST accounts are kept per head, not per rate.",
+				 MOVE.format("the account of its head (India Compliance's for reverse charge)"))
+			continue
+		if what["unclear"] or not role:
+			if what["unclear"]:
+				flag(name, "Its use is unclear from its name (a reversal account).",
+					 "If it holds reversals that come back (Rule 37, 37A), map it as \"ITC reversed, reclaimable\"; if "
+					 "they never come back (17(5), Rules 38/42/43), move its balance to GST expense; then disable it.")  # fmt: skip
+			elif not entries:
+				flag(name, "A GST account with no entries.", "Disable it if nothing is to be booked to it.")
+			else:
+				flag(name, f"No GST role fits its name; it has {entries} entries.",
+					 "Find what it holds: " + MOVE.format("the role account (or India Compliance's Input / Output) it "
+														  "belongs to"))  # fmt: skip
+			continue
+		head = ALL if role == INTERNAL or not heads else heads[0]
+		if len(heads) > 1 and role != INTERNAL:
+			unplaced.append({"account": name, "role": role, "tax_head": ALL, "gstins": [],
+							 "why": f"Its name gives more than one head ({', '.join(heads)}): one account per head."})
+			continue
+		gstins = _placed(account.account_name, found_places)
+		if not gstins and len(own) == 1:
+			gstins = list(own)
+		if not gstins and role in BALANCE:
+			every = " and every head in one account" if head == ALL and role in HEADED else ""
+			flag(name, f"Company-wide {role} account: no state or city in its name ties it to a GSTIN{every}, so its "
+					   "balance cannot be compared with one registration's.",
+				 MOVE.format(f"the {role} account of each GSTIN" + (" and head" if every else "")))  # fmt: skip
+			continue
+		if head == ALL and role in HEADED:
+			flag(name, f"Every head in one {role} account: the portal keeps it per head.",
+				 MOVE.format(f"the {role} account of each head"))
+			continue
+		if not gstins:
+			gstins = list(own)
+			why = f"\"{role}\" in its name and no state: an expense account that serves every GSTIN"
+		elif len(gstins) > 1 and role in BALANCE:
+			unplaced.append({"account": name, "role": role, "tax_head": head, "gstins": gstins,
+							 "why": f"Its name places it in a state with {len(gstins)} GSTINs ({', '.join(gstins)}): "
+									"pick the one it belongs to."})  # fmt: skip
+			continue
+		else:
+			where = ", ".join(sorted({p["state"] or p["gstin"] for p in found_places if p["gstin"] in gstins}))
+			why = f"\"{role}\" in its name, {where} ({', '.join(gstins)})"
+		why += f"; head {head}" if head != ALL else "; every head"
+		if not entries:
+			why += "; no entries yet"
+		for gstin in gstins:
+			key = (gstin, role, head, name)
+			suggestions.append({"gstin": gstin, "role": role, "tax_head": head, "account": name, "why": why + ".",
+								"mapped": key in exact, "mapped_as": None if key in exact else mapped_as.get(name),
+								"gl_entries": entries, "balance": balance})  # fmt: skip
+
+	# two accounts for one registration's ledger: keep the busier, merge the other
+	groups = {}
+	for row in suggestions:
+		if row["role"] in BALANCE:
+			groups.setdefault((row["gstin"], row["role"], row["tax_head"]), []).append(row)
+	for group in groups.values():
+		if len(group) > 1:
+			group = sorted(group, key=lambda r: (-r["gl_entries"], r["account"]))
+			for row in group[1:]:
+				flag(row["account"], f"A duplicate of {group[0]['account']} ({row['role']}, {row['tax_head']} of "
+									 f"{row['gstin']}).", MOVE.format(group[0]["account"]))  # fmt: skip
+
+	classification, seen = [], set()
+	for row in suggestions:
+		expected, account = ROOT_TYPE.get(row["role"]), accounts_by[row["account"]]
+		if expected and account.root_type != expected and account.name not in seen:
+			seen.add(account.name)
+			classification.append({"account": account.name, "root_type": account.root_type, "expected": expected,
+								   "why": f"A {row['role']} account belongs under {expected}."})  # fmt: skip
+	for name, kind in ic.items():
+		account = accounts_by.get(name)
+		expected = IC_ROOT.get(kind)
+		if account and expected and account.root_type != expected and name not in seen:
+			seen.add(name)
+			classification.append({"account": name, "root_type": account.root_type, "expected": expected,
+								   "why": f"India Compliance's {kind} account belongs under {expected}."})  # fmt: skip
+	by_type = {}
+	for name, kind in ic.items():
+		by_type.setdefault(kind, []).append(name)
+	return {
+		"company": company,
+		"gstins": [{"gstin": p["gstin"], "state": p["state"], "isd": p["isd"]} for p in found_places],
+		"rows": suggestions,
+		"unplaced": unplaced,
+		"redundant": sorted(redundant.values(), key=lambda r: r["account"]),
+		"classification": classification,
+		"india_compliance": by_type,
+	}
+
+
+def _company(company: str | None) -> str:
+	if not gst.enabled():
+		frappe.throw(_("GST control is off on this site."))
+	site = gst.site_company()
+	if company and company != site:
+		frappe.throw(_("GST account roles are kept for this site's company ({0}) only.").format(site))
+	return site
+
+
+@frappe.whitelist(methods=["GET"])
+def suggest(company: str | None = None) -> dict:
+	"""Propose which GST role each of the company's ledger accounts plays for which GSTIN, read from the names; writes nothing.
+
+	Reads the chart of accounts of the site's company (company: the same, or empty) and proposes rows for the GST account
+	roles table of Accounts Intelligence Settings: the role from words in the name ("Electronic Credit Ledger", "ECAL",
+	"Unclaim", "Payable", "Negative Liability", "E-RCM", "Penalty", "Interest", "Late Fee", "GST Expense", "Mismatch"),
+	the head from IGST / CGST / SGST / Cess, the GSTIN from the state, its code (HR, DL) or a city of the company's
+	addresses. Returns {company, gstins, rows [{gstin, role, tax_head, account, why, mapped, mapped_as, gl_entries,
+	balance}], unplaced [accounts whose GSTIN or head the name cannot tell], redundant [{account, why, advice}: legacy
+	"Old", company-wide duplicates, rate-specific, unused, groups: move the balance, then disable; never delete],
+	classification [{account, root_type, expected, why}], india_compliance {type: [accounts]} (they stay in GST
+	Settings)}. Roles: Accounts User, Accounts Manager, Accounts Intelligence User / Manager, System Manager.
+	"""
+	from accounts_intelligence.gst.api import VIEW_ROLES, require
+
+	require(VIEW_ROLES)
+	return propose(_company(company))
+
+
+@frappe.whitelist(methods=["POST"])
+def apply_suggestion(rows: str | list | None = None) -> dict:
+	"""Write chosen GST account role rows, or every suggested row not mapped yet, into Accounts Intelligence Settings.
+
+	rows: a list (or its JSON) of {gstin, role, tax_head, account}, as suggest returns them; empty: every row suggest
+	proposes whose account is not mapped yet (accounts it cannot place are left for a person). Rows already in the
+	table are skipped; the table's rules apply (one role and one head per account, a GSTIN of the company, the heads a
+	role allows) and a row that breaks one refuses the whole write. Nothing else in the settings changes. Returns
+	{added, rows}. Roles: Accounts Manager, System Manager.
+	"""
+	from accounts_intelligence.gst.api import ACT_ROLES, require
+
+	require(ACT_ROLES)
+	_company(None)
+	if isinstance(rows, str):
+		rows = frappe.parse_json(rows) if rows.strip() else None
+	if rows is None:
+		rows = [r for r in propose()["rows"] if not r["mapped"] and not r["mapped_as"]]
+	if not isinstance(rows, list):
+		frappe.throw(_("rows must be a list of {gstin, role, tax_head, account}."))
+	wanted = []
+	for row in rows:
+		if not isinstance(row, dict) or not all(row.get(k) for k in ("gstin", "role", "tax_head", "account")):
+			frappe.throw(_("Each row needs gstin, role, tax_head and account."))
+		wanted.append({k: row[k].strip() if isinstance(row[k], str) else row[k]
+					   for k in ("gstin", "role", "tax_head", "account")})  # fmt: skip
+	table = [dict(r) for r in _table()]
+	have = {(r["gstin"], r["role"], r["tax_head"], r["account"]) for r in table}
+	added = []
+	for row in wanted:
+		row["gstin"] = str(row["gstin"]).upper()
+		key = (row["gstin"], row["role"], row["tax_head"], row["account"])
+		if key not in have:
+			have.add(key)
+			added.append(row)
+	if not added:
+		return {"added": 0, "rows": []}
+	# the table's rules on the whole table as it will be; the rest of the settings is not touched (a full save would
+	# also re-check the site's connection fields, which have nothing to do with these rows)
+	validate([*table, *added], gst.site_company())
+	last = len(table)
+	for idx, row in enumerate(added, last + 1):
+		frappe.get_doc({"doctype": DOCTYPE, "parent": gst.SETTINGS, "parenttype": gst.SETTINGS, "parentfield": FIELD,
+						"idx": idx, **row}).db_insert()  # fmt: skip
+	frappe.get_doc({
+		"doctype": "Version", "ref_doctype": gst.SETTINGS, "docname": gst.SETTINGS,
+		"data": frappe.as_json({"added": [[FIELD, row] for row in added], "changed": [], "removed": [], "row_changed": []}),
+	}).insert(ignore_permissions=True)  # fmt: skip
+	frappe.db.set_single_value(gst.SETTINGS, "modified", frappe.utils.now_datetime(), update_modified=False)
+	from accounts_intelligence.gst import cache
+
+	cache.on_settings_change()
+	return {"added": len(added), "rows": added}
