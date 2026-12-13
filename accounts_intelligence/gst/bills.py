@@ -105,6 +105,7 @@ def _load(doctype: str, names: list) -> dict[str, frappe._dict]:
 		found = itc.get(row.name) or {}
 		row.itc = {h: found.get(h, 0) for h in HEADS}
 		row.tax = found.get("tax") or dict.fromkeys(HEADS, 0)
+		row.taxable = flt(found.get("taxable"), 2)  # the taxable value of the bill's GST items (ISD: none)
 		row.cls = classify(doctype, row)
 		row.row_3b = row_3b(doctype, row)
 		result[row.name] = row
@@ -143,7 +144,8 @@ def _itc(doctype: str, names: list[str], rows: dict) -> dict[str, dict]:
 			sum(igst_amount) as tax_igst,
 			sum(cgst_amount) as tax_cgst,
 			sum(sgst_amount) as tax_sgst,
-			sum(ifnull(cess_amount, 0) + ifnull(cess_non_advol_amount, 0)) as tax_cess
+			sum(ifnull(cess_amount, 0) + ifnull(cess_non_advol_amount, 0)) as tax_cess,
+			sum(ifnull(taxable_value, 0)) as taxable
 		from `tab{table}`
 		where parenttype = %(doctype)s and parent in %(names)s
 		group by parent
@@ -155,6 +157,7 @@ def _itc(doctype: str, names: list[str], rows: dict) -> dict[str, dict]:
 		s.parent: {
 			**{h: flt(s[h], 2) for h in HEADS},
 			"tax": {h: flt(s[f"tax_{h}"], 2) for h in HEADS},
+			"taxable": flt(s.taxable, 2),
 		}
 		for s in sums
 	}

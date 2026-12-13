@@ -191,8 +191,9 @@ export default function Claims() {
           )}
           {tab === "missed" && <MissedPanel shell={shell} rows={rows} canClaim={canAct} onLate={(list, p) => setDialog({ kind: "late", rows: list, period: p })} />}
           {tab === "stuck" && <Groups rows={rows} group={group} onGroup={(g) => set({ group: g === group ? "" : g, step: "" })} />}
-          <ByClass rows={rows} portal={tab === "portal_only"} />
-          {(tab === "claimed" || tab === "ready") && <Table4Panel shell={shell} boot={boot} initial={period || undefined} />}
+          <ByClass rows={rows} portal={tab === "portal_only"} tab={tab} gstin={gstin} range={range} />
+          {/* Table 4 follows the period the page shows: the Ready link's period, else the end of the chosen range. */}
+          {(tab === "claimed" || tab === "ready") && <Table4Panel shell={shell} boot={boot} initial={period || range.to || undefined} />}
 
           <section className="card overflow-hidden">
             <DataTable
@@ -512,17 +513,34 @@ function Groups({ rows, group, onGroup }: { rows: Row[]; group: string; onGroup:
 }
 
 /** Totals of the tab by class (or, in Portal only, by document type). */
-function ByClass({ rows, portal }: { rows: Row[]; portal: boolean }) {
-  const classes = new Map<string, { count: number; heads: ReturnType<typeof zeroHeads> }>();
+function ByClass({ rows, portal, tab, gstin, range }: {
+  rows: Row[]; portal: boolean; tab: ClaimTab; gstin: string; range: { from?: string | null; to?: string | null };
+}) {
+  const classes = new Map<string, { count: number; heads: ReturnType<typeof zeroHeads>; taxable: number }>();
   for (const r of rows) {
     const key = r.cls || "—";
-    const entry = classes.get(key) ?? { count: 0, heads: zeroHeads() };
+    const entry = classes.get(key) ?? { count: 0, heads: zeroHeads(), taxable: 0 };
     entry.count += 1;
+    entry.taxable += r.taxable ?? 0;
     addHeads(entry.heads, r);
     classes.set(key, entry);
   }
   if (!classes.size) return null;
-  const total = { count: rows.length, heads: [...classes.values()].reduce((t, e) => addHeads(t, e.heads), zeroHeads()) };
+  const total = {
+    count: rows.length, taxable: [...classes.values()].reduce((t, e) => t + e.taxable, 0),
+    heads: [...classes.values()].reduce((t, e) => addHeads(t, e.heads), zeroHeads()),
+  };
+  const tile = TILE_OF[tab];
+  // Portal-only rows are documents, not bills of a class: no class drill there.
+  const drillFor = (cls?: string) => (!tile || portal ? null : {
+    figure: "claims.tile", gstin: gstin || "", period: "",
+    extra: [`tile=${tile}`, range.from && `from=${range.from}`, range.to && `to=${range.to}`, cls && `cls=${cls}`].filter(Boolean).join(";"),
+  });
+  const fig = (cls: string | undefined, heads: ReturnType<typeof zeroHeads>, value: number, label: string, bold = false) => {
+    const d = drillFor(cls);
+    const text = amount(value);
+    return d ? <Figure drill={d} shown={heads} label={label} className={bold ? "font-semibold" : ""}>{text}</Figure> : <span>{text}</span>;
+  };
   return (
     <section className="card overflow-hidden">
       <div className="border-b border-line px-4 py-3">
@@ -534,6 +552,7 @@ function ByClass({ rows, portal }: { rows: Row[]; portal: boolean }) {
             <tr className="caps">
               <th className="px-4 py-2 text-left font-semibold">{portal ? "Type" : "Class"}</th>
               <th className="px-4 py-2 text-right font-semibold">Bills</th>
+              <th className="px-4 py-2 text-right font-semibold">Taxable value</th>
               {HEADS.map((h) => <th key={h} className="px-4 py-2 text-right font-semibold">{HEAD_LABEL[h]}</th>)}
               <th className="px-4 py-2 text-right font-semibold">Total tax</th>
             </tr>
@@ -543,8 +562,9 @@ function ByClass({ rows, portal }: { rows: Row[]; portal: boolean }) {
               <tr key={cls}>
                 <td className="px-4 py-2">{cls}</td>
                 <td className="px-4 py-2 text-right tabular-nums">{count(e.count)}</td>
-                {HEADS.map((h) => <td key={h} className="px-4 py-2 text-right tabular-nums"><Amount value={e.heads[h]} /></td>)}
-                <td className="px-4 py-2 text-right font-semibold tabular-nums">{amount(taxOf(e.heads))}</td>
+                <td className="px-4 py-2 text-right tabular-nums">{amount(e.taxable)}</td>
+                {HEADS.map((h) => <td key={h} className="px-4 py-2 text-right tabular-nums">{fig(cls, e.heads, e.heads[h], `${cls}: ${HEAD_LABEL[h]}`)}</td>)}
+                <td className="px-4 py-2 text-right font-semibold tabular-nums">{fig(cls, e.heads, taxOf(e.heads), `${cls}: total tax`, true)}</td>
               </tr>
             ))}
           </tbody>
@@ -553,8 +573,9 @@ function ByClass({ rows, portal }: { rows: Row[]; portal: boolean }) {
               <tr>
                 <td className="px-4 py-2">Total</td>
                 <td className="px-4 py-2 text-right tabular-nums">{count(total.count)}</td>
-                {HEADS.map((h) => <td key={h} className="px-4 py-2 text-right tabular-nums">{amount(total.heads[h])}</td>)}
-                <td className="px-4 py-2 text-right tabular-nums">{amount(taxOf(total.heads))}</td>
+                <td className="px-4 py-2 text-right tabular-nums">{amount(total.taxable)}</td>
+                {HEADS.map((h) => <td key={h} className="px-4 py-2 text-right tabular-nums">{fig(undefined, total.heads, total.heads[h], `Total: ${HEAD_LABEL[h]}`)}</td>)}
+                <td className="px-4 py-2 text-right tabular-nums">{fig(undefined, total.heads, taxOf(total.heads), "Total tax", true)}</td>
               </tr>
             </tfoot>
           )}
@@ -579,6 +600,7 @@ function columnsFor(tab: ClaimTab, boot: Boot, open: (bill: BillRef) => void): C
   );
   const state = (g: string) => boot.gstins.find((x) => x.gstin === g)?.state ?? "";
   const amounts: Column<Row>[] = [
+    { key: "taxable", label: "Taxable value", amount: true, value: (r) => r.taxable ?? 0 },
     ...HEADS.map((h): Column<Row> => ({ key: h, label: HEAD_LABEL[h], amount: true, value: (r) => r[h] })),
     { key: "total", label: "Total", amount: true, value: (r) => taxOf(r), render: (r) => <b><Amount value={taxOf(r)} /></b> },
   ];

@@ -1432,7 +1432,7 @@ def claim_row(r: dict, note=None) -> dict:
 	"""A row of the Claims tabs (views._bill_row) as a breakup row."""
 	return row(r["doctype"], r["name"], r.get("posting_date") or r.get("bill_date"), r, note or r.get("why"),
 			   party=r.get("supplier_name"), party_gstin=r.get("supplier_gstin"), document_no=r.get("bill_no"),
-			   keys=HEADS)  # fmt: skip
+			   keys=KEYS)  # fmt: skip — the bill's taxable value too (owner 2026-12-13)
 
 
 @figure("claims.tile", "Claims", REGISTER, gstins="any", company=True, period="none")
@@ -1446,9 +1446,13 @@ def claims_tile(ask):
 		frappe.throw(_("{0} is not a Claims tile.").format(tile))
 	found = cache.claims_of(TILES[tile], ask.gstins, ask.args.get("from") or None, ask.args.get("to") or None)
 	rows = [r for g in ask.gstins for r in _tile_rows(tile, found[g]["rows"])]
+	cls = ask.args.get("cls")  # a "Totals by class" line of the Claims tab: the bills of that class only
+	if cls:
+		rows = [r for r in rows if (r.get("cls") or "—") == cls]
 	out = [claim_row(r, f"Ready for {r['ready_for']}" if tile in ("ready", "missed") else None) for r in rows]
 	span = " to ".join(_month(p) for p in (ask.args.get("from"), ask.args.get("to")) if p)
-	return {"total": total_of(out, HEADS), "rows": out, "title": f"Claims: {TILE_LABEL[tile]}" + (f", {span}" if span else "")}
+	title = f"Claims: {TILE_LABEL[tile]}" + (f" · {cls}" if cls else "") + (f", {span}" if span else "")
+	return {"total": total_of(out, HEADS), "rows": out, "title": title}
 
 
 def _month(period: str) -> str:

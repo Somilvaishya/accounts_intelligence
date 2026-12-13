@@ -118,6 +118,7 @@ def _bill_row(doctype, row, doc) -> dict:
 		"late_why": None,
 	}
 	result.update({h: flt(row.itc.get(h), 2) for h in HEADS})
+	result["taxable"] = flt(row.get("taxable"), 2)
 	result["no_document"] = no_document(result)
 	return result
 
