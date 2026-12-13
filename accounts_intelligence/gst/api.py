@@ -293,6 +293,16 @@ def dashboard_boot() -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+def gstin_setup() -> list:
+	"""Every GSTIN of the company's addresses or PAN with its location, category, whether GST control counts it and why
+	not (gst/gstins.py). Read live, like dashboard_boot: a setup screen read right after an address is fixed."""
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import gstins
+
+	return gstins.setup()
+
+
+@frappe.whitelist(methods=["GET"])
 @fresh.cached(_view_any)
 def overview(gstin: str | None = None, from_period: str | None = None, to_period: str | None = None) -> dict:
 	require(VIEW_ROLES)
