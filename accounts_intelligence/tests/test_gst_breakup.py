@@ -964,6 +964,33 @@ class TestAnnualBreakup(Checks, CreditCase):
 			self.assertIn(entry.name, names, key)
 			self.assertNotIn(missing.name, names, key)
 
+	def test_7a1_7a2_7c_7d_open_the_reversal_journal_entries_naming_their_rule(self):
+		"""Fix pass 2026-12-13 (5): a reversal journal entry outside the register is in the line of the rule it names, and
+		that line opens to it; the reversal register's rows stay in their lines with it."""
+		from accounts_intelligence.tests.test_gst_reversal_register import journal
+
+		self.gstr3b("112026")
+		self.booked("Rule 42", 1)
+
+		def reversal(amount, reason, remark=None):
+			doc = journal(amount=amount, posting_date="2026-11-30", reason=reason)
+			doc.user_remark = remark
+			doc.save()
+			doc.submit()
+			return doc
+
+		rules = "As per rules 42 & 43 of CGST Rules"
+		entries = {"7A1": reversal(2, "Others", "Rule 37A reversal"), "7A2": reversal(3, rules, "Rule 38: 50% of ITC"),
+				   "7C": reversal(4, rules), "7D": reversal(5, rules, "rule 43 capital goods")}  # fmt: skip
+		self.compute()
+		result = api.annual(COMPANY_GSTIN, FY)
+		lines = {i["key"]: i for i in result["tables"]["7"]}
+		for key, entry in entries.items():
+			shown = {c: lines[key][c] for c in ("taxable", "igst", "cgst", "sgst", "cess") if lines[key][c] is not None}
+			found = self.adds_up(open_drill(lines[key]["drill"]["amounts"]), shown)
+			self.assertIn(entry.name, {r["name"] for r in found["rows"]}, key)
+		self.assertEqual(lines["7C"]["cgst"], 5)  # the register's rule 42 row and the entry naming neither rule
+
 
 def hsn_row(hsn, uom, taxable, cgst, sgst, igst=0, rate=18):
 	return {f"{hsn} - {uom} - {float(rate)}": {

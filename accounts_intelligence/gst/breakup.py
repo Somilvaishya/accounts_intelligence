@@ -976,7 +976,7 @@ def _books_part(ask, gstin, period):
 		record = frappe.db.get_value(gstr3b.DOCTYPE, gstr3b.name_of(gstin, period), ["books", "stale", "checked_on"],
 									 as_dict=True)  # fmt: skip
 		stored = json.loads(record.books) if record and record.books and not record.stale else None
-		if stored and "blocked" in stored:  # one of the current shape (gstr3b._fresh)
+		if stored and gstr3b.BOOKS_SHAPE in stored:  # one of the current shape (gstr3b._fresh)
 			ask.memo[key] = (stored, record.checked_on, True)
 		else:
 			ask.memo[key] = (gstr3b.books(gstin, period), None, False)
@@ -1047,29 +1047,41 @@ def _table_books(ask, table) -> tuple[dict, list, list]:
 
 def table4_row_rows(ask, gstin, period, table) -> tuple[list, dict]:
 	"""(the documents of a row of Table 4 on the books' side, their total now) (gstr3b.row_value, P2-2): a 4(A) row the
-	register's bills claimed in it; 4(B)(1) its rule 42 / 43, section 17(5) and rule 38 reversal journal entries and the
-	blocked tax of the bills claimed in the return; 4(D)(1) the reclaim journal entries; 4(D)(2) India Compliance's
-	bills with ITC restricted by place of supply."""
+	register's bills claimed in it and the blocked tax India Compliance reports in it; 4(B)(1) its rule 42 / 43, section
+	17(5) and rule 38 reversal journal entries and the blocked tax of the return's bills (gstr3b.blocked_bills, whatever
+	their register status); 4(D)(1) the reclaim journal entries; 4(D)(2) India Compliance's bills with ITC restricted by
+	place of supply."""
 	from accounts_intelligence.gst.liability import gstr3b
 
 	part, row_3b = gstr3b.ROW_TABLES[table]
 	if table == "4D2":
 		return table_rows(ask, gstin, period, ("4D:OTH",), HEADS)
 	register = tieout.books(gstin, period)
-	if part == "4A":
-		return register_rows(gstin, period, f"4A:{row_3b}"), register["4A"][row_3b]
 	if table == "4D1":
 		return register_rows(gstin, period, "reclaim"), register["reclaim"]
-	docs = register_rows(gstin, period, "4B:RUL")
-	for doctype in gst.DOCTYPES:
-		names = frappe.get_all(doctype, filters={"company_gstin": gstin, "ai_itc_status": gst.STATUS_CLAIMED,
-												 "ai_itc_claimed_in": period, "docstatus": 1}, pluck="name")  # fmt: skip
-		docs += bill_rows(
-			doctype, names, note="Tax on items not eligible for ITC (section 17(5)): in 4(A) and reversed in 4(B)(1)",
-			pick=lambda b: (lambda v: v if any(abs(x) >= 0.005 for x in v.values()) else None)(
-				{h: flt(flt(b.tax[h]) - flt(b.itc[h]), 2) for h in HEADS}), tag="blocked",
-		)  # fmt: skip
-	return docs, plus(register["4B"]["RUL"], gstr3b.blocked(gstin, period))
+	if part == "4A":
+		docs, total = blocked_rows(gstin, period, row_3b)
+		return register_rows(gstin, period, f"4A:{row_3b}") + docs, plus(register["4A"][row_3b], total)
+	docs, total = blocked_rows(gstin, period)
+	return register_rows(gstin, period, "4B:RUL") + docs, plus(register["4B"]["RUL"], total)
+
+
+def blocked_rows(gstin, period, row_3b=None) -> tuple[list, dict]:
+	"""(the bills whose blocked tax India Compliance reports in 4(A) and reverses in 4(B)(1) for the period, each its
+	blocked tax (gstr3b.blocked_bills): of one 4(A) row, or all; their total)."""
+	from accounts_intelligence.gst.liability import gstr3b
+
+	found = [b for b in gstr3b.blocked_bills(gstin, [period], tieout.months(gstin, period))
+			 if row_3b is None or b.row_3b == row_3b]  # fmt: skip
+	docs = []
+	for bill in found:
+		if bill.ai_itc_status == gst.STATUS_CLAIMED:
+			where = f"claimed in {bill.ai_itc_claimed_in}"
+		else:
+			where = f"{bill.ai_itc_status or 'not in the claim register'}, ITC claim period {bill.itc_claim_period}"
+		docs.append(bill_row(bill.doctype, bill, bill.blocked, tag="blocked",
+							 note=f"Tax on items not eligible for ITC ({where}): in 4(A) and reversed in 4(B)(1)"))  # fmt: skip
+	return docs, heads_of(gstr3b.blocked_of(found)[0])
 
 
 def _moment(value) -> str:
@@ -1340,8 +1352,15 @@ def _prepare_4(ask, d, parts, title):
 	kind = parts[2] if len(parts) > 2 else ""
 	if section == "A" and kind in tieout.ROWS_4A:
 		total, part = d["4"]["A"][kind], "4A5" if kind == "OTH" else f"4A:{kind}"
+		docs, _blocked = blocked_rows(gstin, period, kind)
+		return {"total": heads_of(total), "rows": register_rows(gstin, period, part) + docs, "title": title,
+				"source": REGISTER}  # fmt: skip
 	elif section == "B" and kind in tieout.ROWS_4B:
 		total, part = d["4"]["B"][kind], f"4B:{kind}"
+		if kind == "RUL":
+			docs, _blocked = blocked_rows(gstin, period)
+			return {"total": heads_of(total), "rows": register_rows(gstin, period, part) + docs, "title": title,
+					"source": REGISTER}  # fmt: skip
 	elif section == "C":
 		total, part = d["4"]["C"], "4C"
 	elif section == "D" and kind == "RUL":
@@ -2810,7 +2829,7 @@ def mark_gstr1_detail(result: dict, gstin: str, period: str) -> dict:
 
 ANNUAL_3B = ("6A", "6H", "4G", "9-payable", "9-cash", "9-itc", "9-interest-payable", "9-interest-paid",
 			 "9-late-fee-payable", "9-late-fee-paid")  # fmt: skip
-ANNUAL_REGISTER = ("7A", "7C", "7D", "7H", "12", "8A", "8G")
+ANNUAL_REGISTER = ("7A", "7A1", "7A2", "7C", "7D", "7H", "12", "8A", "8G")
 
 
 ANNUAL_NEXT = ("10", "11")
@@ -2900,7 +2919,7 @@ def annual_line(ask):
 		rows = annual_3b_rows(ask.gstin, year, day, key, keys)
 	elif key in gstr9.OUTWARD_LINES:
 		rows = annual_gstr1_rows(ask.gstin, year, key, keys)
-	elif key in ("7A", "7C", "7D", "7H", "12"):
+	elif key in (*gstr9.RULE_LINES, "7H", "12"):
 		rows, source = annual_reversal_rows(ask.gstin, year, key, keys), REGISTER
 	elif key == "8A":
 		rows, source = annual_2b_rows(ask.gstin, year, keys), PORTAL
@@ -3159,65 +3178,21 @@ def annual_gstr1_rows(gstin, year, key, keys) -> list:
 
 
 def annual_register_rows(gstin, year, key, keys) -> list:
-	"""The bills behind a register line of Table 6, 7E or 8C (gstr9.register_lines, bill by bill)."""
-	from accounts_intelligence.gst.annual import gstr9, months, year_end
+	"""The bills behind a register line of Table 6, 7E or 8C (gstr9.register_parts, bill by bill: the same parts
+	register_lines adds)."""
+	from accounts_intelligence.gst.annual import gstr9
 
-	this_year = set(months(year))
-	first, window_end = periods.key(f"04{year}"), periods.key(f"10{year + 1}")
-	wanted = months(year) + months(year + 1)
-	start = periods.to_date(f"04{year}")
 	out = []
-	for doctype in gst.DOCTYPES:
-		names = frappe.get_all(doctype, filters={"company_gstin": gstin, "docstatus": 1, "ai_itc_status": gst.STATUS_CLAIMED,
-												  "ai_itc_claimed_in": ["in", wanted]}, pluck="name")  # fmt: skip
-		loaded = bills.load(doctype, names)
-		kinds = gstr9._kinds_sql(doctype, list(loaded)) if doctype != "ISD Recipient Invoice" else {}
-		for name, bill in loaded.items():
-			if (bill.is_opening or "No") == "Yes":
-				continue
-			blocked_ok = doctype == "Purchase Invoice" and bill.ineligibility_reason == gstr9.SECTION_17_5
-			split = kinds.get(name) or {"inputs": {"itc": bill.itc, "blocked": dict.fromkeys(HEADS, 0.0)}}
-			dated = getdate(periods.invoice_date(bill))
-			values = dict.fromkeys(HEADS, 0.0)
-			if bill.ai_itc_claimed_in in this_year:
-				target_line = "6A1" if dated < start else gstr9._line_of(bill)
-				for kind, parts in split.items():
-					target = "6A1" if target_line == "6A1" else gstr9._target(target_line, kind)
-					if target == key:
-						values = plus(values, parts["itc"])
-						if blocked_ok:
-							values = plus(values, parts["blocked"])
-					if blocked_ok and key == "7E":
-						values = plus(values, parts["blocked"])
-			elif first <= periods.key(periods.period_of(dated)) and dated <= year_end(year):
-				later = "8C" if periods.key(bill.ai_itc_claimed_in) <= window_end else "8C-lapsed"
-				if later == key and not (later == "8C" and gstr9._line_of(bill) != "6B"):
-					for parts in split.values():
-						values = plus(values, parts["itc"])
-			if any(abs(v) >= 0.005 for v in values.values()):
-				out.append(bill_row(doctype, bill, values, note=f"Claimed in {bill.ai_itc_claimed_in}"))
-	if key.startswith("6B-") or key == "7E":
-		uncontrolled = frappe.db.sql_list(
-			"""
-			select pi.name from `tabPurchase Invoice` pi
-			where pi.company_gstin = %(gstin)s and pi.docstatus = 1 and ifnull(pi.is_opening, 'No') = 'No'
-				and pi.ineligibility_reason = %(reason)s and pi.itc_claim_period in %(months)s
-				and ifnull(pi.ai_itc_status, '') not in ('Claimed', 'Unclaimed')
-			""",
-			{"gstin": gstin, "reason": gstr9.SECTION_17_5, "months": months(year)},
-		)  # fmt: skip
-		for name, split in gstr9._kinds_sql("Purchase Invoice", uncontrolled).items():
-			values = dict.fromkeys(HEADS, 0.0)
-			for kind, parts in split.items():
-				if key == "7E" or gstr9._target("6B", kind) == key:
-					values = plus(values, parts["blocked"])
-			if any(abs(v) >= 0.005 for v in values.values()):
-				out.append(row("Purchase Invoice", name, None, values, "Blocked under section 17(5), not in the register"))
+	for doctype, bill, note, parts in gstr9.register_parts(gstin, year):
+		values = parts.get(key)
+		if values and any(abs(flt(values.get(h))) >= 0.005 for h in HEADS):
+			out.append(bill_row(doctype, bill, heads_of(values), note=note))
 	return out
 
 
 def annual_reversal_rows(gstin, year, key, keys) -> list:
-	"""7A / 7C / 7D / 12 by register row (its journal entry), 7H by journal entry (gstr9.reversal_entries)."""
+	"""7A / 7A1 / 7C / 7D / 12 by register row (its journal entry); 7A, 7A1, 7A2, 7C, 7D and 7H also the reversal
+	journal entries outside the register that gstr9.reversal_entries puts there."""
 	from accounts_intelligence.gst.annual import gstr9, months, next_window
 	from accounts_intelligence.gst.reversal import DOCTYPE as REGISTER
 
@@ -3244,18 +3219,25 @@ def annual_reversal_rows(gstin, year, key, keys) -> list:
 				doctype, name = ("Journal Entry", r.journal_entry) if r.journal_entry else (REGISTER, r.name)
 				out.append(row(doctype, name, None, r, f"{r.rule} reversed in {r.period}" + (
 					f" ({r.reference_name})" if r.reference_name else ""), keys=keys))  # fmt: skip
-		return out
-	return annual_entry_rows(gstin, year, "7H", keys)
+		if key == "12":
+			return out
+	return out + annual_entry_rows(gstin, year, key, keys)
+
+
+ENTRY_NOTES = {"7E": "Section 17(5) reversal journal entry, not through the register",
+			   "7A2": "Rule 38 reversal journal entry", "7A1": "Rule 37A reversal journal entry, not through the register",
+			   "7A": "Rule 37 reversal journal entry, not through the register",
+			   "7C": "Rule 42 reversal journal entry, not through the register",
+			   "7D": "Rule 43 reversal journal entry, not through the register"}  # fmt: skip
 
 
 def annual_entry_rows(gstin, year, key, keys) -> list:
-	"""The "Reversal Of ITC" journal entries of a line, 7E (section 17(5)) or 7H (every other), as
-	gstr9.reversal_entries places them."""
+	"""The "Reversal Of ITC" journal entries of a line as gstr9.reversal_entries places them: 7E (section 17(5)), the
+	rule lines (7A, 7A1, 7A2, 7C, 7D: the rule the entry names) or 7H (every other)."""
 	from accounts_intelligence.gst.annual import gstr9
 
-	note = ("Section 17(5) reversal journal entry, not through the register" if key == "7E"
-			else "ITC reversal journal entry, not through the register")  # fmt: skip
-	return [row("Journal Entry", n, v["date"], v["values"], note, keys=keys)
+	note = ENTRY_NOTES.get(key, "ITC reversal journal entry, not through the register")
+	return [row("Journal Entry", n, v["date"], v["values"], v.get("note") or note, keys=keys)
 			for n, v in gstr9.reversal_entries(gstin, year).items() if v["line"] == key]  # fmt: skip
 
 

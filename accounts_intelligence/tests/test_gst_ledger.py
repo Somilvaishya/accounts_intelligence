@@ -51,7 +51,7 @@ class TestLedger(LiabilityCase):
 		ledger.set_opening(COMPANY_GSTIN, {"igst": 1, "cgst": 2, "sgst": "3", "cess": 0})
 		self.two_periods()
 		result = ledger.credit_ledger(COMPANY_GSTIN)
-		self.assertEqual(set(result), {"opening", "opening_set", "rows", "setoff_in_books"})
+		self.assertEqual(set(result), {"opening", "opening_set", "rows", "setoff_in_books", "ecrs_opening"})
 		self.assertEqual((result["opening"], result["opening_set"]), (heads(1, 2, 3), True))
 		october, november = result["rows"]
 		self.assertEqual(

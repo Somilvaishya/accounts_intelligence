@@ -6,13 +6,18 @@ Books, per GSTIN and return period (a quarterly filer's quarter, named by its la
 	                            same reader as the filed return (retsum.parse), so both sides use one key map
 	4C                          the claim register (round 1's tieout.books: 4A - 4B + reclaims)
 	4(A)(1)-(4), 4(B)(1), 4(D)   each row on its own (P2-2): 4(A) rows the register's claims by row; 4(B)(1) the
-	                            permanent reversals booked (rule 42 / 43, section 17(5) and rule 38 journal entries)
-	                            and the blocked tax of the bills claimed in the return (Circular 170/02/2022: reported
-	                            in 4(A) at GSTR-2B and reversed in 4(B)(1)); 4(D)(1) the reclaims booked; 4(D)(2)
-	                            India Compliance's ITC restricted by place of supply. 4(A)(1), 4(A)(4) and 4(D)(2) are
-	                            also set against GSTR-2B's import, ISD and ITC-not-available documents (L13), and
-	                            4(D)(1) against the ECRS balance rebuilt from the returns filed from the start period
-	                            (4(B)(2) less 4(D)(1); with this return's own 4(B)(2), as GSTN's check reads it: L14)
+	                            permanent reversals booked (rule 42 / 43, section 17(5) and rule 38 journal entries);
+	                            both with the blocked tax of the period's bills as India Compliance's GSTR-3B files an
+	                            ineligible line (blocked_bills: in its 4(A) row and reversed in 4(B)(1), Circular
+	                            170/02/2022), whatever the register says of the bill; 4(D)(1) the reclaims booked;
+	                            4(D)(2) India Compliance's ITC restricted by place of supply, shown for information
+	                            only: GSTN fills 4(D)(2) from GSTR-2B's ITC not available (section 16(4) and place of
+	                            supply), India Compliance from the books' place-of-supply bills alone, so 4(D)(2) is
+	                            judged against GSTR-2B only (L13), never against the books (no L12). 4(A)(1), 4(A)(4)
+	                            and 4(D)(2) are set against GSTR-2B's import, ISD and ITC-not-available documents
+	                            (L13), and 4(D)(1) against the ECRS balance rebuilt from the ECRS opening entered and the
+	                            returns filed from the start period (4(B)(2) less 4(D)(1); with this return's own
+	                            4(B)(2), as GSTN's check reads it: L14; not known until the opening is entered)
 	6.1 tax payable             3.1(a) + 3.1(b) tax (other than reverse charge) and 3.1(d) tax (reverse charge)
 	5.1                         interest and late fee due (interest.py)
 Filed: the GSTR-3B the portal sent (GST Period filed_json, retsum.parse), with 5.1 / 6.1 typed by hand where the
@@ -58,6 +63,8 @@ TABLES = ("3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "4A1", "4A2", 
 ROW_TABLES = {"4A1": ("4A", "IMPG"), "4A2": ("4A", "IMPS"), "4A3": ("4A", "ISRC"), "4A4": ("4A", "ISD"),
 			  "4B1": ("4B", "RUL"), "4D1": ("4D", "RUL"), "4D2": ("4D", "OTH")}  # fmt: skip
 GSTR2B_ROWS = ("4A1", "4A4", "4D2")  # rows GSTR-2B has its own figure for (L13)
+# rows shown against the books for information, not judged (state "na", no L12): 4(D)(2)'s one reference is GSTR-2B
+INFO_ROWS = ("4D2",)
 LABELS = {
 	"3.1a": "3.1(a) Outward taxable supplies",
 	"3.1b": "3.1(b) Zero-rated supplies",
@@ -150,36 +157,85 @@ def books(gstin: str, period: str) -> dict:
 	result["4"] = tieout.books(gstin, period)
 	ineligible = (report.get("itc_elg") or {}).get("itc_inelg") or []
 	result["4D"] = {row["ty"]: tieout._gstn_heads(row) for row in ineligible if row.get("ty") in ("RUL", "OTH")}
-	result["blocked"] = blocked(gstin, period)
+	result["blocked"], result["blocked_rows"] = blocked_of(blocked_bills(gstin, [period], tieout.months(gstin, period)))
 	result["6.1"] = {"liability": liability(result)}
 	return result
 
 
-def blocked(gstin: str, period: str) -> dict:
-	"""Tax on the items not eligible for ITC (section 17(5) and the like) of the bills claimed in the return: the register
-	claims their eligible part only; filed as Circular 170/02/2022 says, the blocked part is in 4(A) and in 4(B)(1)."""
+POS_REASON = "ITC restricted due to PoS rules"
+
+
+def blocked_bills(gstin: str, claimed_in, claim_months) -> list:
+	"""The bills whose ineligible lines India Compliance's GSTR-3B reports in their 4(A) row and reverses in 4(B)(1),
+	whatever the register says of them (its rule, gstr3b_inward_data on 16.10 and version-16 alike: a line "not eligible
+	for ITC" is ITC Available and also ITC Reversed, "As per rules 42 & 43 of CGST Rules and section 17(5)", as a
+	Purchase Invoice's Reversal reason is never "Others"; Circular 170/02/2022):
+		claimed in a return of claimed_in (the register: ITC Claim Period follows it), or
+		not in the register (Not claimable: every line blocked, or no ITC; or a bill it does not control) with India
+		Compliance's ITC Claim Period in claim_months (the months of the returns, its report's default filter).
+	An Unclaimed bill is "Deferred" there: in no return. A bill restricted by place of supply is 4(D)(2) there, not 4(A)
+	nor 4(B)(1); an opening entry, a purchase invoice whose goods come in on a Bill of Entry, and one from the company's
+	own GSTIN are not in its report. Each bills.load row with blocked: its ineligible lines' tax per head (an ISD invoice
+	not eligible: all of it), bills with none left out."""
 	from accounts_intelligence.gst import bills
 
-	total = zero()
+	claimed_in, claim_months = list(claimed_in or []), list(claim_months or [])
+	found = []
 	for doctype in gst.DOCTYPES:
-		names = frappe.get_all(doctype, filters={"company_gstin": gstin, "ai_itc_status": gst.STATUS_CLAIMED,
-												 "ai_itc_claimed_in": period, "docstatus": 1}, pluck="name")  # fmt: skip
+		columns = set(frappe.get_meta(doctype).get_valid_columns())
+		where = ["company_gstin = %(gstin)s", "docstatus = 1"]
+		where += [f"ifnull({c}, %(no_{c})s) = %(no_{c})s" for c in ("is_opening", "is_boe_applicable") if c in columns]
+		if "ineligibility_reason" in columns:
+			where.append("ifnull(ineligibility_reason, '') != %(pos)s")
+		if "supplier_gstin" in columns:
+			where.append("ifnull(supplier_gstin, '') != company_gstin")
+		names = frappe.db.sql_list(
+			f"""
+			select name from `tab{doctype}`
+			where {" and ".join(where)} and (
+				(ai_itc_status = %(claimed)s and ai_itc_claimed_in in %(claimed_in)s)
+				or (ifnull(ai_itc_status, '') not in (%(claimed)s, %(unclaimed)s) and itc_claim_period in %(months)s))
+			order by posting_date, name
+			""",
+			{"gstin": gstin, "no_is_opening": "No", "no_is_boe_applicable": 0, "pos": POS_REASON,
+			 "claimed": gst.STATUS_CLAIMED, "unclaimed": gst.STATUS_UNCLAIMED, "claimed_in": claimed_in or [""],
+			 "months": claim_months or [""]},
+		)  # fmt: skip
 		for bill in bills.load(doctype, names).values():
-			add(total, {h: flt(bill.tax[h]) - flt(bill.itc[h]) for h in HEADS})
-	return total
+			bill.blocked = {h: flt(flt(bill.tax[h]) - flt(bill.itc[h]), 2) for h in HEADS}
+			if any(abs(bill.blocked[h]) >= 0.005 for h in HEADS):
+				found.append(bill)
+	return found
+
+
+def blocked_of(found: list) -> tuple[dict, dict]:
+	"""(the blocked tax of blocked_bills, the same by GSTR-3B 4(A) row)."""
+	total, by_row = zero(), {}
+	for bill in found:
+		add(total, bill.blocked)
+		add(by_row.setdefault(bill.row_3b, zero()), bill.blocked)
+	return total, by_row
+
+
+def blocked(gstin: str, period: str) -> dict:
+	"""The blocked tax of the return's bills (blocked_bills): India Compliance files it in 4(A) and reverses it in
+	4(B)(1); the register claims only the eligible part."""
+	return blocked_of(blocked_bills(gstin, [period], tieout.months(gstin, period)))[0]
 
 
 def row_value(table: str, tables: dict | None) -> dict | None:
 	"""A row of Table 4 (ROW_TABLES) on one side: the filed return's (GSTN's Table 4, tieout.parse_filed) or the books'
-	(the register's Table 4, tieout.books, with the blocked tax and India Compliance's 4(D)); None when not had."""
+	(the register's Table 4, tieout.books, with the blocked tax in its 4(A) row and 4(B)(1), and India Compliance's
+	4(D)); None when not had."""
 	four = (tables or {}).get("4")
 	if four is None:
 		return None
 	part, row = ROW_TABLES[table]
-	if "reclaim" not in four:  # the filed return
-		return four[part][row]
-	if part == "4A":
-		return four["4A"][row]
+	if "reclaim" not in four:  # the filed return (4(D) not typed by hand: not known)
+		return None if four[part] is None else four[part][row]
+	if part == "4A":  # the register's claims and the blocked tax India Compliance reports in the row
+		by_row = tables.get("blocked_rows")
+		return None if by_row is None else add(dict(four["4A"][row]), by_row.get(row))
 	if table == "4B1":
 		return None if tables.get("blocked") is None else add(dict(four["4B"]["RUL"]), tables["blocked"])
 	if table == "4D1":
@@ -306,7 +362,7 @@ def _judge_rows(tables: dict, filed: dict | None, extra: dict, tolerance: float)
 	before = extra.get("ecrs_before")
 	ecrs = {"before": None, "reversed_now": None, "available": None, "reclaimed": None, "beyond": None,
 			"state": T_UNREADABLE, "basis": extra.get("ecrs_basis")}  # fmt: skip
-	if four is not None and before is not None:
+	if four is not None and four["4D"] is not None and before is not None:
 		reversed_now, reclaimed = add(zero(), four["4B"]["OTH"]), add(zero(), four["4D"]["RUL"])
 		available = add(add(zero(), before), reversed_now)
 		beyond = {h: flt(max(flt(reclaimed[h]) - flt(available[h]), 0.0), 2) for h in HEADS}
@@ -377,6 +433,8 @@ def work_out(gstin: str, period: str, books_tables: dict | None, raw, hand, day=
 		else:
 			books_side = _lines(table, books_tables)
 		tables[table], off[table] = compare(books_side, _lines(table, filed), tolerance)
+		if table in INFO_ROWS:
+			tables[table]["state"], off[table] = T_NA, []
 	_judge_rows(tables, filed, extra or {}, tolerance)
 	row.update(
 		tables=tables,
@@ -464,35 +522,47 @@ def _extra(gstin: str, period: str, data: dict) -> dict:
 
 
 def _ecrs_before(gstin: str, period: str, data: dict) -> tuple[dict | None, str]:
-	"""(the ECRS balance before the period, its basis): 4(B)(2) less 4(D)(1) of every return filed from the GSTIN's
-	first period (the start period) before it, read from what the portal sent (or Table 4 typed by hand); None when one
-	of those returns cannot be read. An opening balance reported on the portal before the start period is not here."""
+	"""(the ECRS balance before the period, its basis): the ECRS opening entered for the GSTIN (ledger.ecrs_opening: the
+	balance before its first period, the start period) plus 4(B)(2) less 4(D)(1) of every return filed from then before
+	it, read from what the portal sent (or Table 4 typed by hand). None (not known, never nil) while the opening is not
+	entered, and from a return whose Table 4, or its 4(B)(2) or 4(D)(1), cannot be read (4(D) not typed by hand)."""
+	from accounts_intelligence.gst.liability import ledger
+
 	memo = data.setdefault("ecrs", {})
 	if gstin not in memo:
-		running, found, wanted = zero(), {}, return_periods(gstin)
+		opening, found, wanted = ledger.ecrs_opening(gstin), {}, return_periods(gstin)
+		running = None if opening is None else add(zero(), opening)
 		for p in wanted:
 			found[p] = None if running is None else dict(running)
 			if running is None or not periods.is_filed(gstin, p):
 				continue
 			four = tieout.parse_filed(data["raws"].get((gstin, p))) if data["raws"].get((gstin, p)) else None
-			if four is None:
+			if four is None or four["4D"] is None:
 				running = None
 				continue
 			add(running, four["4B"]["OTH"])
 			add(running, four["4D"]["RUL"], -1)
 		start = periods.month_label(wanted[0]) if wanted else ""
-		basis = (f"Rebuilt from the GSTR-3B returns filed from {start}: 4(B)(2) less 4(D)(1). An ECRS opening balance "
-				 "reported on the portal before then is not here (GSTN's ECRS statement is not fetched).")  # fmt: skip
+		if opening is None:
+			basis = (f"Not known: the ECRS opening (the balance before {start}) is not entered (Credit ledger page); "
+					 "GSTN's ECRS statement is not fetched.")  # fmt: skip
+		else:
+			basis = (f"The ECRS opening entered (the balance before {start}) and the GSTR-3B returns filed from then: "
+					 "4(B)(2) less 4(D)(1).")  # fmt: skip
 		memo[gstin] = (found, basis)
 	found, basis = memo[gstin]
 	return found.get(period), basis
 
 
 def _fresh(record):
-	"""The stored books part when it is fresh and of the current shape (one worked out before Table 4 was judged row by
-	row, P2-2, has no blocked tax: it is worked out again)."""
+	"""The stored books part when it is fresh and of the current shape (BOOKS_SHAPE: one worked out before the blocked
+	tax followed India Compliance's rule by 4(A) row, fix pass 2026-12-13, has no blocked_rows: it is worked out
+	again)."""
 	books_part = _json(record.books) if record and record.books and not record.stale else None
-	return books_part if books_part and "blocked" in books_part else None
+	return books_part if books_part and BOOKS_SHAPE in books_part else None
+
+
+BOOKS_SHAPE = "blocked_rows"  # a key only a books part of the current shape has
 
 
 def _row(gstin, period, data, day=None, compute=False) -> tuple[dict, dict]:
@@ -756,8 +826,10 @@ def after_tieout(gstin: str, period: str, table4: dict):
 	figures = _json(record.books)
 	if figures and figures.get("4") != json.loads(_dumps(table4)):
 		figures["4"] = table4
-		if "blocked" in figures:  # the claims moved: so may the blocked tax of the bills claimed (4(B)(1))
-			figures["blocked"] = blocked(gstin, period)
+		if BOOKS_SHAPE in figures:  # the claims moved: so may the blocked tax of the bills claimed (4(A), 4(B)(1))
+			figures["blocked"], figures["blocked_rows"] = blocked_of(
+				blocked_bills(gstin, [period], tieout.months(gstin, period))
+			)
 		frappe.db.set_value(DOCTYPE, name, "books", _dumps(figures))
 
 
@@ -868,16 +940,15 @@ ROW_ACTION = {
 		   "the difference in the next GSTR-3B or correct the books, or explain it.",
 	"4D1": "Reclaim in 4(D)(1) only what was reversed in 4(B)(2) and is now allowed (rule 37 paid, supplier's return "
 		   "filed), as the reclaim journal entries book it; correct the books or the next return, or explain it.",
-	"4D2": "4(D)(2) carries ITC not available by section 16(4) or the place of supply (GSTR-2B's ITC not available): it "
-		   "changes no credit; make the books' figure match or explain it.",
 }
 DEFAULT_ROW_ACTION = ("Report the row as the register books it (the right row of 4(A) for imports, reverse charge and ISD) "
 					  "in the next GSTR-3B, or correct the register, or explain it.")  # fmt: skip
 
 
 def _l12(gstin, period, row, off, reference) -> list[dict]:
-	"""L12: a row of Table 4 (4(A)(1)-(4), 4(B)(1), 4(D)) filed differs from the books. Amber when net ITC 4(C) ties
-	(the credit is right, its row is not) and for 4(D) (it changes no credit); red otherwise (R13 has the net)."""
+	"""L12: a row of Table 4 (4(A)(1)-(4), 4(B)(1), 4(D)(1)) filed differs from the books. Amber when net ITC 4(C) ties
+	(the credit is right, its row is not) and for 4(D)(1) (it changes no credit); red otherwise (R13 has the net). Not
+	4(D)(2) (INFO_ROWS: L13 against GSTR-2B), nor a row whose filed figure is not known."""
 	out = []
 	net_ties = (row["tables"].get("4C") or {}).get("state") == T_TIES
 	for table in ROW_TABLES:
@@ -907,15 +978,21 @@ def _l13(gstin, period, row, reference) -> list[dict]:
 			continue
 		diff = value["gstr2b_difference"]
 		over = any(flt(diff[h]) >= gst.tolerance() for h in HEADS) and table != "4D2"
+		if table == "4D2":
+			action = ("4(D)(2) carries GSTR-2B's ITC not available (section 16(4) and place of supply), as GSTN fills "
+					  "it in: it changes no credit; report GSTR-2B's figure in 4(D)(2) of the next return, or explain it.")
+		elif over:
+			action = ("ITC claimed beyond GSTR-2B counts towards a DRC-01C intimation (rule 88D): check the documents "
+					  "behind it, or explain it.")
+		else:
+			action = ("GSTR-2B shows more than was filed: find the documents not reported (or reported in another row), "
+					  "or explain it.")
 		out.append(
 			issue(
 				"L13", gstin, period,
 				f"GSTR-3B {period} of {gstin}: {LABELS[table]} filed differs from GSTR-2B (filed − GSTR-2B) — "
 				f"{_heads_text(diff, HEADS)}.",
-				("ITC claimed beyond GSTR-2B counts towards a DRC-01C intimation (rule 88D): check the documents behind "
-				 "it, or explain it." if over else
-				 "GSTR-2B shows more than was filed: find the documents not reported (or reported in another row), or "
-				 "explain it."),
+				action,
 				severity="amber", section="earlier", reference_doctype=reference[0], reference_name=reference[1],
 				document=table, amounts=diff, table=table,
 			)
@@ -924,8 +1001,9 @@ def _l13(gstin, period, row, reference) -> list[dict]:
 
 
 def _l14(gstin, period, row, reference) -> list[dict]:
-	"""L14: 4(D)(1) reclaims more than the ECRS balance rebuilt from the returns (amber: an opening balance reported on
-	the portal before the start period is not here)."""
+	"""L14: 4(D)(1) reclaims more than the ECRS balance rebuilt from the ECRS opening entered and the returns (amber:
+	GSTN's own ECRS statement is not fetched). Not raised while that balance is not known (no opening entered, or a
+	return before whose 4(B)(2) / 4(D)(1) cannot be read)."""
 	ecrs = (row["tables"].get("4D1") or {}).get("ecrs") or {}
 	if ecrs.get("state") != "beyond":
 		return []
@@ -1166,6 +1244,15 @@ def prepare(gstin: str, period: str, with_warnings: bool = False) -> dict:
 		notes.append(
 			"4(A)(5) includes ITC reclaimed this period (" + _heads_text(reclaim, HEADS) + "), shown again in 4(D)(1)."
 		)
+	reversed_ = {ty: dict(values) for ty, values in table4["4B"].items()}
+	for row_3b, heads in figures["blocked_rows"].items():
+		add(available[row_3b], heads)
+	add(reversed_["RUL"], figures["blocked"])
+	if any(flt(figures["blocked"][h]) for h in HEADS):
+		notes.append(
+			"4(A) includes the tax of items not eligible for ITC (" + _heads_text(figures["blocked"], HEADS) + "), "
+			"reversed in 4(B)(1) (Circular 170/02/2022), as India Compliance files it; 4(C) is the same."
+		)
 	ineligible = figures.get("4D") or {}
 	liability = figures["6.1"]["liability"]
 	credit = dict(table4["4C"])
@@ -1191,7 +1278,7 @@ def prepare(gstin: str, period: str, with_warnings: bool = False) -> dict:
 		"3.2": figures["3.2"],
 		"4": {
 			"A": available,
-			"B": table4["4B"],
+			"B": reversed_,
 			"C": table4["4C"],
 			"D": {"RUL": dict(reclaim), "OTH": {h: flt(ineligible.get("OTH", {}).get(h), 2) for h in HEADS}},
 		},

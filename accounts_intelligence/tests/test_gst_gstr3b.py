@@ -111,9 +111,9 @@ class TestGSTR3B(LiabilityCase):
 		self.assertTrue(ROW_KEYS <= set(row))
 		self.assertEqual(row["status"], "Ties")
 		self.assertEqual(set(row["tables"]), set(gstr3b.TABLES))
-		for table, value in row["tables"].items():
+		for table, value in row["tables"].items():  # 4(D)(2): the books for information, its reference is GSTR-2B
 			self.assertEqual(set(value) & TABLE_KEYS, TABLE_KEYS, table)
-			self.assertEqual(value["state"], "ties", table)
+			self.assertEqual(value["state"], "na" if table in gstr3b.INFO_ROWS else "ties", table)
 		self.assertEqual(row["tables"]["3.1a"]["books"]["cgst"], 9)
 		self.assertEqual(row["tables"]["3.1a"]["books"]["taxable"], 100)
 		self.assertEqual(row["tables"]["6.1"]["filed"]["sgst"], 9)

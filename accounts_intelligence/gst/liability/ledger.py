@@ -94,6 +94,22 @@ def parse_opening(value) -> dict | None:
 
 def set_opening(gstin: str, values: dict):
 	"""The credit ledger's balance before the first period under control, per head."""
+	_set_heads(gstin, "ledger_opening", values)
+
+
+def ecrs_opening(gstin: str) -> dict | None:
+	"""The ECRS (Electronic Credit Reversal and Re-claimed Statement) balance before the first period under control, per
+	head: ITC reversed in 4(B)(2) before it and not reclaimed yet. None when it is not entered: never nil by default
+	(the ECRS rebuilt from the returns, gstr3b._ecrs_before, starts from it)."""
+	return parse_opening(frappe.db.get_value(STATUS, gstin, "ecrs_opening"))
+
+
+def set_ecrs_opening(gstin: str, values: dict):
+	"""The ECRS balance before the first period under control, per head (GSTN's ECRS statement of that day)."""
+	_set_heads(gstin, "ecrs_opening", values)
+
+
+def _set_heads(gstin: str, field: str, values: dict):
 	if not isinstance(values, dict):
 		frappe.throw(_("The opening is a figure per head."))
 	heads = {}
@@ -106,11 +122,9 @@ def set_opening(gstin: str, values: dict):
 		except ValueError:
 			frappe.throw(_("{0}: every figure must be a number.").format(head))
 	if frappe.db.exists(STATUS, gstin):
-		frappe.db.set_value(STATUS, gstin, "ledger_opening", json.dumps(heads))
+		frappe.db.set_value(STATUS, gstin, field, json.dumps(heads))
 	else:
-		frappe.get_doc({"doctype": STATUS, "gstin": gstin, "ledger_opening": json.dumps(heads)}).insert(
-			ignore_permissions=True
-		)
+		frappe.get_doc({"doctype": STATUS, "gstin": gstin, field: json.dumps(heads)}).insert(ignore_permissions=True)
 
 
 # ── books ───────────────────────────────────────────────────────────────────
@@ -286,11 +300,12 @@ def _rows(gstin: str, books: bool | str = True, upto: str | None = None):
 
 def credit_ledger(gstin: str) -> dict:
 	"""{"opening": heads | None, "opening_set": bool, "rows": [{period, itc_in, itc_used, closing, books_input,
-	difference, state, why}], "setoff_in_books": bool}; a figure that cannot be had (no opening, 4C or 6.1
-	unreadable, or after one) is None; why says why a row is not compared."""
+	difference, state, why}], "setoff_in_books": bool, "ecrs_opening": heads | None (ecrs_opening)}; a figure that
+	cannot be had (no opening, 4C or 6.1 unreadable, or after one) is None; why says why a row is not compared."""
 	with periods.cached():
 		start, rows, setoff, _facts, _books = _rows(gstin)
-	return {"opening": start, "opening_set": start is not None, "rows": rows, "setoff_in_books": setoff}
+	return {"opening": start, "opening_set": start is not None, "rows": rows, "setoff_in_books": setoff,
+			"ecrs_opening": ecrs_opening(gstin)}  # fmt: skip
 
 
 def latest_row(gstin: str, period: str) -> dict | None:

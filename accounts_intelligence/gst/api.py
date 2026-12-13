@@ -145,7 +145,8 @@ def set_filed_figures(gstin: str, period: str, figures: str | dict) -> str:
 	tie-out compares the filed net ITC (4C) with the claim register's; a tie within the tolerance locks the
 	period. gstin: one of the company's own GSTINs. period: the return period "MMYYYY" (a quarterly filer's
 	is the quarter's last month). figures: a JSON string or object {"4A": {row: {igst, cgst, sgst, cess}},
-	"4B": {row: heads}, "4C"?: heads}; 4A rows IMPG, IMPS, ISRC, ISD, OTH; 4B rows RUL, OTH. Refused on a
+	"4B": {row: heads}, "4C"?: heads, "4D"?: {RUL, OTH: heads}}; 4A rows IMPG, IMPS, ISRC, ISD, OTH; 4B rows RUL,
+	OTH; 4D RUL (4(D)(1) reclaimed) and OTH (4(D)(2) ineligible), not known until typed (never taken as 0). Refused on a
 	locked period, and where the filed figures came from the portal unless the period is Reopened, Unreadable
 	or Awaiting filed data. Writes the Accounts Intelligence GST Period (source Manual) and a GST Log row
 	"Tie-out". Returns "Tied", "Gap", "Unreadable", "Awaiting filed data" or "Reopened".
@@ -1201,8 +1202,9 @@ def credit_ledger(gstin: str) -> dict:
 
 	gstin: one of the company's own GSTINs. The ledger needs an opening (set_ledger_opening).
 	Returns {opening (heads, or None until set), opening_set, rows: [{period, itc_in, itc_used, closing,
-	books_input, difference, state, why}], setoff_in_books}, with "drill" entries; a figure that cannot be
-	had (no opening, 4C or 6.1 unreadable, or after one) is None and why says why.
+	books_input, difference, state, why}], setoff_in_books, ecrs_opening (heads, or None until set_ecrs_opening)},
+	with "drill" entries; a figure that cannot be had (no opening, 4C or 6.1 unreadable, or after one) is None and
+	why says why.
 	refresh=1 works the answer out now instead of serving the cached one; live=1 works it out in the
 	request and stores nothing (the opening a form starts from, read right before a write).
 	"""
@@ -1229,6 +1231,26 @@ def set_ledger_opening(gstin: str, values: str | dict) -> dict:
 	heads = frappe.parse_json(values) if isinstance(values, str) else values
 	ledger.set_opening(gstin, heads)
 	register.log("Tie-out", ledger.STATUS, [gstin], message=f"Credit ledger opening set: {frappe.as_json(heads)}")
+	return {"ok": True}
+
+
+@frappe.whitelist(methods=["POST"])
+def set_ecrs_opening(gstin: str, values: str | dict) -> dict:
+	"""Set the ECRS opening balance per head and log it in the GST Log; Accounts Manager, Accounts Intelligence Manager or System Manager.
+
+	The ECRS (Electronic Credit Reversal and Re-claimed Statement) opening is ITC reversed in GSTR-3B 4(B)(2) before
+	the first period under control and not reclaimed yet, as the portal's ECRS statement shows it. Until it is entered
+	the ECRS balance is not known and a 4(D)(1) reclaim is not judged against it (L14). gstin: one of the company's own
+	GSTINs. values: {igst, cgst, sgst, cess} in rupees, as a JSON string or an object; a head left out is 0. Returns
+	{"ok": true}.
+	"""
+	require(EXPLAIN_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst.liability import ledger
+
+	heads = frappe.parse_json(values) if isinstance(values, str) else values
+	ledger.set_ecrs_opening(gstin, heads)
+	register.log("Tie-out", ledger.STATUS, [gstin], message=f"ECRS opening set: {frappe.as_json(heads)}")
 	return {"ok": True}
 
 

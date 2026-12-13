@@ -16,6 +16,8 @@ A return the year should have that is not filed, or whose figures are not here, 
 what the other returns give is still shown. A line no return of the year gives is None.
 """
 
+import re
+
 import frappe
 from frappe.utils import flt, get_last_day, getdate
 
@@ -496,6 +498,9 @@ def gstr3b_side(gstin: str, year: int, day) -> dict:
 		for table, _label in READABLE:
 			if not filed or filed.get(table) is None:
 				complete[table] = False
+		if filed and filed.get("4") is not None and filed["4"]["4D"] is None:
+			absent.append("4(D)")  # typed by hand without it: 6H not known
+			complete["4"] = False
 		if not absent or not is_over(period, day):
 			continue
 		name = f"GSTR-3B {return_label(period, period in quarters)}"
@@ -568,7 +573,8 @@ def tax_paid_lines(side: dict) -> dict:
 	tables = side["tables"]
 	return {
 		"6A": _sum(tables, lambda filed: _table4(filed, _all_4a)),
-		"6H": _sum(tables, lambda filed: _table4(filed, lambda t: figures(None, (t.get("4D") or {}).get("RUL")))),
+		# a Table 4 typed by hand without 4(D): 6H not known from that return (None), never 0
+		"6H": _sum(tables, lambda filed: _table4(filed, lambda t: None if t["4D"] is None else figures(None, t["4D"]["RUL"]))),
 		"4G": _sum(tables, _part("3.1d")),
 		"9-payable": _sum(tables, _payable),
 		"9-cash": _sum(tables, _part("6.1", "cash", "tax")),
@@ -664,15 +670,39 @@ def _target(line: str, kind: str) -> str:
 
 def register_lines(gstin: str, year: int) -> dict:
 	"""Tables 6A1, 6B–6G, 7E, 8C (and the lapsed) from the claim register: bills claimed in the year's returns by
-	what they are, the year's bills claimed in the next year; items blocked under section 17(5) added to 6 (India
-	Compliance reports them in 4(A) and again in 4(B)(1), Circular 170/02/2022) and reversed in 7E."""
+	what they are, the year's bills claimed in the next year; and the blocked tax of the year's returns' bills as
+	GSTR-3B 4(B)(1) has it (gstr3b.blocked_bills: India Compliance reports it in 4(A) and again in 4(B)(1), Circular
+	170/02/2022, whatever the register says of the bill), added to 6 and reversed in 7E (register_parts)."""
+	lines = {key: figures() for key in REGISTER_LINES}
+	for _doctype, _bill, _note, parts in register_parts(gstin, year):
+		for key, values in parts.items():
+			add(lines[key], values)
+	return lines
+
+
+def register_parts(gstin: str, year: int) -> list[tuple]:
+	"""[(doctype, bill (bills.load), note, {line: figures})] behind register_lines, bill by bill (the drill opens
+	them): a bill claimed in the year's returns in its Table 6 line by what it bought (6A1 when dated before the year);
+	a bill of the year claimed in the next year in 8C (or lapsed); the blocked tax of every bill of the year's returns
+	(gstr3b.blocked_bills, the same bills and figures as the year's GSTR-3B 4(B)(1)) in its Table 6 line and in 7E."""
 	from accounts_intelligence.gst import bills
+	from accounts_intelligence.gst.liability import gstr3b
 
 	this_year = set(months(year))
 	first, window_end = periods.key(f"04{year}"), periods.key(f"10{year + 1}")
 	wanted = months(year) + months(year + 1)
-	lines = {key: figures() for key in REGISTER_LINES}
 	start = periods.to_date(f"04{year}")
+	found = {}
+
+	def part(doctype, row, note):
+		key = (doctype, row.name)
+		if key not in found:
+			found[key] = (doctype, row, note, {})
+		return found[key][3]
+
+	def put(parts, key, values):
+		add(parts.setdefault(key, figures()), figures(None, values))
+
 	for doctype in gst.DOCTYPES:
 		names = frappe.get_all(
 			doctype,
@@ -685,72 +715,108 @@ def register_lines(gstin: str, year: int) -> dict:
 		for name, row in rows.items():
 			if (row.is_opening or "No") == "Yes":
 				continue
-			blocked_ok = doctype == "Purchase Invoice" and row.ineligibility_reason == SECTION_17_5
-			split = kinds.get(name) or {"inputs": {"itc": row.itc, "blocked": figures()}}
+			split = kinds.get(name) or {"inputs": {"itc": row.itc}}
 			claimed_in = row.ai_itc_claimed_in
 			dated = getdate(periods.invoice_date(row))
 			if claimed_in in this_year:
 				line = "6A1" if dated < start else _line_of(row)
-				for kind, parts in split.items():
-					target = "6A1" if line == "6A1" else _target(line, kind)
-					add(lines[target], figures(None, parts["itc"]))
-					if blocked_ok:
-						add(lines[target], figures(None, parts["blocked"]))
-						add(lines["7E"], figures(None, parts["blocked"]))
+				parts = part(doctype, row, f"Claimed in {claimed_in}")
+				for kind, values in split.items():
+					put(parts, "6A1" if line == "6A1" else _target(line, kind), values["itc"])
 			elif first <= periods.key(periods.period_of(dated)) and dated <= year_end(year):
 				later = "8C" if periods.key(claimed_in) <= window_end else "8C-lapsed"
 				if later == "8C" and _line_of(row) != "6B":
 					continue  # 8C: other than imports and reverse charge (services from SEZs included)
-				for parts in split.values():
-					add(lines[later], figures(None, parts["itc"]))
-	# blocked credit on bills the register does not control (nothing eligible on them): in India Compliance's 4(A) and
-	# 4(B)(1) of their ITC claim period, as its GSTR-3B report places every bill (filter "ITC Claim Period", its
-	# default; India Compliance's own claim period of such a bill is its posting month, or a later GSTR-2B month).
-	# An Unclaimed bill is "Deferred" there: in no period, as it is in none of the register's.
-	uncontrolled = frappe.db.sql_list(
-		"""
-		select pi.name from `tabPurchase Invoice` pi
-		where pi.company_gstin = %(gstin)s and pi.docstatus = 1 and ifnull(pi.is_opening, 'No') = 'No'
-			and pi.ineligibility_reason = %(reason)s and pi.itc_claim_period in %(months)s
-			and ifnull(pi.ai_itc_status, '') not in ('Claimed', 'Unclaimed')
-		""",
-		{"gstin": gstin, "reason": SECTION_17_5, "months": months(year)},
-	)  # fmt: skip
-	for split in _kinds_sql("Purchase Invoice", uncontrolled).values():
-		for kind, parts in split.items():
-			add(lines[_target("6B", kind)], figures(None, parts["blocked"]))
-			add(lines["7E"], figures(None, parts["blocked"]))
-	return lines
+				parts = part(doctype, row, f"Claimed in {claimed_in}")
+				for values in split.values():
+					put(parts, later, values["itc"])
+	# the blocked tax, as the year's GSTR-3B returns report it in 4(A) and 4(B)(1): a bill claimed in one of them, or
+	# one the register does not hold (Not claimable: every line blocked) in India Compliance's ITC claim period (its
+	# report's default filter; its own claim period of such a bill is its posting month, or a later GSTR-2B month)
+	blocked = gstr3b.blocked_bills(gstin, months(year), months(year))
+	split_of = {}
+	for doctype in ("Purchase Invoice", "Bill of Entry"):
+		split_of[doctype] = _kinds_sql(doctype, [b.name for b in blocked if b.doctype == doctype])
+	for row in blocked:
+		kinds = split_of.get(row.doctype, {}).get(row.name) or {"inputs": {"blocked": row.blocked}}
+		dated = getdate(periods.invoice_date(row))
+		line = "6A1" if dated < start else _line_of(row)
+		status = (f"Claimed in {row.ai_itc_claimed_in}" if row.ai_itc_status == gst.STATUS_CLAIMED else
+				  f"{row.ai_itc_status or 'Not in the claim register'}, ITC claim period {row.itc_claim_period}")  # fmt: skip
+		parts = part(row.doctype, row, status)
+		for kind, values in kinds.items():
+			put(parts, "6A1" if line == "6A1" else _target(line, kind), values["blocked"])
+			put(parts, "7E", values["blocked"])
+	return list(found.values())
 
 
 # ── reversals (Table 7, 12) ─────────────────────────────────────────────────
 
-REVERSAL_RULE_LINES = {"Rule 37": "7A", "Rule 42": "7C", "Rule 43": "7D"}
+REVERSAL_RULE_LINES = {"Rule 37": "7A", "Rule 37A": "7A1", "Rule 42": "7C", "Rule 43": "7D"}
+RULE_LINES = ("7A", "7A1", "7A2", "7C", "7D")  # Table 7's rule lines a journal entry outside the register can reach
 JE_HEADS = {"igst": "igst", "cgst": "cgst", "sgst": "sgst", "cess": "cess", "cess_non_advol": "cess"}
+RULES_42_43 = "As per rules 42 & 43 of CGST Rules"  # India Compliance's only 4(B)(1) Reversal Type
+# the rule a remark (or title) names, the first that matches: rule 37A before rule 37; "rules 42 & 43" names neither
+_RULE_NAMED = (
+	("7A1", re.compile(r"\brules?\s*37\s*\(?\s*a\b", re.IGNORECASE)),
+	("7A", re.compile(r"\brules?\s*37\b(?!\s*\(?\s*a\b)", re.IGNORECASE)),
+	("both", re.compile(r"\brules?\s*42\s*(?:&|and|,|/)\s*(?:rules?\s*)?43\b", re.IGNORECASE)),
+	("7C", re.compile(r"\brules?\s*42\b", re.IGNORECASE)),
+	("7D", re.compile(r"\brules?\s*43\b", re.IGNORECASE)),
+)
+
+
+def rule_line(text) -> str | None:
+	"""The Table 7 line of the rule a journal entry's remark or title names (7A rule 37, 7A1 rule 37A, 7C rule 42, 7D
+	rule 43); None when it names none, or both rules 42 and 43."""
+	for line, pattern in _RULE_NAMED:
+		if text and pattern.search(str(text)):
+			return None if line == "both" else line
+	return None
+
+
+def entry_line(remark, title, reason) -> tuple[str, str | None]:
+	"""(Table 7 line, note) of a "Reversal Of ITC" journal entry outside the reversal register: 7E when its remark or
+	title names section 17(5) (whatever its Reversal Type), 7A2 when it names rule 38; 7A1 / 7A when it names rule 37A /
+	37; 7C / 7D when it names rule 42 / 43; Reversal Type "As per rules 42 & 43" naming neither: 7C, said in the note
+	(India Compliance's 4(B)(1) type holds both rules); 7H for every other."""
+	from accounts_intelligence.gst.reversal import RULE_17_5, RULE_38, permanent_named
+
+	named = {permanent_named(remark), permanent_named(title)}
+	if RULE_17_5 in named:
+		return "7E", None
+	if RULE_38 in named:
+		return "7A2", None
+	line = rule_line(remark) or rule_line(title)
+	if line:
+		return line, None
+	if reason == RULES_42_43:
+		return "7C", ("Reversal Type \"As per rules 42 & 43\"; its remark names neither rule 42 nor rule 43: taken as "
+					  "rule 42 (7C)")  # fmt: skip
+	return "7H", None
 
 
 def reversal_entries(gstin: str, year: int) -> dict:
-	"""{journal entry: {"date", "line", "values" per head}} of every submitted "Reversal Of ITC" journal entry of the
-	GSTIN posted in the year, other than those of the reversal register's Rules 37 / 42 / 43 (7A / 7C / 7D): line "7E"
-	when its remark or title names section 17(5) (reversal.permanent_named), whatever its Reversal Type ("Others" puts it
-	in 4(B)(2), V5 lists it; "As per rules 42 & 43" in 4(B)(1)); "7H" for every other (Rule 37A's, Rule 38's: GSTR-9 has
-	no line of its own for Rule 38)."""
+	"""{journal entry: {"date", "line", "values" per head, "note"}} of every submitted "Reversal Of ITC" journal entry of
+	the GSTIN posted in the year, other than those of the reversal register's Rules 37 / 37A / 42 / 43 (7A / 7A1 / 7C /
+	7D), each in the line of what it names (entry_line): 7E section 17(5), 7A2 rule 38, 7A1 rule 37A, 7A rule 37, 7C
+	rule 42 (and Reversal Type "As per rules 42 & 43" naming neither), 7D rule 43, else 7H. The form followed (FY
+	2024-25 on, Notification 13/2025-Central Tax) has 7A1 for rule 37A and 7A2 for rule 38."""
 	from accounts_intelligence.gst.reversal import DOCTYPE as REGISTER
-	from accounts_intelligence.gst.reversal import RULE_17_5, permanent_named
 
 	ruled = frappe.get_all(REGISTER, filters={"gstin": gstin, "rule": ["in", list(REVERSAL_RULE_LINES)],
 											  "journal_entry": ["is", "set"]}, pluck="journal_entry")  # fmt: skip
 	found = {}
 	for entry in frappe.db.sql(
 		"""
-		select je.name, je.posting_date, je.user_remark, je.title, jea.gst_tax_type as tax_type,
-			sum(jea.credit_in_account_currency - jea.debit_in_account_currency) as amount
+		select je.name, je.posting_date, je.user_remark, je.title, ifnull(je.ineligibility_reason, '') as reason,
+			jea.gst_tax_type as tax_type, sum(jea.credit_in_account_currency - jea.debit_in_account_currency) as amount
 		from `tabJournal Entry` je
 		join `tabJournal Entry Account` jea on jea.parent = je.name and jea.parenttype = 'Journal Entry'
 		where je.docstatus = 1 and je.company_gstin = %(gstin)s and je.voucher_type = 'Reversal Of ITC'
 			and je.posting_date between %(start)s and %(end)s and ifnull(je.is_opening, 'No') = 'No'
 			and ifnull(jea.gst_tax_type, '') != '' and je.name not in %(ruled)s
-		group by je.name, je.posting_date, je.user_remark, je.title, jea.gst_tax_type
+		group by je.name, je.posting_date, je.user_remark, je.title, reason, jea.gst_tax_type
 		""",
 		{"gstin": gstin, "start": periods.to_date(f"04{year}"), "end": year_end(year), "ruled": ruled or [""]},
 		as_dict=True,
@@ -759,8 +825,8 @@ def reversal_entries(gstin: str, year: int) -> dict:
 		if not head:
 			continue
 		if entry.name not in found:
-			named = RULE_17_5 in (permanent_named(entry.user_remark), permanent_named(entry.title))
-			found[entry.name] = {"date": entry.posting_date, "line": "7E" if named else "7H",
+			line, note = entry_line(entry.user_remark, entry.title, entry.reason)
+			found[entry.name] = {"date": entry.posting_date, "line": line, "note": note,
 								 "values": dict.fromkeys(("igst", "cgst", "sgst", "cess"), 0.0)}  # fmt: skip
 		values = found[entry.name]["values"]
 		values[head] = flt(values[head] + flt(entry.amount), 2)
@@ -768,15 +834,16 @@ def reversal_entries(gstin: str, year: int) -> dict:
 
 
 def reversal_lines(gstin: str, year: int) -> dict:
-	"""7A, 7C, 7D from the reversal register (rows booked: their journal entry submitted, by the return it is posted
-	in), 7E's section 17(5) journal entries and 7H from every other submitted "Reversal Of ITC" journal entry posted in
-	the year (reversal_entries: Rule 37A's and Rule 38's among them), and Table 12: the year's credit reversed in the
-	next year's returns up to October (Rule 37 / 37A rows of bills claimed in the year, Rule 42 / 43 rows due for a period
-	of the year)."""
+	"""7A, 7A1, 7C, 7D from the reversal register (rows booked: their journal entry submitted, by the return it is
+	posted in) and the reversal journal entries outside it naming their rule (reversal_entries: 7A2 rule 38 among them),
+	7E's section 17(5) journal entries and 7H every other submitted "Reversal Of ITC" journal entry posted in the year,
+	and Table 12: the year's credit reversed in the next year's returns up to October (Rule 37 / 37A rows of bills
+	claimed in the year, Rule 42 / 43 rows due for a period of the year). "books": the lines a journal entry outside
+	the register is in."""
 	from accounts_intelligence.gst.reversal import DOCTYPE as REGISTER
 
 	this_year, window = set(months(year)), set(next_window(year))
-	lines = {key: figures() for key in ("7A", "7C", "7D", "7E", "7H", "12")}
+	lines = {key: figures() for key in (*RULE_LINES, "7E", "7H", "12")}
 	rows = frappe.get_all(
 		REGISTER,
 		filters={"gstin": gstin, "status": ["in", ["Reversed", "Reclaim due", "Reclaimed"]]},
@@ -800,8 +867,11 @@ def reversal_lines(gstin: str, year: int) -> dict:
 			)
 			if of_year:
 				add(lines["12"], figures(None, row))
+	books = set()
 	for entry in reversal_entries(gstin, year).values():
 		add(lines[entry["line"]], figures(None, entry["values"]))
+		books.add(entry["line"])
+	lines["books"] = books
 	return lines
 
 
@@ -917,8 +987,11 @@ def build(gstin: str, year: int, day) -> tuple[dict, list[str]]:
 	for key, values in register_lines(gstin, year).items():
 		lines[key] = _with_source(values, REGISTER)
 	reversals = reversal_lines(gstin, year)
-	for key in ("7A", "7C", "7D"):
-		lines[key] = _with_source(reversals[key], REGISTER)
+	for key in RULE_LINES:  # the register, and the books where a reversal journal entry outside it names the rule
+		if key == "7A2":
+			lines[key] = _with_source(reversals[key], BOOKS)
+		else:
+			lines[key] = _with_source(reversals[key], f"{REGISTER} + {BOOKS}" if key in reversals["books"] else REGISTER)
 	lines["7H"] = _with_source(reversals["7H"], BOOKS)
 	# India Compliance's blocked items of the bills, and the section 17(5) reversal journal entries
 	add(lines["7E"], figures(None, reversals["7E"]))
@@ -1025,19 +1098,20 @@ LAYOUT = {
 		("6O", "Total ITC availed (I + N)", total("6I", "6N")),
 	],
 	"7": [
-		("7A", "As per rule 37 (not paid within 180 days): the reversal register", BASE),
+		("7A", "As per rule 37 (not paid within 180 days): the reversal register and reversal journal entries naming it",
+		 BASE),
+		("7A1", "As per rule 37A (supplier's GSTR-3B not filed): the reversal register and reversal journal entries "
+				"naming it", BASE),
+		("7A2", "As per rule 38 (banking company's 50%): reversal journal entries naming it", BASE),
 		("7B", "As per rule 39 (typed by hand)", MANUAL),
-		("7C", "As per rule 42: the reversal register", BASE),
-		("7D", "As per rule 43: the reversal register", BASE),
+		("7C", "As per rule 42: the reversal register and reversal journal entries naming it (\"As per rules 42 & 43\" "
+			   "naming neither rule included)", BASE),
+		("7D", "As per rule 43: the reversal register and reversal journal entries naming it", BASE),
 		("7E", "As per section 17(5): items blocked on the year's bills and 17(5) reversal journal entries", BASE),
 		("7F", "Reversal of TRAN-I credit (typed by hand)", MANUAL),
 		("7G", "Reversal of TRAN-II credit (typed by hand)", MANUAL),
-		(
-			"7H",
-			"Other reversals (rules 37A and 38 included): ITC reversal journal entries of the year not in A, C, D or E",
-			BASE,
-		),
-		("7I", "Total ITC reversed (A to H)", total("7A", "7B", "7C", "7D", "7E", "7F", "7G", "7H")),
+		("7H", "Other reversals: ITC reversal journal entries of the year not in A to E", BASE),
+		("7I", "Total ITC reversed (A to H)", total("7A", "7A1", "7A2", "7B", "7C", "7D", "7E", "7F", "7G", "7H")),
 		("7J", "Net ITC available for utilisation (6O − 7I)", total("6O", "-7I")),
 	],
 	"8": [
