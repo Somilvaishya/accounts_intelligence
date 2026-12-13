@@ -214,15 +214,12 @@ def book_reversal(rule: str, gstin: str, items, period: str | None = None) -> di
 	from accounts_intelligence.gst import periods
 	from accounts_intelligence.gst.reversal import (
 		HEADS,
-		REASON_OTHERS,
-		REASON_RULES,
 		RULE_37,
 		RULE_37A,
-		RULE_42,
-		RULE_43,
 		RULES,
 		REVERSAL_VOUCHER,
 		add,
+		reason_of,
 		zero,
 	)
 
@@ -249,9 +246,10 @@ def book_reversal(rule: str, gstin: str, items, period: str | None = None) -> di
 	for _doctype, _name, _due, amounts, _note in planned:
 		add(total, amounts)
 	what = ", ".join(name or due for _d, name, due, _a, _n in planned)
+	# 4(B)(1) for a permanent reversal, 4(B)(2) for a reclaimable one (reason_of; Circular 170/02/2022)
 	entry = _journal(
-		gst.site_company(), gstin, REVERSAL_VOUCHER, REASON_RULES if rule in (RULE_42, RULE_43) else REASON_OTHERS,
-		period, total, f"ITC reversal under {rule} (Accounts Intelligence): {what}",
+		gst.site_company(), gstin, REVERSAL_VOUCHER, reason_of(rule), period, total,
+		f"ITC reversal under {rule} (Accounts Intelligence): {what}",
 	)  # fmt: skip
 	names = []
 	for doctype, name, due, amounts, note in planned:

@@ -49,6 +49,7 @@ TITLES = {
 	"V2": "Rule 37: credit reclaimed while still unpaid",
 	"V3": "Rule 37A: supplier's GSTR-3B not filed, credit not reversed",
 	"V4": "Rules 42/43: common credit reversal not as required",
+	"V5": "Section 17(5) / Rule 38 reversal booked as Others: 4(B)(2), not 4(B)(1)",
 	# other returns and suppliers
 	"J1": "Inputs at a job worker for over a year",
 	"J2": "Capital goods at a job worker for over three years",
