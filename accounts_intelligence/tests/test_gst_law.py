@@ -224,6 +224,126 @@ class TestBlockedCredit(LawCase):
 		self.assertIn("in so far as it relates to a motor vehicle whose credit is blocked", item["message"])
 
 
+class TestBlockedCreditRestOfSection17_5(LawCase):
+	"""The rest of section 17(5) (audit 2026-12-13, item 3), every SAC as India Compliance's GST HSN Code list has it
+	(the same list on 16.10 and version-16): rent-a-cab (996601), beauty treatment (999721 / 999722 / 999729), cosmetic
+	and plastic surgery (999722), health services (9993xx), (b)(i); club membership and travel benefits on vacation by the
+	line's words, (b)(ii) / (b)(iii); goods given away as gifts or free samples by the line's words, (h); tax paid under
+	section 74 (and 129 / 130 before 1-11-2024) taken as ITC in the books, (i)."""
+
+	bill = TestBlockedCredit.bill
+
+	def test_rent_a_cab_beauty_cosmetic_surgery_and_health_services_by_their_sac(self):
+		flagged = ("996601", "999721", "999722", "999729", "999311", "999312", "999316", "999319")
+		not_blocked = ("996602", "997311", "997212", "999799")  # a vessel, transport equipment, an office, other
+		bills = {hsn: self.bill(hsn, item_code="_Test Non Stock Item") for hsn in (*flagged, *not_blocked)}
+		exempt = self.bill("999312", item_code="_Test Non Stock Item")  # an exempt health service: no credit on it
+		frappe.db.set_value("Purchase Invoice Item", {"parent": exempt.name}, {"cgst_amount": 0, "sgst_amount": 0})
+		found = {i["reference_name"]: i for i in self.found("B1")}
+		self.assertEqual({hsn for hsn, b in bills.items() if b.name in found}, set(flagged))
+		self.assertNotIn(exempt.name, found)
+		cab = found[bills["996601"].name]
+		self.assertEqual((cab["severity"], cab["area"]), ("amber", "itc"))
+		self.assertIn("17(5)(b)(i)", cab["message"])
+		self.assertIn("rent-a-cab", cab["message"])
+		self.assertIn("13", cab["message"])  # blocked for a vehicle for persons up to 13 seats only: a truck is not
+		for hsn, words in (("999721", "beauty"), ("999722", "cosmetic"), ("999311", "health"), ("999319", "health")):
+			self.assertIn(words, found[bills[hsn].name]["message"], hsn)
+			self.assertIn("17(5)(b)(i)", found[bills[hsn].name]["message"], hsn)
+		# the proviso to 17(5)(b): credit stays where a law obliges the employer to provide it
+		self.assertIn("obliged", found[bills["999312"].name]["message"])
+
+	def test_every_sac_is_in_india_compliances_list(self):
+		listed = set(frappe.get_all("GST HSN Code", pluck="hsn_code"))
+		if not listed:  # a site whose HSN master is not loaded: read India Compliance's own list
+			import json
+			import os
+
+			import india_compliance
+
+			path = os.path.join(os.path.dirname(india_compliance.__file__), "gst_india", "data", "hsn_codes.json")
+			with open(path) as f:
+				listed = {r["hsn_code"] for r in json.load(f)}
+		for prefix, what, _clause, _asset in law.BLOCKED:  # a code of the list, or the head of some (99633 → 996331 ...)
+			self.assertTrue(prefix in listed or any(code.startswith(prefix) for code in listed), f"{prefix} {what}")
+
+	def test_travel_benefits_club_membership_and_gifts_by_the_lines_words(self):
+		ltc = self.bill("996425", item_code="_Test Non Stock Item", item_name="LTC air tickets, Goa (staff)")
+		holiday = self.bill("998552", item_code="_Test Non Stock Item", item_name="Holiday package for employees")
+		club = self.bill("999599", item_code="_Test Non Stock Item", item_name="Club membership fee 2026")
+		gifts = self.bill("", item_code="_Test Non Stock Item", item_name="Diwali gifts for dealers")
+		samples = self.bill("33049990", item_code="_Test Non Stock Item", item_name="Free samples for the fair")
+		business = self.bill("996425", item_code="_Test Non Stock Item", item_name="Air ticket DEL-BOM, sales meeting")
+		trade = self.bill("999599", item_code="_Test Non Stock Item", item_name="Chamber of commerce membership")
+		resale = self.bill("33049990", item_name="Gift box")  # a stock item: bought for resale
+		found = {i["reference_name"]: i for i in self.found("B1")}
+		for bill, clause, word in ((ltc, "17(5)(b)(iii)", "ltc"), (holiday, "17(5)(b)(iii)", "holiday package"),
+								   (club, "17(5)(b)(ii)", "club membership"), (gifts, "17(5)(h)", "gifts"),
+								   (samples, "17(5)(h)", "free samples")):  # fmt: skip
+			self.assertIn(bill.name, found, word)
+			self.assertIn(clause, found[bill.name]["message"], word)
+			self.assertIn(f'"{word}"', found[bill.name]["message"].lower(), word)
+		for bill in (business, trade, resale):
+			self.assertNotIn(bill.name, found)
+
+	def test_gift_account_on_the_line(self):
+		abbr = frappe.get_cached_value("Company", COMPANY, "abbr")
+		parent = frappe.db.get_value("Account", {"company": COMPANY, "is_group": 1, "root_type": "Expense"}, "name")
+		account = f"AI Test Gifts and Samples - {abbr}"
+		if not frappe.db.exists("Account", account):
+			frappe.get_doc({"doctype": "Account", "account_name": "AI Test Gifts and Samples", "company": COMPANY,
+							"parent_account": parent, "root_type": "Expense", "account_type": "Expense Account"}).insert(
+				ignore_permissions=True
+			)  # fmt: skip
+		bill = self.bill("48191010", item_code="_Test Non Stock Item", item_name="Boxes", expense_account=account)
+		item = next(i for i in self.found("B1") if i["reference_name"] == bill.name)
+		self.assertIn("17(5)(h)", item["message"])
+
+	def journal(self, debit_account, amount=100):
+		from india_compliance.gst_india.utils import get_gst_accounts_by_type
+
+		expense = frappe.get_cached_value("Company", COMPANY, "default_gst_expense_account")
+		account = get_gst_accounts_by_type(COMPANY, "Input").cgst_account if debit_account == "input" else expense
+		other = frappe.db.get_value("Account", {"company": COMPANY, "account_type": "Cash", "is_group": 0}, "name")
+		cost_center = frappe.get_cached_value("Company", COMPANY, "cost_center")
+		doc = frappe.get_doc({"doctype": "Journal Entry", "company": COMPANY, "company_gstin": COMPANY_GSTIN,
+							  "posting_date": frappe.utils.getdate(), "accounts": [
+								  {"account": account, "debit_in_account_currency": amount, "cost_center": cost_center},
+								  {"account": other, "credit_in_account_currency": amount, "cost_center": cost_center}]})  # fmt: skip
+		doc.insert(ignore_permissions=True)
+		doc.submit()
+		return doc
+
+	def test_tax_paid_under_section_74_taken_as_itc_in_the_books(self):
+		from accounts_intelligence.gst import cases
+
+		frappe.db.delete(cases.DOCTYPE)
+		frappe.db.delete(cases.PAYMENT)
+
+		def case(ref, section, entry, paid_on=None):
+			return frappe.get_doc({
+				"doctype": cases.DOCTYPE, "kind": "Order", "form": "DRC-07", "reference_no": ref, "gstin": COMPANY_GSTIN,
+				"section": section, "status": "Order received", "demand_tax": 100, "tax_treatment": "Expense",
+				"payments": [{"head": "Tax", "amount": 100, "paid_on": paid_on or frappe.utils.getdate(),
+							  "paid_from": "Cash ledger", "reference": "DRC03", "journal_entry": entry.name}],
+			}).insert(ignore_permissions=True)  # fmt: skip
+
+		taken = case("O-74", "74", self.journal("input"))
+		expensed = case("O-74E", "74", self.journal("expense"))
+		under_73 = case("O-73", "73", self.journal("input"))
+		late_129 = case("O-129", "129", self.journal("input"), paid_on="2024-11-05")
+		early_130 = case("O-130", "130", self.journal("input"), paid_on="2024-10-05")
+		found = {i["reference_name"]: i for i in self.found("B1") if i["reference_doctype"] == cases.DOCTYPE}
+		self.assertEqual(set(found), {taken.name, early_130.name})
+		for name in (expensed.name, under_73.name, late_129.name):
+			self.assertNotIn(name, found)
+		item = found[taken.name]
+		self.assertEqual((item["severity"], item["area"]), ("amber", "itc"))
+		self.assertIn("17(5)(i)", item["message"])
+		self.assertIn("section 74", item["message"])
+		self.assertEqual(flt(sum(item["amounts"].values())), 100)
+
+
 class TestBlockedCreditBySupplier(LawCase):
 	"""B1 where the HSN / SAC cannot say: a bill line with none, or a GSTR-2B / IMS document not booked yet, whose
 	supplier points to blocked credit by its name or by the HSN / SAC of its other bills."""
@@ -277,6 +397,17 @@ class TestBlockedCreditBySupplier(LawCase):
 		flagged = {name for name, bill in named.items() if bill.name in found}
 		self.assertEqual(flagged, {"SAGAR RATNA RESTAURANT", "Shree Caterers", "Bikanervala Sweets", "Gold's Gym",
 								   "Delhi Gymkhana Club", "HDFC Ergo General Insurance Co", "Kia India", "MG Motor India"})  # fmt: skip
+
+	def test_rent_a_cab_beauty_and_health_suppliers_by_their_name(self):
+		named = {name: self.bill(name) for name in ("Savaari Car Rentals", "Meru Cabs", "Lakme Salon", "Orchid Spa",
+													 "Apollo Hospitals", "Max Clinic")}  # fmt: skip
+		found = {i["reference_name"]: i for i in self.found("B1")}
+		self.assertEqual({n for n, b in named.items() if b.name in found}, set(named))
+		# the most specific phrase of the name wins: "car rentals" is rent-a-cab, not a car bought
+		self.assertIn("rent-a-cab", found[named["Savaari Car Rentals"].name]["message"])
+		self.assertIn("rent-a-cab", found[named["Meru Cabs"].name]["message"])
+		self.assertIn("beauty", found[named["Lakme Salon"].name]["message"])
+		self.assertIn("health", found[named["Apollo Hospitals"].name]["message"])
 
 	def test_what_is_not_flagged_by_the_supplier(self):
 		plain = self.bill("_Test Registered Supplier")  # nothing in the name, no blocked bills
