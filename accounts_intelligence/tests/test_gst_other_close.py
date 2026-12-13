@@ -33,15 +33,15 @@ class TestCloseOtherReturns(JobworkCase):
 	def test_no_other_return_no_step_and_numbers_by_position(self):
 		result = close.steps(COMPANY_GSTIN, "112026")
 		self.assertIsNone(step(result, "others"))
-		self.assertEqual([s["number"] for s in result["steps"]], list(range(1, 9)))
+		self.assertEqual([s["number"] for s in result["steps"]], list(range(1, 10)))
 
 	def test_overdue_job_work_is_a_step_after_the_claims(self):
 		challan = self.challan("2025-11-01")
 		result = close.steps(COMPANY_GSTIN, "112026")
 		others = step(result, "others")
 		self.assertEqual((others["number"], others["title"], others["state"], others["count"]), (7, "Other returns: job work, ISD", "todo", 1))
-		self.assertEqual([s["key"] for s in result["steps"]][5:], ["claims", "others", "filed", "tieout"])
-		self.assertEqual([s["number"] for s in result["steps"]], list(range(1, 10)))
+		self.assertEqual([s["key"] for s in result["steps"]][5:], ["claims", "others", "filed", "tieout", "recon"])
+		self.assertEqual([s["number"] for s in result["steps"]], list(range(1, 11)))
 		self.assertEqual((others["link"]["page"], others["link"]["params"]["gstin"]), ("jobwork", COMPANY_GSTIN))
 		self.assertIn("J1", others["detail"])
 		october = step(close.steps(COMPANY_GSTIN, "102026"), "others")

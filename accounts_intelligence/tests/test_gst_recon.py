@@ -220,6 +220,24 @@ class TestGSTR1Statements(ReconAsserts, GSTR1Case):
 		self.assertEqual(s["state"], "nil")
 		self.drills_add_up(s)
 
+	def test_gstr1_against_gstr3b_report_line_opens_both_reports_documents(self):
+		"""The line between the two reports lists the GSTR-3B report's documents and, taken away, GSTR-1's."""
+		first = self.sale(posting_date=NOV)
+		self.gstr1_filed(copy.deepcopy(self.books()))
+		self.file_3b()
+		self.store(self.filed_from_books())
+		row = copy.deepcopy(recon.Context(COMPANY_GSTIN, PERIOD).gstr3b_row())
+		row["tables"]["3.1a"]["books"]["cgst"] += 1  # the GSTR-3B report counting one rupee more
+		with patch.object(recon.Context, "gstr3b_row", lambda ctx: row):
+			s = self.one("gstr1_3b")
+			line = self.lines(s)["reports"]
+			self.assertEqual((line["sign"], line["heads"]), ("+", H(1)))
+			drawer = opened(line["drill"])
+		self.assertEqual(sorted(r["cgst"] for r in drawer["rows"]), [-9, 9])
+		self.assertEqual({r["name"] for r in drawer["rows"]}, {first.name})
+		self.assertEqual(drawer["total"]["cgst"], 1)
+		self.assertFalse(drawer["adds_up"])  # the rupee no document carries
+
 	def test_gstr1_against_gstr3b_differs_when_3b_is_filed_short(self):
 		self.sale(posting_date=NOV)
 		self.gstr1_filed(copy.deepcopy(self.books()))

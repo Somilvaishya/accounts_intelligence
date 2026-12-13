@@ -59,11 +59,11 @@ HEAD_LABEL = {"igst": "IGST", "cgst": "CGST", "sgst": "SGST", "cess": "Cess"}
 
 
 def _heads(values, sign=1) -> dict:
-	return {h: flt(sign * flt((values or {}).get(h)), 2) for h in HEADS}
+	return {h: flt(sign * flt((values or {}).get(h)), 2) + 0.0 for h in HEADS}  # + 0.0: never -0.0
 
 
 def _plus(a, b, sign=1) -> dict:
-	return {h: flt(flt((a or {}).get(h)) + sign * flt((b or {}).get(h)), 2) for h in HEADS}
+	return {h: flt(flt((a or {}).get(h)) + sign * flt((b or {}).get(h)), 2) + 0.0 for h in HEADS}
 
 
 def _total(rows, keys=HEADS) -> dict:
@@ -98,7 +98,7 @@ def statement(key, start, lines, end, why=None) -> dict:
 	"""The statement from its start, lines and end: what the lines leave of end − start is the unexplained difference."""
 	lines = [x for x in lines if _nonzero(x["_signed"])]
 	moved = {h: flt(sum(x["_signed"][h] for x in lines), 2) for h in HEADS}
-	unexplained = {h: flt(flt(end["heads"][h]) - flt(start["heads"][h]) - moved[h], 2) for h in HEADS}
+	unexplained = {h: flt(flt(end["heads"][h]) - flt(start["heads"][h]) - moved[h], 2) + 0.0 for h in HEADS}
 	state = DIFFERENCE if any(abs(v) >= gst.tolerance() for v in unexplained.values()) else NIL
 	return {"key": key, "title": TITLES[key], "start": start, "lines": lines, "end": end, "unexplained": unexplained,
 			"state": state, "why": why}  # fmt: skip
