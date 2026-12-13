@@ -493,6 +493,20 @@ class TestRefinements(HomeCase):
 		self.assertEqual(len(found), 1)
 		self.assertEqual(found[0]["tone"], "red")
 		self.assertEqual(found[0]["amounts"], {"claimed": 18.0, "gstr2b": 0.0, "excess": 18.0})
+		# P2-6: below the rule 88D threshold it is ITC beyond GSTR-2B, not a DRC-01C notice risk
+		self.assertNotIn("DRC-01C", found[0]["text"])
+		self.assertIsNone(found[0]["notice"])
+
+	def test_alert_itc_over_gstr2b_names_the_drc_01c_risk_only_near_or_past_the_threshold(self):
+		from accounts_intelligence.gst import notice_risk
+
+		self.bill(claimed=True)
+		self.downloaded()
+		for amount, notice, words in ((17, "red", "DRC-01C notice risk"), (19, "amber", "near the DRC-01C threshold")):
+			with patch.dict(notice_risk.THRESHOLDS, {"amount": amount}):
+				[found] = [a for a in home.home(COMPANY_GSTIN, self.period)["alerts"] if a["key"] == "itc_over_2b"]
+			self.assertEqual((found["notice"], found["tone"]), (notice, "red"))
+			self.assertIn(words, found["text"])
 
 	def test_presets_and_suggested_ims(self):
 		self.seed()

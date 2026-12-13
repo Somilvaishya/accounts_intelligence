@@ -614,12 +614,20 @@ def alerts(rgs, period, parts, found) -> list[dict]:
 	for i in stale:
 		out.append({"key": "gstr2b_stale", "tone": AMBER, "text": i["message"], "gstin": i["gstin"], "period": i["period"],
 					"amounts": None, "link": _link("portal", gstin=i["gstin"])})  # fmt: skip
+	from accounts_intelligence.gst import notice_risk
+
 	for g, p in (parts.get("purchases") or {}).items():
 		if p["portal"] is not None and flt(p["erp"] - p["portal"]) >= gst.tolerance():
 			rp = periods.return_period(g, period)
-			out.append({"key": "itc_over_2b", "tone": RED, "gstin": g, "period": rp,
+			# P2-6: a DRC-01C notice risk only near or past the rule 88D threshold (notice_risk.THRESHOLDS)
+			notice = notice_risk.judge(p["erp"] - p["portal"], p["portal"])
+			limit = f"₹{notice_risk.THRESHOLDS['amount'] / 100_000:g} lakh and {notice_risk.THRESHOLDS['percent']}%"
+			risk = {"red": f"DRC-01C notice risk (rule 88D: past {limit}).",
+					"amber": f"near the DRC-01C threshold (rule 88D: {limit}).",
+					None: "ITC beyond GSTR-2B (section 16(2)(aa))."}[notice]  # fmt: skip
+			out.append({"key": "itc_over_2b", "tone": RED, "gstin": g, "period": rp, "notice": notice,
 						"text": f"ITC claimed in GSTR-3B {compare._month(rp)} 4(A)(5) {gst.money(p['erp'])} is more than GSTR-2B "
-								f"{gst.money(p['portal'])} by {gst.money(p['erp'] - p['portal'])}: DRC-01C risk.",
+								f"{gst.money(p['portal'])} by {gst.money(p['erp'] - p['portal'])}: {risk}",
 						"amounts": {"claimed": p["erp"], "gstr2b": p["portal"], "excess": flt(p["erp"] - p["portal"], 2)},
 						"link": _link("compare", kind="purchases", gstin=g, period=rp, status="missing_in_2b")})  # fmt: skip
 	changed = [i for i in found if i["code"] in ("R14", "S2", "R16") and not i["explained"] and i["gstin"] in rgs]
