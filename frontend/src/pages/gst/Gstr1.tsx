@@ -228,6 +228,11 @@ function Detail({ period: p, shell }: { period: Gstr1Period; shell: GstShell }) 
       {d && (
         <>
           {!!d.tables?.length && <Tables rows={d.tables} period={p} />}
+          {d.tables === null && (
+            <p className="text-xs text-ink-3">
+              Table by table (4A, 4B, 5, 6A…): worked out on the next recompute of this period{shell.boot?.can_act ? " (Recompute above)" : ""}.
+            </p>
+          )}
           <div className="grid gap-4 xl:grid-cols-2">
             <Summary title="Books" rows={d.summary_books}
               empty={p.books ? "Nothing in this period." : "Not worked out yet: recompute the period to see the books' figures."} />

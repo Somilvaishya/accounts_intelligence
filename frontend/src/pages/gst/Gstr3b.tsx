@@ -3,7 +3,7 @@
 // Fix register), outward and reverse-charge supplies, exempt supplies, interest and late fee, and payment. An open
 // period opens into the figures to file.
 import { Fragment, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import Icon from "../../components/Icon";
 import { ago, date } from "../../format";
 import { Message } from "../../Layout";
@@ -36,7 +36,19 @@ const DETAIL_TABS: [DetailTab, string, Gstr3bTable[]][] = [
 
 type Dialogs = { kind: "due"; period: Gstr3bPeriod } | { kind: "hand"; period: Gstr3bPeriod; table: "5.1" | "6.1" };
 
+/** GSTR-3B's Reconciliations (Month close's step links tab=reconciliations): the Reconciliations page, with the
+ * link's GSTIN and period. */
 export default function Gstr3b() {
+  const [params] = useSearchParams();
+  if (params.get("tab") === "reconciliations") {
+    const q = new URLSearchParams(params);
+    q.delete("tab");
+    return <Navigate to={`/gst/reconciliations${q.toString() ? `?${q}` : ""}`} replace />;
+  }
+  return <Gstr3bPeriods />;
+}
+
+function Gstr3bPeriods() {
   const shell = useGst();
   const { gstin } = shell;
   const boot = readyBoot(shell);

@@ -14,6 +14,8 @@ const CYCLES: [DutyCycle, string][] = [
   ["quarterly", "Quarterly"],
   ["half_yearly", "Half-yearly"],
   ["yearly", "Yearly"],
+  // Notices, orders and applications with a due date: shown only when there is one.
+  ["notices", "Notices"],
 ];
 
 const STATE_LOOK: Record<DutyState, { icon: IconName; label: string; cls: string }> = {
@@ -150,7 +152,7 @@ function Cycles({ shell, data, cycle, setCycle, showGstin }: {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2">
         <h2 className="font-semibold tracking-tight">Compliance calendar</h2>
         <div role="tablist" aria-label="Cycle" className="flex gap-1 overflow-x-auto">
-          {CYCLES.map(([key, label]) => {
+          {CYCLES.filter(([key]) => key !== "notices" || cycle === key || data.items.some((d) => d.cycle === key)).map(([key, label]) => {
             const open = data.items.filter((d) => d.cycle === key && OPEN.includes(d.state));
             const late = open.some((d) => d.state === "overdue");
             return (

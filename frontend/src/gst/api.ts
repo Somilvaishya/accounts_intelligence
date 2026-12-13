@@ -378,6 +378,8 @@ export interface NextAction {
 
 /** One reason GST is not in order, with the screen that deals with it. */
 export interface VerdictLine {
+  /** What the line is about, such as "cases" (notices and applications due). */
+  kind?: string | null;
   tone: "red" | "amber";
   text: string;
   count: number | null;
@@ -541,8 +543,8 @@ export interface Gstr1TableRow {
 }
 
 export interface Gstr1Detail {
-  /** Table by table; absent on an older server. */
-  tables?: Gstr1TableRow[];
+  /** Table by table; null until the period is recomputed with them; absent on an older server. */
+  tables?: Gstr1TableRow[] | null;
   summary_books: Gstr1SummaryRow[];
   summary_filed: Gstr1SummaryRow[] | null;
   /** Why the stored result may not hold: never worked out, or the books changed since. */
@@ -1727,7 +1729,8 @@ export const getGroupAreas = () => call<GroupAreas>("gst.group.areas", {});
 export const getChain = (a?: string, b?: string) => call<{ rows: ChainRow[]; truncated: boolean }>("gst.group.chain", { a, b });
 
 // Compliance calendar (gst/calendar.py) ------------------------------------------------------------------------------
-export type DutyCycle = "monthly" | "quarterly" | "half_yearly" | "yearly";
+/** notices: a notice, order or application with a due date (key case.<name>, help "cases"). */
+export type DutyCycle = "monthly" | "quarterly" | "half_yearly" | "yearly" | "notices";
 /** done (known done); due (open, its date not past); overdue (open, known late); unknown (not known: status not
  * checked, bills that cannot be judged, a filing not recorded); not_yet (not due to start); na (does not apply);
  * info (a date to keep, not tracked here). */

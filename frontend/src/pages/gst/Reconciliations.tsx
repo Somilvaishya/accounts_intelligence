@@ -3,12 +3,13 @@
 // explains. Green when nil (within a rupee); red with a difference; amber when a figure is not known, saying why. A
 // statement that is nil stays folded; every line's figure opens its documents.
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import Icon from "../../components/Icon";
 import { Message } from "../../Layout";
 import { getReconciliations, type ReconStatement } from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { useGstLoad } from "../../gst/fresh";
-import { count, humanize, periodLabel, rupees, shiftPeriod, taxOf, type Tone } from "../../gst/format";
+import { count, humanize, isPeriod, periodLabel, rupees, shiftPeriod, taxOf, type Tone } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
 import { Badge, GstinChooser, PageHead, oneGstin } from "../../gst/ui";
 import { WalkTable, isNil, lineSign, pickDrill, shownHeads, type WalkRow } from "../../gst/Walk";
@@ -23,8 +24,11 @@ export default function Reconciliations() {
   const shell = useGst();
   const boot = readyBoot(shell);
   const gstin = boot ? oneGstin(boot, shell.gstin) : "";
-  // The last month of the period chosen at the top; with none, last month's return (the one being prepared).
-  const period = shell.month ?? (boot ? shiftPeriod(boot.latest_period, -1) : undefined);
+  // A link's period (Month close's step), else the last month of the period chosen at the top, else last month's return
+  // (the one being prepared).
+  const [params] = useSearchParams();
+  const ownPeriod = isPeriod(params.get("period")) ? params.get("period")! : "";
+  const period = ownPeriod || shell.month || (boot ? shiftPeriod(boot.latest_period, -1) : undefined);
   const loaded = useGstLoad(() => (gstin ? whenBoot(shell, () => getReconciliations(gstin, period)) : new Promise<never>(() => {})),
     `${gstin}|${period}|${shell.version}|${!!boot}`);
   const gate = bootGate(shell);
@@ -36,7 +40,8 @@ export default function Reconciliations() {
 
   return (
     <div className="space-y-4">
-      <PageHead title="Reconciliations" month={shown} monthWhy="last month's return"
+      <PageHead title="Reconciliations" month={ownPeriod ? null : shown} monthWhy="last month's return"
+        filters={[ownPeriod && { key: "period", label: <>Period: {periodLabel(ownPeriod)}</>, params: ["period", "quarter"], title: "The period chosen at the top" }]}
         caption={<>Each statement walks from one figure to another and ends at the difference nothing explains{shown ? <> · {periodLabel(shown)}</> : null}</>} />
       {!gstin && <GstinChooser boot={boot} noIsd title="Pick a GSTIN: each statement is of one GSTIN" onPick={shell.setGstin} />}
       {gstin && loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
