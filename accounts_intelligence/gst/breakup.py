@@ -1991,7 +1991,224 @@ def mark_rule42(result: dict, gstin: str, fy: str) -> dict:
 	return result
 
 
-# ── ISD, ITC-04, suppliers (gst/other/) ─────────────────────────────────────
+# ── TDS / TCS, ISD, ITC-04, suppliers (gst/other/) ──────────────────────────
+
+
+def _tdstcs_row(ask, kind):
+	from accounts_intelligence.gst.other import tdstcs
+
+	if kind not in tdstcs.KINDS:
+		frappe.throw(_("{0} is not TDS or TCS.").format(kind))
+	if "tdstcs" not in ask.memo:
+		ask.memo["tdstcs"] = tdstcs.work_out([ask.gstin])
+	found = next((r for r in ask.memo["tdstcs"] if r["period"] == ask.period and r["kind"] == kind), None)
+	if not found:
+		frappe.throw(_("No {0} of {1} in {2}.").format(kind, ask.gstin, ask.period))
+	return found
+
+
+def tdstcs_portal_rows(gstin, period, kind) -> list:
+	"""The month's TDS / TCS credit of the kind in GSTR-2A: each deductor's / operator's document, per head."""
+	return inward_rows(gstin, {"classification": kind, "is_downloaded_from_2a": 1, "sup_return_period": period},
+					   f"{kind} credit in GSTR-2A {period}")  # fmt: skip
+
+
+def tdstcs_books_rows(gstin, period, kind, sign=1) -> tuple[list, bool]:
+	"""(rows, by head) of the debits in the month to the kind's receivable accounts: per head when every account names
+	its head, else the amount alone (in the value column)."""
+	from accounts_intelligence.gst.other import tdstcs
+
+	own = tdstcs.accounts().get(kind) or {}
+	if not own:
+		frappe.throw(_("No {0} receivable account is set in Accounts Intelligence Settings.").format(kind))
+	by_head = all(own.values())
+	accounts = own if by_head else dict.fromkeys(own)
+	start, end = periods.to_date(period), getdate(get_last_day(periods.to_date(period)))
+	return gl_rows(gst.site_company(), gstin, accounts, start, end, f"{kind} receivable debited", sign=sign,
+				   field="debit"), by_head  # fmt: skip
+
+
+@figure("tdstcs.portal", "TDS / TCS credit on the portal", PORTAL, gstins="any", period="month")
+def tdstcs_portal(ask):
+	"""The period's TDS / TCS credit in GSTR-2A (kind in extra): each deductor's / operator's document."""
+	kind = ask.args.get("kind")
+	found = _tdstcs_row(ask, kind)
+	total = heads_of(_need(found["portal"], f"{kind} on the portal (GSTR-2A of {ask.period})"))
+	return {"total": total, "rows": tdstcs_portal_rows(ask.gstin, ask.period, kind),
+			"title": f"{kind} credit on the portal (GSTR-2A)"}  # fmt: skip
+
+
+@figure("tdstcs.books", "TDS / TCS receivable in the books", BOOKS, gstins="any", period="month")
+def tdstcs_books(ask):
+	"""Debits in the month to the kind's receivable accounts (Accounts Intelligence Settings), voucher by voucher: per
+	head when every account names its head, else the amount alone (in the value column)."""
+	kind = ask.args.get("kind")
+	found = _tdstcs_row(ask, kind)
+	rows, by_head = tdstcs_books_rows(ask.gstin, ask.period, kind)
+	total = heads_of(found["books"]) if by_head else {"taxable": flt(found["total"]["books"], 2)}
+	return {"total": total, "rows": rows, "title": f"{kind} receivable in the books"}
+
+
+@figure("tdstcs.difference", "TDS / TCS: portal less books", BOOKS, gstins="any", period="month")
+def tdstcs_difference(ask):
+	"""The portal's credit (GSTR-2A documents, plus) less the receivable debited (vouchers, minus) of the month: per
+	head, or in the value column when one account holds every head (each document's heads summed there)."""
+	kind = ask.args.get("kind")
+	found = _tdstcs_row(ask, kind)
+	_need(found["portal"], f"{kind} on the portal (GSTR-2A of {ask.period})")
+	books, by_head = tdstcs_books_rows(ask.gstin, ask.period, kind, sign=-1)
+	portal = tdstcs_portal_rows(ask.gstin, ask.period, kind)
+	if by_head:
+		total = heads_of(found["difference"])
+	else:
+		total = {"taxable": flt(found["total"]["difference"], 2)}
+		for r in portal:
+			r["taxable"] = flt(sum(r[h] for h in HEADS), 2)
+			r.update(dict.fromkeys(HEADS, 0.0))
+	return {"total": total, "rows": portal + books, "title": f"{kind} credit: portal less books"}
+
+
+def _tdstcs_operator(ask) -> tuple[dict, dict]:
+	found = _tdstcs_row(ask, "TCS")
+	etin = ask.args.get("etin")
+	operator = next((o for o in found["operators"] if o["etin"] == etin), None)
+	if not operator:
+		frappe.throw(_("{0} is not an operator line of {1}.").format(etin, ask.period))
+	return found, operator
+
+
+@figure("tdstcs.operator", "Sales through an e-commerce operator", BOOKS, gstins="any", period="month")
+def tdstcs_operator(ask):
+	"""An operator's line (etin, field in extra): the period's sales through it (sales_value) or its TCS credit on the
+	portal (credit)."""
+	_found, operator = _tdstcs_operator(ask)
+	etin, field = operator["etin"], ask.args.get("field")
+	if field not in ("sales_value", "credit"):
+		frappe.throw(_("{0} is not an operator line of {1}.").format(etin, ask.period))
+	if field == "credit":
+		_need(operator["credit"], "The operator's TCS credit (GSTR-2A)")
+		rows = inward_rows(ask.gstin, {"classification": "TCS", "is_downloaded_from_2a": 1, "sup_return_period": ask.period,
+									   "supplier_gstin": etin}, f"TCS credit of {etin}")  # fmt: skip
+		return {"total": total_of(rows, HEADS), "rows": rows, "source": PORTAL,
+				"title": f"TCS credit of e-commerce operator {etin} (GSTR-2A)"}  # fmt: skip
+	start, end = periods.to_date(ask.period), getdate(get_last_day(periods.to_date(ask.period)))
+	values = frappe.get_all(
+		"Sales Invoice",
+		filters={"company": gst.site_company(), "company_gstin": ask.gstin, "docstatus": 1, "ecommerce_gstin": etin,
+				 "is_reverse_charge": 0, "posting_date": ["between", [start, end]]},
+		fields=["name", "posting_date", "customer_name", "billing_address_gstin", "base_net_total"],
+		order_by="posting_date, name",
+	)  # fmt: skip
+	rows = [row("Sales Invoice", v.name, v.posting_date, {"taxable": v.base_net_total}, f"Sold through {etin}",
+				party=v.customer_name, party_gstin=v.billing_address_gstin) for v in values]  # fmt: skip
+	return {"total": {"taxable": flt(operator["sales_value"], 2)}, "rows": rows,
+			"title": f"Sales through e-commerce operator {etin}"}  # fmt: skip
+
+
+def _table14_books(ask, operator) -> tuple[list, list]:
+	"""The operator's Table 14(a) in the GSTR-1 books: its invoices of the GSTR-1 period by India Compliance's rule
+	(submitted, not opening, not to the GSTIN itself, not reverse charge), each with its items' taxable value; a line
+	for what moved since the period was worked out."""
+	from accounts_intelligence.gst.sales import gstr1
+
+	rp, etin = operator["return_period"], operator["etin"]
+	start, end = gstr1.date_range(ask.gstin, rp)
+	found = frappe.db.sql(
+		"""
+		select si.name, si.posting_date, si.customer_name, si.billing_address_gstin, sum(item.taxable_value) as taxable
+		from `tabSales Invoice` si
+		join `tabSales Invoice Item` item on item.parent = si.name and item.parenttype = 'Sales Invoice'
+		where si.company = %(company)s and si.company_gstin = %(gstin)s and si.docstatus = 1
+			and ifnull(si.is_opening, 'No') != 'Yes' and ifnull(si.billing_address_gstin, '') != si.company_gstin
+			and si.ecommerce_gstin = %(etin)s and ifnull(si.is_reverse_charge, 0) = 0
+			and si.posting_date between %(start)s and %(end)s
+		group by si.name, si.posting_date, si.customer_name, si.billing_address_gstin
+		order by si.posting_date, si.name
+		""",
+		{"company": gst.site_company(), "gstin": ask.gstin, "etin": etin, "start": start, "end": end},
+		as_dict=True,
+	)  # fmt: skip
+	rows = [row("Sales Invoice", v.name, v.posting_date, {"taxable": v.taxable}, f"Table 14(a): sold through {etin}",
+				party=v.customer_name, party_gstin=v.billing_address_gstin) for v in found]  # fmt: skip
+	stored = _need(operator["books_14a"], f"Table 14(a) of {etin} in the books (GSTR-1 {rp})")
+	return rows, _table14_moved(ask, rp, stored, rows, "its invoices now")
+
+
+def _table14_filed(ask, operator) -> tuple[list, list]:
+	"""The operator's Table 14(a) line of the filed GSTR-1 (India Compliance's download): one line per operator."""
+	from accounts_intelligence.gst.sales import gstr1, tables
+
+	rp, etin = operator["return_period"], operator["etin"]
+	stored = _need(operator["filed_14a"], f"Table 14(a) of {etin} in the filed GSTR-1 {rp}")
+	data = _need(gstr1.attached_json(gstr1.log_name(ask.gstin, rp)), f"The filed GSTR-1 {rp} (India Compliance's download)")
+	rows = [row("", etin, None, {"taxable": d.get(tables.FIELDS["taxable"])}, f"GSTR-1 {rp} as filed: Table 14(a)",
+				party=d.get("ecommerce_operator_name") or None, party_gstin=etin)
+			for d in tables.documents(ask.gstin, tables.normalized(data), tables.KEY_14A)
+			if str(d.get(tables.OPERATOR) or "") == etin]  # fmt: skip
+	return rows, _table14_moved(ask, rp, stored, rows, "the filed return now")
+
+
+def _table14_moved(ask, rp, stored, rows, what) -> list:
+	from accounts_intelligence.gst.sales import gstr1
+
+	moved = flt(stored - total_of(rows, ("taxable",))["taxable"], 2)
+	if abs(moved) <= tolerance_of(len(rows)) + 1e-9:
+		return []
+	record = gstr1.load(ask.gstin, rp) or {}
+	return [line(f"GSTR-1 {rp} as worked out on {_moment(record.get('checked_on'))} less {what}: {NOT_EXPLAINED} "
+				 "(recompute the period)", {"taxable": moved}, kind=DIFFERENCE)]  # fmt: skip
+
+
+def _table14_reported(ask, operator) -> list:
+	"""The operator's GSTR-8 for the company: GSTR-2A TCS rows of the GSTR-1 period's months, net value each."""
+	from accounts_intelligence.gst.other import tdstcs
+
+	rp, etin = operator["return_period"], operator["etin"]
+	docs = frappe.get_all(
+		"GST Inward Supply",
+		filters={"company_gstin": ask.gstin, "classification": "TCS", "is_downloaded_from_2a": 1, "supplier_gstin": etin,
+				 "sup_return_period": ["in", tdstcs.months_of(ask.gstin, rp)]},
+		fields=["name", "sup_return_period", "supplier_name", "taxable_value"],
+		order_by="sup_return_period, name",
+	)  # fmt: skip
+	return [row("GST Inward Supply", d.name, None, {"taxable": d.taxable_value}, f"GSTR-8 of {etin}, {d.sup_return_period}",
+				party=d.supplier_name, party_gstin=etin) for d in docs]  # fmt: skip
+
+
+@figure("tdstcs.table14", "Table 14(a) of an e-commerce operator", BOOKS, gstins="any", period="month")
+def tdstcs_table14(ask):
+	"""An operator's Table 14(a) (etin, side in extra): books (its invoices), filed (the filed return's line), or the
+	difference: its GSTR-8 (plus) less the filed line, else the books' invoices (minus)."""
+	_found, operator = _tdstcs_operator(ask)
+	etin, side, rp = operator["etin"], ask.args.get("side"), operator["return_period"]
+	if side == "books":
+		rows, lines = _table14_books(ask, operator)
+		return {"total": {"taxable": operator["books_14a"]}, "rows": rows, "reconcile": lines,
+				"title": f"Table 14(a) of e-commerce operator {etin} in the books (GSTR-1 {rp})"}  # fmt: skip
+	if side == "filed":
+		rows, lines = _table14_filed(ask, operator)
+		return {"total": {"taxable": operator["filed_14a"]}, "rows": rows, "reconcile": lines, "source": FILED,
+				"title": f"Table 14(a) of e-commerce operator {etin} as filed (GSTR-1 {rp})"}  # fmt: skip
+	if side != "difference":
+		frappe.throw(_("{0} is not a side of Table 14(a).").format(side))
+	_need(operator["difference"], f"The difference of {etin}'s GSTR-8 and Table 14(a)")
+	filed = operator["filed_14a"] is not None
+	theirs, lines = (_table14_filed if filed else _table14_books)(ask, operator)
+	for r in theirs:
+		r["taxable"] = -r["taxable"]
+	lines = [{**entry, "heads": {k: -v for k, v in entry["heads"].items()}} for entry in lines]
+	return {"total": {"taxable": operator["difference"]}, "rows": _table14_reported(ask, operator) + theirs,
+			"reconcile": lines,
+			"title": f"GSTR-8 of e-commerce operator {etin} less Table 14(a) {'as filed' if filed else 'in the books'}"}  # fmt: skip
+
+
+@figure("tdstcs.reported", "An e-commerce operator's GSTR-8", PORTAL, gstins="any", period="month")
+def tdstcs_reported(ask):
+	"""The operator's net value in its GSTR-8 (etin in extra): GSTR-2A TCS rows of the GSTR-1 period's months."""
+	_found, operator = _tdstcs_operator(ask)
+	_need(operator["reported"], f"GSTR-8 of {operator['etin']} (GSTR-2A)")
+	return {"total": {"taxable": operator["reported"]}, "rows": _table14_reported(ask, operator),
+			"title": f"Net value reported by e-commerce operator {operator['etin']} in GSTR-8 (GSTR-2A)"}  # fmt: skip
 
 
 def inward_rows(gstin, filters: dict, note, signed=None) -> list:
@@ -2178,6 +2395,32 @@ def suppliers_bills(ask):
 	rows = bill_rows("Purchase Invoice", [b.name for b in found],
 					 note=lambda b: f"Claimed in {b.ai_itc_claimed_in}" if b.ai_itc_status == gst.STATUS_CLAIMED else "Unclaimed")  # fmt: skip
 	return {"total": total_of(rows, HEADS), "rows": rows, "count": len(rows), "title": f"Bills of {_supplier(ask, found)}"}
+
+
+def mark_tdstcs(rows: list) -> list:
+	"""api.tdstcs: rows[].drill {portal, books, difference} (each when known; the totals columns open the same),
+	operators[].drill {sales_value, credit, books_14a, filed_14a, reported, difference} (each when known)."""
+	for r in rows:
+		r["drill"] = {}
+		total = r.get("total") or {}
+		if r.get("portal") is not None:
+			r["drill"]["portal"] = drill("tdstcs.portal", r["gstin"], r["period"], kind=r["kind"])
+		if r.get("accounts_set") and (r.get("books") is not None or total.get("books") is not None):
+			r["drill"]["books"] = drill("tdstcs.books", r["gstin"], r["period"], kind=r["kind"])
+		if r.get("accounts_set") and (r.get("difference") is not None or total.get("difference") is not None):
+			r["drill"]["difference"] = drill("tdstcs.difference", r["gstin"], r["period"], kind=r["kind"])
+		for operator in r.get("operators") or []:
+			etin = operator["etin"]
+			operator["drill"] = {"sales_value": drill("tdstcs.operator", r["gstin"], r["period"], etin=etin,
+													  field="sales_value")}  # fmt: skip
+			if operator.get("credit") is not None:
+				operator["drill"]["credit"] = drill("tdstcs.operator", r["gstin"], r["period"], etin=etin, field="credit")
+			for field, side in (("books_14a", "books"), ("filed_14a", "filed"), ("difference", "difference")):
+				if operator.get(field) is not None:
+					operator["drill"][field] = drill("tdstcs.table14", r["gstin"], r["period"], etin=etin, side=side)
+			if operator.get("reported") is not None:
+				operator["drill"]["reported"] = drill("tdstcs.reported", r["gstin"], r["period"], etin=etin)
+	return rows
 
 
 def mark_isd(result: dict) -> dict:

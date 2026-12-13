@@ -37,12 +37,12 @@ MAX_BYTES = 900_000
 HEADS = bills.HEADS
 TIE = {None, "Awaiting filed data", "Unreadable", "Gap", "Tied", "Explained", "Reopened"}
 MISSING_CODE = re.compile(r"D[1-9][0-9]?")
-# D13 (TDS / TCS receivable account not set) left GST control with TDS / TCS (owner, 2026-12-12): a site not yet
-# updated still sends it, and it is dropped as no longer a GST code.
-RETIRED_CODES = frozenset({"D13"})
-# Issue areas, in the Issues page's order; "data" is missing data (D-codes), counted apart from the rest. TDS / TCS
-# ("tdstcs") is no longer one: a site not yet updated still sends it, and it is dropped as unknown.
-AREAS = ("itc", "reversal", "suppliers", "sales", "liability", "jobwork", "isd", "annual", "data")
+# Missing-data codes no longer raised, dropped from what a site sends (none today: D13, TDS / TCS receivable account not
+# set, was retired on 2026-12-12 and is back since 2026-12-13 with TDS / TCS).
+RETIRED_CODES = frozenset()
+# Issue areas, in the Issues page's order; "data" is missing data (D-codes), counted apart from the rest. An area a site
+# sends that is not here is dropped as unknown.
+AREAS = ("itc", "reversal", "suppliers", "sales", "liability", "jobwork", "isd", "tdstcs", "annual", "data")
 GSTR1_STATUSES = {None, *gstr1.UNFILED, gstr1.FILED_NO_DATA, gstr1.TIES, gstr1.DIFFERS, gstr1.NOT_COMPUTED}
 GSTR3B_STATUSES = {
 	None, gstr3b.NOT_FILED, gstr3b.UNKNOWN, gstr3b.AWAITING, gstr3b.TIES, gstr3b.DIFFERS, gstr3b.PARTLY,
@@ -293,7 +293,7 @@ def _summary_row(entity, row, received) -> dict:
 	if gstin[2:12] != entity:
 		raise ValueError(f"GSTIN {gstin} is not of this company's PAN")
 	period = _period(row["period"])
-	# every missing-data code, D1 to D12 today (round 3, R6: two characters dropped D10–D13); a newer site's too; a
+	# every missing-data code, D1 to D13 today (round 3, R6: two characters dropped D10–D13); a newer site's too; a
 	# retired one is dropped
 	codes = [
 		c for c in row.get("missing") or []

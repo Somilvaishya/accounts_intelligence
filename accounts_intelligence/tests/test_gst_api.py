@@ -184,8 +184,8 @@ class TestAPIArguments(GSTTestCase):
 
 
 class TestStableReferences(GSTTestCase):
-	"""Round 2 review, item 8: a V4 of an open period carries a reference an explanation can point to (the period's
-	GSTR-3B record, made when it is explained)."""
+	"""Round 2 review, item 8: a V4 of an open period and a T1 / T3 with no document or voucher carry a reference an
+	explanation can point to (the period's GSTR-3B record, made when it is explained)."""
 
 	def setUp(self):
 		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
@@ -217,3 +217,16 @@ class TestStableReferences(GSTTestCase):
 		none_common = rule42._items(COMPANY_GSTIN, {**row, "difference": heads(0), "common": heads(0)}, None)[0]
 		self.assertEqual(none_common["document"], "no common credit marked")
 		self.assertTrue(self.explained(none_common))
+
+	def test_t1_and_t3_with_no_document_or_voucher(self):
+		from accounts_intelligence.gst.other import tdstcs
+		from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN
+
+		row = {"gstin": COMPANY_GSTIN, "period": this_period(), "first_document": None, "first_voucher": None}
+		item = {"code": "T1", "area": "tdstcs", "severity": "red", "gstin": COMPANY_GSTIN, "period": this_period(),
+				"message": "T1", "action": "x", **tdstcs._reference(row)}  # fmt: skip
+		self.assertTrue(self.explained(item))
+		operator = {"etin": "24AAACI1681G1ZY", "first_reported": None, "first_invoice": None}
+		item = {**item, "code": "T3", "message": "T3", **tdstcs._t3_reference(row, operator)}
+		self.assertEqual(item["document"], "24AAACI1681G1ZY")
+		self.assertTrue(self.explained(item))

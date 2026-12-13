@@ -90,10 +90,10 @@ ANNUAL_RECORD = re.compile(r"^([0-9A-Z]{15})-(\d{4}-\d{4})$")
 
 
 def _make_reference(doctype: str, name: str) -> bool:
-	"""An issue of a period with no record yet (a V4 of an open period) points to the period's GSTR-3B record, a
-	GSTIN-wide one (V4 with no common credit) to the GSTIN's status row, and a year's (the Rule 42(2) true-up's V4) to
-	the year's GST Annual record (not worked out: the GSTR-9 page works it out): made here, for the explanation to
-	keep."""
+	"""An issue of a period with no record yet (a V4 of an open period, a T1 or T3 with no document or voucher) points
+	to the period's GSTR-3B record, a GSTIN-wide one (V4 with no common credit) to the GSTIN's status row, and a year's
+	(the Rule 42(2) true-up's V4) to the year's GST Annual record (not worked out: the GSTR-9 page works it out): made
+	here, for the explanation to keep."""
 	from accounts_intelligence import gst
 	from accounts_intelligence.gst import annual, periods
 	from accounts_intelligence.gst.liability import gstr3b
@@ -916,7 +916,7 @@ def book_reclaim(register_names: str | list, period: str | None = None) -> dict:
 	return book.book_reclaim(_json_list(register_names), period or None)
 
 
-# ── other returns: suppliers, ISD, job work (gst/other/) ────────────────────
+# ── other returns: suppliers, TDS / TCS, ISD, job work (gst/other/) ─────────
 
 
 @frappe.whitelist(methods=["GET"])
@@ -930,6 +930,22 @@ def suppliers(gstin: str | None = None) -> dict:
 	from accounts_intelligence.gst.other import suppliers as view
 
 	return breakup.mark_suppliers(view.view(gstin or None), gstin)
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def tdstcs(gstin: str | None = None, period: str | None = None) -> dict:
+	"""GST TDS / TCS credits per GSTIN, month and kind: the portal (GSTR-2A) against the receivable accounts' debits, the
+	operators e-commerce sales went through, and each operator's GSTR-8 against GSTR-1 Table 14(a) (gst/other/tdstcs.py):
+	{"rows"}, of one month when period is given (the top bar's), every figure with its drill."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	if period:
+		_period_arg(period)
+	from accounts_intelligence.gst import breakup
+	from accounts_intelligence.gst.other import tdstcs as credits
+
+	return {"rows": breakup.mark_tdstcs(credits.rows(gstin or None, period=period or None))}
 
 
 @frappe.whitelist(methods=["GET"])

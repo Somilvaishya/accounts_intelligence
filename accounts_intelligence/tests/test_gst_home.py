@@ -303,18 +303,20 @@ class TestNeedsYou(HomeCase):
 		self.assertIsNone(self.need(home.home(COMPANY_GSTIN, self.period), "otp"))
 
 	def test_home_verdict_is_the_overviews(self):
-		"""TDS / TCS left the GST system (owner, 2026-12-12): Home leaves no code out, so its verdict is the one every
-		other page shows, and every red issue and data item counts."""
+		"""Home leaves no code out (since 2026-12-12), so its verdict is the one every other page shows, and every red
+		issue and data item counts: TDS / TCS's (T1–T3, D13; back 2026-12-13) as any other."""
 		from accounts_intelligence.gst import issues, verdict
 
 		fake = [issues.normalise({"code": c, "area": a, "gstin": COMPANY_GSTIN, "period": self.period, "message": c,
 								  "action": c, "severity": "red"})
-				for c, a in (("D11", "data"), ("D12", "data"), ("L1", "liability"))]  # fmt: skip
+				for c, a in (("D11", "data"), ("D12", "data"), ("D13", "data"), ("L1", "liability"), ("T1", "tdstcs"),
+							 ("T3", "tdstcs"))]  # fmt: skip
 		with patch("accounts_intelligence.gst.cache.issues_of", return_value={COMPANY_GSTIN: fake}):
 			result = home.home(COMPANY_GSTIN, self.period)
 			self.assertEqual(result["verdict"]["summary"], verdict.verdict(COMPANY_GSTIN)["summary"])
-		self.assertEqual(self.need(result, "data_missing")["count"], 2)
-		self.assertEqual(self.need(result, "issues")["count"], 1)
+		self.assertEqual(self.need(result, "data_missing")["count"], 3)
+		self.assertEqual(self.need(result, "issues")["count"], 3)
+		self.assertIn("T3 (1)", self.need(result, "issues")["detail"])
 
 	def test_autopilot_errors_with_run_again(self):
 		failing = {**home.autopilot_status(COMPANY_GSTIN), "errors": ["IMS upload failed: portal refused"]}

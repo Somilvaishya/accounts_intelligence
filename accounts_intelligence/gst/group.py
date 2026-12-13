@@ -32,8 +32,7 @@ def _status(red, missing, amber) -> str:
 
 def _areas_of(data) -> dict:
 	"""{area: {"red", "amber", "explained"}} of a stored row: what the site sent of the known areas (a row stored before
-	an area was retired, as TDS / TCS on 2026-12-12, may still carry it), or for an older site its own counts as ITC
-	claims'."""
+	an area was retired may still carry it), or for an older site its own counts as ITC claims'."""
 	if data.get("areas") is not None:
 		return {area: counts for area, counts in data["areas"].items() if area in AREAS}
 	return {"itc": {k: data.get(k, 0) for k in ZERO}}

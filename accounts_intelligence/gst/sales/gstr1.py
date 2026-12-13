@@ -481,13 +481,18 @@ def _status_moved(record, log) -> bool:
 
 
 def due_for_compute(gstin: str) -> list[str]:
-	"""Periods to work out again: never computed, stale, filing status changed since, and the latest two."""
+	"""Periods to work out again: never computed, stale, filing status changed since, the latest two, and those whose
+	Table 14(a) was worked out before it was split per e-commerce operator (tables.py, for T3)."""
+	from accounts_intelligence.gst.sales import tables
+
 	records = {
 		r.period: r
-		for r in frappe.get_all(
-			DOCTYPE,
-			filters={"gstin": gstin, "return_type": RETURN_TYPE},
-			fields=["period", "status", "stale", "checked_on"],
+		for r in frappe.db.sql(
+			f"""select period, status, stale, checked_on,
+				(tables like %(entry)s and tables not like %(split)s) as unsplit
+			from `tab{DOCTYPE}` where gstin = %(gstin)s and return_type = %(type)s""",
+			{"gstin": gstin, "type": RETURN_TYPE, "entry": f'%"{tables.KEY_14A}"%', "split": '%"operators"%'},
+			as_dict=True,
 		)
 	}
 	logs = _logs([gstin])
@@ -499,6 +504,7 @@ def due_for_compute(gstin: str) -> list[str]:
 		if p not in records
 		or records[p].stale
 		or p in latest
+		or records[p].unsplit
 		or _status_moved(records[p], logs.get((gstin, p)))
 	]
 

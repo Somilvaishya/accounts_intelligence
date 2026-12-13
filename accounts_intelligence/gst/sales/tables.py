@@ -16,6 +16,11 @@ its figures, difference filed − books (count too), state ties / differs (an am
 filed return keeps B2C (Others) and Table 8 as summary rows, so counts are not compared) / na (no filed figures). Only
 the tables either side has a document in are listed. HSN (12) and documents issued (13) are on their own pages. Each
 figure drills (breakup "gstr1.table": the documents of that table and side).
+
+Table 14(a) (KEY_14A) also carries "operators": each e-commerce operator's own figures, [{etin, books, filed}] (books /
+filed as above; filed None before the return is filed with its figures), from India Compliance's per-operator rows (their
+ecommerce_gstin): gst/other/tdstcs.py compares them with each operator's GSTR-8 (T3). A record worked out before it was
+split this way has the entry without "operators": worked out again by the daily job (gstr1.due_for_compute).
 """
 
 import copy
@@ -63,6 +68,8 @@ TABLES = (
 	 ("Liable to pay tax u/s 9(5)",), None),
 )  # fmt: skip
 BY_KEY = {t[0]: t for t in TABLES}
+KEY_14A = "14-52"
+OPERATOR = "ecommerce_gstin"  # India Compliance's operator GSTIN on a Table 14 row (books and filed)
 
 
 def normalized(data) -> dict:
@@ -128,8 +135,20 @@ def compare(gstin: str, books, filed=None) -> list[dict]:
 			# amounts only: the filed return keeps B2C (Others) and Table 8 as summary rows, the books by invoice
 			off = any(abs(entry["difference"][k]) >= tolerance for k in KEYS)
 			entry["state"] = "differs" if off else "ties"
+		if key == KEY_14A:
+			entry["operators"] = operators(mine, theirs if filed_rows is not None else None)
 		out.append(entry)
 	return out
+
+
+def operators(mine: list[dict], theirs: list[dict] | None) -> list[dict]:
+	"""Table 14(a) per e-commerce operator: [{etin, books, filed}] in GSTIN order (filed None: not filed with figures)."""
+	etins = sorted({str(d.get(OPERATOR) or "") for d in [*mine, *(theirs or [])]})
+	return [
+		{"etin": etin, "books": figures([d for d in mine if str(d.get(OPERATOR) or "") == etin]),
+		 "filed": figures([d for d in theirs if str(d.get(OPERATOR) or "") == etin]) if theirs is not None else None}
+		for etin in etins
+	]  # fmt: skip
 
 
 def _invoices(rows):

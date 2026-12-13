@@ -47,7 +47,8 @@ class TestViews(GSTTestCase):
 						raised |= set(re.findall(r'"([RDSEHLVJITAY][0-9]{1,2})"', source.read()))
 		boot = views.boot()
 		self.assertTrue(raised)
-		# a retired code (D13, with TDS / TCS) is named only to be dropped from an older site's snapshot: never raised
+		# a retired code is named only to be dropped from an older site's snapshot: never raised (none today; D13, TDS /
+		# TCS, is back since 2026-12-13)
 		from accounts_intelligence.gst.gst_sync import RETIRED_CODES
 
 		self.assertEqual(raised - set(boot["codes"]) - RETIRED_CODES, set())
