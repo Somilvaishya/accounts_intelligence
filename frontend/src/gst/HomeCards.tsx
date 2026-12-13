@@ -116,24 +116,30 @@ export function CasesLine({ shell }: { shell: GstShell }) {
 
 // ITC bridge -------------------------------------------------------------------------------------------------------
 /** "Why posting month ≠ claim month": the books' ITC of the bills posted in the month, walked to the ITC claimed in
- * the month's return. */
+ * the month's return. One GSTIN at a time: the one at the top, else a choice here (the first by default). */
 export function ItcBridgeDialog({ shell, period, onClose }: { shell: GstShell; period: string; onClose: () => void }) {
-  const loaded = useGstLoad(() => getItcBridge(shell.gstin || undefined, period || undefined), `${shell.gstin}|${period}|${shell.version}`, { track: false });
-  const b = loaded.data;
+  const regular = (shell.boot?.gstins ?? []).filter((g) => !g.isd);
+  const [gstin, setGstin] = useState(shell.gstin || regular[0]?.gstin || "");
+  const loaded = useGstLoad(() => (gstin ? getItcBridge(gstin, period || undefined) : new Promise<never>(() => {})),
+    `${gstin}|${period}|${shell.version}`, { track: false });
+  const b = loaded.data?.gstin && loaded.data.gstin !== gstin ? undefined : loaded.data;
   const month = periodLabel(b?.period ?? period);
   let rows: WalkRow[] = [];
   let left = null as ReturnType<typeof walkSum> | null;
   if (b) {
     const reached = walkSum(b.by_posting ?? {}, b.lines ?? []);
     const end = { igst: b.by_claim?.igst ?? 0, cgst: b.by_claim?.cgst ?? 0, sgst: b.by_claim?.sgst ?? 0, cess: b.by_claim?.cess ?? 0 };
-    left = { igst: end.igst - reached.igst, cgst: end.cgst - reached.cgst, sgst: end.sgst - reached.sgst, cess: end.cess - reached.cess };
+    left = b.difference
+      ? { igst: b.difference.igst ?? 0, cgst: b.difference.cgst ?? 0, sgst: b.difference.sgst ?? 0, cess: b.difference.cess ?? 0 }
+      : { igst: end.igst - reached.igst, cgst: end.cgst - reached.cgst, sgst: end.sgst - reached.sgst, cess: end.cess - reached.cess };
     rows = [
       { key: "start", label: `ITC of bills posted in ${month} (books)`, heads: b.by_posting ?? {}, drill: pickDrill(b.drill, "by_posting"), tone: "start" },
-      ...(b.lines ?? []).map((l, i): WalkRow => ({
-        key: `l${i}`, sign: lineSign(l), label: humanize(l.label), note: l.note ? humanize(l.note) : undefined, heads: shownHeads(l),
+      // Only the lines that move the figure: a nil line says nothing.
+      ...(b.lines ?? []).filter((l) => !isNil(l.heads)).map((l, i): WalkRow => ({
+        key: l.key ?? `l${i}`, sign: lineSign(l), label: humanize(l.label), note: l.note ? humanize(l.note) : undefined, heads: shownHeads(l),
         drill: pickDrill(l.drill), tone: lineSign(l) === "Add" ? "add" : "less",
       })),
-      { key: "end", label: `ITC claimed in ${month}'s GSTR-3B`, heads: end, drill: pickDrill(b.drill, "by_claim"), tone: "end" },
+      { key: "end", label: `ITC claimed in ${month}'s GSTR-3B (4C)`, heads: end, drill: pickDrill(b.drill, "by_claim"), tone: "end" },
       { key: "diff", label: isNil(left) ? "Difference: nil" : "Difference nothing explains", heads: left, tone: isNil(left) ? "nil" : "bad" },
     ];
   }
@@ -142,8 +148,15 @@ export function ItcBridgeDialog({ shell, period, onClose }: { shell: GstShell; p
       <p className="text-ink-2">
         A bill's ITC is in the books in the month it is posted, but in the return of the month it is claimed: its supplier
         document may come later, it may be deferred, or not claimable. The lines say why the two differ.
-        {!shell.gstin && (shell.boot?.gstins.length ?? 0) > 1 ? " Every GSTIN together." : ""}
       </p>
+      {!shell.gstin && regular.length > 1 && (
+        <label className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-ink-3">GSTIN</span>
+          <select className="field w-full min-w-0 max-w-full sm:w-auto" value={gstin} onChange={(e) => setGstin(e.target.value)}>
+            {regular.map((g) => <option key={g.gstin} value={g.gstin}>{gstinPlace(g)} · {g.gstin}</option>)}
+          </select>
+        </label>
+      )}
       {b?.note && <p className="mt-2 text-sm text-amber-700 dark:text-amber-400">{humanize(b.note)}</p>}
       {loaded.error && <p className="mt-3 text-sm text-rose-700 dark:text-rose-400">{humanize(loaded.error)}</p>}
       {!b && !loaded.error && <p className="mt-3 text-sm text-ink-3">Working it out…</p>}

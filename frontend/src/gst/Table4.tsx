@@ -74,6 +74,7 @@ export default function Table4Panel({ shell, boot, initial }: { shell: GstShell;
         <div className="min-w-0">
           <h2 className="font-semibold tracking-tight">GSTR-3B Table 4 for {periodLabel(period)}</h2>
           <p className="text-xs text-ink-3">
+            {!initial && period === boot.latest_period ? "No month chosen at the top: the latest month. " : ""}
             From the register: bills claimed in the period and ITC reversal journals posted in it
             {readyTotal ? <> · claiming every ready bill adds <b className="tabular-nums">{rupees(readyTotal)}</b></> : null}
           </p>

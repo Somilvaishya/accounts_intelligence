@@ -6,22 +6,26 @@ import { HEADS, type Drill, type DrillRef, type Heads, type WalkLine } from "./a
 import { Figure } from "./Breakup";
 import { HEAD_LABEL, amount, taxOf } from "./format";
 
-/** One reference for the documents behind a figure: a DrillRef itself, or the field's (else the first) of a Drill. */
+/** One reference for the documents behind a figure: a DrillRef itself, or the field's of a Drill (with no field asked,
+ * its first). */
 export function pickDrill(d: DrillRef | Drill | null | undefined, ...fields: string[]): DrillRef | undefined {
   if (!d) return undefined;
   if (typeof (d as DrillRef).figure === "string") return (d as DrillRef).figure ? (d as DrillRef) : undefined;
   const map = d as Drill;
-  for (const f of fields) if (map[f]?.figure) return map[f];
+  if (fields.length) return fields.map((f) => map[f]).find((x) => !!x?.figure) ?? undefined;
   return Object.values(map).find((x) => !!x?.figure) ?? undefined;
 }
 
 const full = (h: Partial<Heads> | null | undefined): Heads => ({ igst: h?.igst ?? 0, cgst: h?.cgst ?? 0, sgst: h?.sgst ?? 0, cess: h?.cess ?? 0 });
 
-/** A line's heads with its sign applied: "-" takes off (the server sends the heads as the line shows them, so each
- * is turned round); no sign, the heads carry it. */
+const turned = (h: Heads): Heads => ({ igst: -h.igst, cgst: -h.cgst, sgst: -h.sgst, cess: -h.cess });
+
+/** A line's heads as they add to the start. Servers send a line that takes off either as its amount under sign "-"
+ * (the reconciliation statements) or already negative (the ITC bridge, which also says "-"): a "-" line whose total is
+ * positive is turned round, one already negative is taken as it is. */
 export function signed(line: WalkLine): Heads {
   const h = full(line.heads);
-  return line.sign === "-" ? { igst: -h.igst, cgst: -h.cgst, sgst: -h.sgst, cess: -h.cess } : h;
+  return line.sign === "-" && taxOf(h) > 0 ? turned(h) : h;
 }
 
 /** The start plus every line, per head. */
@@ -112,12 +116,13 @@ export function WalkTable({ rows, label }: { rows: WalkRow[]; label: string }) {
 const textOf = (node: ReactNode): string => (typeof node === "string" || typeof node === "number" ? String(node) : "line");
 
 /** Add or Less for a line: its sign, else whether its total adds or takes off. */
-export const lineSign = (l: WalkLine): "Add" | "Less" => (l.sign === "-" ? "Less" : l.sign === "+" ? "Add" : taxOf(full(l.heads)) < 0 ? "Less" : "Add");
+export const lineSign = (l: WalkLine): "Add" | "Less" => {
+  const t = taxOf(signed(l));
+  return t < 0 ? "Less" : t > 0 ? "Add" : l.sign === "-" ? "Less" : "Add";
+};
 
-/** A line's heads as shown under Add or Less (the word carries the sign): as the server sends them when the line has
- * its sign; a line with no sign and a negative total is shown turned round under Less. */
+/** A line's heads as shown under Add or Less (the word carries the sign): a negative line is shown turned round. */
 export const shownHeads = (l: WalkLine): Heads => {
   const h = full(l.heads);
-  if (l.sign || taxOf(h) >= 0) return h;
-  return { igst: -h.igst, cgst: -h.cgst, sgst: -h.sgst, cess: -h.cess };
+  return taxOf(h) < 0 ? turned(h) : h;
 };

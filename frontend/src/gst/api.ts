@@ -1835,16 +1835,23 @@ export interface WalkLine {
 
 /** ITC of the bills posted in the month (books) against the ITC claimed in the month's return, and the lines between. */
 export interface ItcBridge {
+  gstin?: string | null;
   period?: string | null;
   by_posting: Partial<Heads>;
+  /** Table 4(C) of the claim register for the month's return. */
   by_claim: Partial<Heads>;
+  /** Each signed as it adds to by_posting (claimed later, not claimed, not claimable, claimed earlier, outside the
+   * register, posted earlier or later, reversals, reclaims); with them by_posting reaches by_claim. */
   lines: WalkLine[];
+  /** by_claim less by_posting and the lines: nil. */
+  difference?: Partial<Heads> | null;
   /** by_posting and by_claim: the documents behind each. */
   drill?: Drill | null;
   note?: string | null;
 }
 
-export const getItcBridge = (gstin: string | undefined, period: string | undefined) => call<ItcBridge>(m("itc_bridge"), { gstin, period });
+/** One GSTIN's month (gst/bridge.py). */
+export const getItcBridge = (gstin: string, period: string | undefined) => call<ItcBridge>(m("itc_bridge"), { gstin, period });
 
 // Notices and applications (Accounts Intelligence GST Case) ---------------------------------------------------------
 export const CASE_DOCTYPE = "Accounts Intelligence GST Case";
