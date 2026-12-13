@@ -11,8 +11,8 @@ import {
 } from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
-  AREAS, AREA_LABEL, HEAD_LABEL, HELP, addHeads, amount, byPeriod, codeOrder, codeTitle, count, deskUrl, humanize, isBill, ownPage, periodLabel,
-  rupees, taxOf, zeroHeads,
+  AREAS, AREA_LABEL, HEAD_LABEL, HELP, addHeads, amount, byPeriod, codeOrder, codeTitle, count, deskUrl, humanize, isBill, isPeriod, ownPage,
+  periodKey, periodLabel, rupees, taxOf, zeroHeads,
 } from "../../gst/format";
 import { useGstLoad } from "../../gst/fresh";
 import { useGst, type GstShell } from "../../gst/GstLayout";
@@ -47,8 +47,12 @@ export default function Issues() {
   const [params, setParams] = useSearchParams();
   const show = (SHOWS.map((s) => s[0]) as string[]).includes(params.get("show") ?? "") ? (params.get("show") as Show) : "";
   const area = AREAS.some(([a]) => a === params.get("area")) ? params.get("area")! : "";
-  // The server's links (such as the verdict's) name the rule `code`.
+  // The server's links (such as the verdict's) name the rule `code`; Needs you's law checks name several, `codes`.
   const rule = params.get("rule") ?? params.get("code") ?? "";
+  const codesParam = params.get("codes") ?? "";
+  const codes = useMemo(() => codesParam.split(",").map((c) => c.trim()).filter(Boolean), [codesParam]);
+  // `upto`: the periods up to a month (Needs you's scope, open up to the period); an item with no period stays.
+  const upto = isPeriod(params.get("upto")) ? params.get("upto")! : "";
   // The search stays in the address with the other filters.
   const search = params.get("q") ?? "";
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -66,8 +70,11 @@ export default function Issues() {
   const items = useMemo(() => (loaded.data?.items ?? []).filter((i) => areaOf(i) !== "data"), [loaded.data]);
   const dataItems = useMemo(() => (loaded.data?.items ?? []).filter((i) => areaOf(i) === "data"), [loaded.data]);
   const text = search.trim().toLowerCase();
+  const scoped = (i: { code: string; period?: string | null }) =>
+    (!codes.length || codes.includes(i.code)) && (!upto || !isPeriod(i.period) || periodKey(i.period) <= periodKey(upto));
   const shown = useMemo(() => items.filter((i) => {
     if (rule && i.code !== rule) return false;
+    if (!scoped(i)) return false;
     if (show === "current" && i.section !== "current") return false;
     if (show === "earlier" && i.section !== "earlier") return false;
     if (show === "amber" && (i.severity !== "amber" || i.explained)) return false;
@@ -75,12 +82,13 @@ export default function Issues() {
     if (!text) return true;
     return [i.code, codeTitle(i.code), i.reference_name, i.bill, i.document, i.gstin, humanize(i.message), periodLabel(i.period)]
       .some((v) => v?.toLowerCase().includes(text));
-  }), [items, show, rule, text]);
+  }), [items, show, rule, text, codes, upto]);
   const shownData = useMemo(() => dataItems.filter((i) => {
     if (rule && i.code !== rule) return false;
+    if (!scoped(i)) return false;
     if (!text) return true;
     return [i.code, codeTitle(i.code), i.gstin, humanize(i.message), periodLabel(i.period)].some((v) => v?.toLowerCase().includes(text));
-  }), [dataItems, rule, text]);
+  }), [dataItems, rule, text, codes, upto]);
 
   const inArea = area && area !== "data" ? shown.filter((i) => areaOf(i) === area) : shown;
   const gate = bootGate(shell);
@@ -105,18 +113,20 @@ export default function Issues() {
   const showItc = area !== "data";
   const showData = area === "" || area === "data";
   // The server's per-rule totals hold for the whole list; once filtered, the rows on screen are summed instead.
-  const summary = !text && !show && !rule ? loaded.data?.summary : undefined;
+  const summary = !text && !show && !rule && !codes.length && !upto ? loaded.data?.summary : undefined;
   const chip = (active: boolean) =>
     `rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${active ? "bg-accent text-white" : "bg-sunken text-ink-2 hover:text-ink"}`;
 
   return (
     <div className="space-y-5">
       <PageHead title="Issues" every caption={<>Every period from {periodLabel(boot.start_period)} · {count(open("current"))} red in open periods, {count(open("earlier"))} in filed periods, {count(dataItems.length)} missing data</>}
-        shown={loaded.data && (area || show || rule || text) ? [(showItc ? inArea.length : 0) + (showData ? shownData.length : 0), items.length + dataItems.length] : null}
+        shown={loaded.data && (area || show || rule || text || codes.length || upto) ? [(showItc ? inArea.length : 0) + (showData ? shownData.length : 0), items.length + dataItems.length] : null}
         filters={[
           !!area && { key: "area", label: <>Area: {AREA_LABEL[area] ?? area}</>, params: ["area"], title: "Every area" },
           !!show && { key: "show", label: SHOWS.find(([v]) => v === show)?.[1] ?? show, params: ["show"], title: "Every issue of the area" },
           !!rule && { key: "rule", label: <>{rule} · {codeTitle(rule) || "rule"}</>, params: ["rule", "code"], title: "Every rule" },
+          codes.length > 0 && { key: "codes", label: <>Rules: {codes.join(", ")}</>, params: ["codes"], title: "Every rule" },
+          !!upto && { key: "upto", label: <>Periods up to {periodLabel(upto)}</>, params: ["upto"], title: "Every period" },
           !!text && { key: "q", label: <>Search: {search.trim()}</>, params: ["q"], title: "No search" },
         ]}>
       </PageHead>
