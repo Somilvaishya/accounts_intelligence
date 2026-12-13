@@ -59,6 +59,7 @@ TITLES = {
 	# law checks (round 6, law.py)
 	"B1": "Section 17(5): bill may carry blocked credit",
 	"B2": "Supplier credit note pending in IMS: ITC to reduce",
+	"B3": "Internal non-GST transfer between two GSTINs: a supply that needs GST",
 	# reversals
 	"V1": "Rule 37: unpaid after 180 days, credit not reversed",
 	"V2": "Rule 37: credit reclaimed while still unpaid",
@@ -71,6 +72,7 @@ TITLES = {
 	"J3": "ITC-04 not marked filed after its due date",
 	"I1": "ISD credit received and not distributed",
 	"I2": "ISD credit in GSTR-2B with no ISD invoice booked",
+	"I3": "Common input service received at a regular GSTIN, not through the ISD",
 	"T1": "TDS / TCS credit on the portal differs from the books",
 	"T2": "E-commerce sales with no TCS credit",
 	"T3": "E-commerce: operator's GSTR-8 differs from GSTR-1 Table 14(a)",
