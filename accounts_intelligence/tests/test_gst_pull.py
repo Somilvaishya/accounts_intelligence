@@ -55,6 +55,8 @@ class PullCase(GSTTestCase):
 			"api1": stack.enter_context(patch(f"{RETURNS}.GSTR1API")),
 		}
 		m["api3b"].return_value.get_data.return_value = retsum_data or retsum(oth=(0, 0, 0, 0))
+		# GSTN's auto-populated GSTR-3B of the open period (P1-6): asked with the same class, an empty answer here
+		m["api3b"].return_value.get_itc_liab_data.return_value = {}
 		return stack, m
 
 
@@ -92,7 +94,8 @@ class TestPull(PullCase):
 		self.assertIn("112026", requested)  # due after 14 December
 		m["ims_reco"].assert_called_once()
 		m["pr_reco"].assert_called_once()
-		m["api3b"].assert_called_once_with(company_gstin=COMPANY_GSTIN, return_period="102026")
+		m["api3b"].assert_any_call(company_gstin=COMPANY_GSTIN, return_period="102026")
+		m["api3b"].return_value.get_data.assert_called_once_with()  # RETSUM of the filed period only
 		self.assertEqual(
 			frappe.db.get_value("Accounts Intelligence GST Period", f"{COMPANY_GSTIN}-102026", "status"),
 			"Tied",
@@ -118,7 +121,7 @@ class TestPull(PullCase):
 			tieout.reopen(COMPANY_GSTIN, "102026")
 			frappe.db.set_value("Accounts Intelligence GST Period", name, "last_fetch", None)
 			pull.pull(COMPANY_GSTIN, today="2026-12-20")
-		self.assertEqual(m["api3b"].call_count, 2)  # fetched again
+		self.assertEqual(m["api3b"].return_value.get_data.call_count, 2)  # fetched again
 		self.assertEqual(
 			frappe.db.get_value("Accounts Intelligence GST Period", name, ["status", "locked"]), ("Reopened", 0)
 		)
@@ -253,7 +256,7 @@ class TestPull(PullCase):
 		with stack:
 			pull.pull(COMPANY_GSTIN, today="2026-12-20")
 			pull.pull(COMPANY_GSTIN, today="2026-12-20")
-		self.assertEqual(m["api3b"].call_count, 1)
+		self.assertEqual(m["api3b"].return_value.get_data.call_count, 1)
 
 	def test_regenerate_is_polled_by_the_scheduler(self):
 		"""Review M2-M5 #8: regeneration can take long; it is followed by a job, not a sleeping request."""

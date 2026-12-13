@@ -53,6 +53,6 @@ def issue(code, gstin, period, message, action, **kwargs) -> dict:
 
 def issue_sources() -> list:
 	"""The liability area's issue sources, each (gstin=None) -> [issue]."""
-	from accounts_intelligence.gst.liability import gstr3b, ledger, rcm, roles
+	from accounts_intelligence.gst.liability import autoliab, gstr3b, ledger, rcm, roles
 
-	return [gstr3b.issues, rcm.issues, ledger.issues, roles.issues]
+	return [gstr3b.issues, rcm.issues, ledger.issues, roles.issues, autoliab.issues]

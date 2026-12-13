@@ -1569,10 +1569,43 @@ def prepare_paths(d: dict) -> list[str]:
 
 
 def mark_prepare(result: dict) -> dict:
-	"""api.gstr3b_prepare: "drill" keyed by the line's path in the response (3.1.a, 4.A.OTH, 6.1.itc_use.igst...)."""
+	"""api.gstr3b_prepare: "drill" keyed by the line's path in the response (3.1.a, 4.A.OTH, 6.1.itc_use.igst...); each
+	table of GSTN's auto-populated GSTR-3B (gstn) its books and GSTN side."""
 	gstin, period = result["gstin"], result["period"]
 	result["drill"] = {path: drill("3b.prepare", gstin, period, path=path) for path in prepare_paths(result)}
+	for table, value in ((result.get("gstn") or {}).get("tables") or {}).items():
+		value["drill"] = {side: drill("3b.autoliab", gstin, period, table=table, side=side)
+						  for side in ("books", "gstn") if value.get(side) is not None}  # fmt: skip
 	return result
+
+
+@figure("3b.autoliab", "GSTR-3B to file against GSTN's auto-populated GSTR-3B", PORTAL)
+def gstr3b_autoliab(ask):
+	"""A table of GSTN's auto-populated GSTR-3B against the books' to file (liability/autoliab.py, P1-6): side books, the
+	books' documents (India Compliance's report invoice by invoice; the register's bills of a 4(A) row); side gstn, GSTN's
+	figure — the portal gives figures, not documents: the books' documents and GSTN's figure less the books."""
+	from accounts_intelligence.gst.liability import autoliab
+
+	table, side = ask.args.get("table"), ask.args.get("side") or "gstn"
+	if table not in autoliab.TABLES or side not in ("books", "gstn"):
+		frappe.throw(_("{0} is not a table of GSTN's auto-populated GSTR-3B.").format(table))
+	tables, _checked_on, _stored = _books_part(ask, ask.gstin, ask.period)
+	result = autoliab.comparison(ask.gstin, ask.period, tables)
+	if result is None:
+		frappe.throw(_("GSTN's auto-populated GSTR-3B {0} of {1} is not fetched.").format(ask.period, ask.gstin))
+	value = result["tables"][table]
+	books = _need(value["books"], f"{autoliab.label(table)} of the books")
+	if table in autoliab.ITC:
+		docs = register_rows(ask.gstin, ask.period, f"4A:{autoliab.ROW_4A[table]}")
+	else:
+		docs, _raw = table_rows(ask, ask.gstin, ask.period, DOC_TABLES[table], _keys(books))
+	title = f"GSTR-3B to file: {autoliab.label(table)} — " + ("books" if side == "books" else "GSTN's auto-populated")
+	if side == "books":
+		return {"total": books, "rows": docs, "title": title}
+	gstn = _need(value["gstn"], f"{autoliab.label(table)} of GSTN's auto-populated GSTR-3B")
+	return {"total": gstn, "rows": docs, "title": title,
+			"reconcile": [line(f"GSTN's auto-populated figure less the books: {NOT_EXPLAINED}", plus(gstn, books, -1),
+							   kind=DIFFERENCE)]}  # fmt: skip
 
 
 def mark_table4(result: dict) -> dict:

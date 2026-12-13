@@ -14,7 +14,7 @@ from accounts_intelligence.tests.test_gst_gstr3b import NOV, PERIOD, LiabilityCa
 from accounts_intelligence.tests.test_gst_retsum import fixture as retsum_fixture
 from accounts_intelligence.tests.test_gst_retsum import heads
 
-PREPARE_KEYS = {"gstin", "period", "3.1", "3.1.1", "3.2", "4", "5", "6.1", "notes", "warnings", "drill"}  # drill: round 4
+PREPARE_KEYS = {"gstin", "period", "3.1", "3.1.1", "3.2", "4", "5", "6.1", "notes", "warnings", "drill", "gstn"}  # drill: round 4; gstn: P1-6
 
 
 class TestUseCredit(LiabilityCase):

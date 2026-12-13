@@ -1141,6 +1141,8 @@ def prepare(gstin: str, period: str, with_warnings: bool = False) -> dict:
 	"""The figures to file for the GSTIN's GSTR-3B of period: 3.1, 3.1.1, 3.2 and 5 from the books (India
 	Compliance's report by posting date), Table 4 from the claim register, 6.1 from them; with_warnings: what the
 	return would leave out (warnings)."""
+	from accounts_intelligence.gst.liability import autoliab
+
 	if not periods.is_valid(period):
 		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
 	period = periods.return_period(gstin, period)
@@ -1200,5 +1202,7 @@ def prepare(gstin: str, period: str, with_warnings: bool = False) -> dict:
 			"cash": {"other": cash, "rcm": dict(liability["rcm"])},
 		},
 		"notes": notes,
+		# GSTN's auto-populated GSTR-3B of the period against these figures (P1-6), when fetched
+		"gstn": autoliab.comparison(gstin, period, figures),
 		**({"warnings": warnings(gstin, period)} if with_warnings else {}),
 	}

@@ -11,7 +11,9 @@ and, only with a portal session valid for at least ten more minutes:
 	             (gst/other/gstr2a.py)
 	reconcile    India Compliance's IMS and purchase reconcilers (its own nightly job does not reconcile), only after a
 	             download step ran (or a forced pull)
-	GSTR-3B      filed figures (RETSUM) of every filed period not yet tied out, at most once a day each
+	GSTR-3B      filed figures (RETSUM) of every filed period not yet tied out, at most once a day each; and GSTN's
+	             auto-populated GSTR-3B (AUTOLIAB) of the open period while it is not filed, at most once in six hours,
+	             compared with the books' (P1-6, gst/liability/autoliab.py)
 	GSTR-1       with "Download GSTR-1 filed data" on and India Compliance's GSTR-1 API on for the GSTIN: the filed
 	             data of every filed GSTR-1 from the start period not downloaded yet, at most once a day each,
 	             then the period's books are compared with it again (gst/sales/gstr1.py); with it, and for a period
@@ -127,6 +129,10 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 		step("reconcile 2b", _reconcile_2b, company, gstin, periods.to_date(gst.start_period()), today)
 	for period in _filed_to_fetch(gstin):
 		step(f"gstr3b {period}", _fetch_filed, gstin, period, tried=_tried_filed)
+	from accounts_intelligence.gst.liability import autoliab
+
+	for period in autoliab.to_fetch(gstin, today):
+		step(f"gstr3b auto-populated {period}", autoliab.fetch, gstin, period, tried=autoliab.tried)
 	if cint(frappe.db.get_single_value(gst.SETTINGS, "gst_download_gstr1")) and _gstr1_api_enabled(gstin):
 		for period in _gstr1_to_fetch(gstin):
 			step(f"gstr1 {period}", _fetch_gstr1, gstin, period, tried=_tried_gstr1)
