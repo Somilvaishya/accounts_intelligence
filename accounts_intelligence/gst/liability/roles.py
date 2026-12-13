@@ -12,7 +12,8 @@ Each line, per head (or on the total when one of its accounts holds every head, 
 	tax_payable         the Tax payable accounts credited, net, by the GSTIN's set-off journal entries (those that
 	                    also touch an Input, Output, credit ledger or unclaimed account: a payment from the bank or the
 	                    cash ledger does not) dated after the previous return's cut-off up to this one's, against 6.1
-	                    tax paid in cash other than reverse charge (the liability less the credit used, as filed)      L10
+	                    tax paid in cash other than reverse charge (6.1's cash paid less the reverse-charge liability,
+	                    as filed: a month that adjusts a negative liability pays less than its liability less credit) L10
 	negative_liability  the Negative liability accounts' closing; the negative liability carried is not read from
 	                    the filed return (6.1's adjustment column, audit P1-1): shown, never compared
 	suspense            the Mismatch suspense accounts' closing against nil                                          L11
@@ -24,8 +25,9 @@ takes in the next period's entries: state "na"). A line is "not known" (never ni
 filed figure or the credit ledger's opening cannot be had. A difference of the tolerance or more on a head (on the
 total for a total-only line) is "differs".
 
-Issues (amber, section "earlier"): the balances (L8, L9, L11) at the latest period compared, when it differs (a
-balance carries: the latest is what to fix; the message names the first period it differed in); L10 per period.
+Issues (amber, section "earlier"), one per line: at the latest period compared, when it differs (a balance carries,
+and tax payable's latest period is the one to fix; the message names the first period of the run it differs in): L8,
+L9, L11 and L10 alike.
 statement (GET) serves the lines with a "drill" per figure (breakup figures roles.books, roles.unclaimed,
 roles.payable and ledger.closing). Nothing here writes.
 """
@@ -147,13 +149,14 @@ def cut_off(gstin: str, period: str):
 
 
 def _cash_other(filed: dict | None) -> dict | None:
-	"""6.1 tax paid in cash other than reverse charge, per head: the liability filed less the credit used for it."""
+	"""6.1 tax paid in cash other than reverse charge, per head: the tax 6.1 paid in cash less the reverse-charge
+	liability (paid in cash only). Not the liability less the credit used: a month that sets a negative liability off
+	against its tax pays less cash than that, and the books credit tax payable with what was paid."""
 	payment = (filed or {}).get("6.1")
 	if payment is None:
 		return None
-	other = payment["liability"]["other"]
-	used = {h: flt(sum(flt(payment["itc"][credit][h]) for credit in HEADS), 2) for h in HEADS}
-	return {h: flt(flt(other.get(h)) - used[h], 2) for h in HEADS}
+	cash, rcm = payment["cash"]["tax"], payment["liability"]["rcm"]
+	return {h: flt(flt(cash.get(h)) - flt(rcm.get(h)), 2) for h in HEADS}
 
 
 def _line(key: str, heads_of: dict, books: dict | None = None, expected: dict | None = None, state=None,
@@ -313,9 +316,12 @@ def _issue(gstin, period, line, names, first=None) -> dict:
 
 
 def gstin_issues(gstin: str, names: set) -> list[dict]:
+	"""Each line's issue at the latest period compared, when it differs there, naming the first period of the run it
+	differs in: the balances (L8, L9, L11), which carry, and tax payable (L10), whose latest period is the one to fix —
+	one issue per line, never one per period (a mapping made in one click would otherwise raise every period at once)."""
 	found = build(gstin)
 	out = []
-	for key in BALANCES:
+	for key in (*BALANCES, PAYABLE):
 		compared = [(row["period"], line) for row in found["rows"] for line in row["lines"]
 					if line["key"] == key and line["state"] in (TIES, DIFFERS)]  # fmt: skip
 		if compared and compared[-1][1]["state"] == DIFFERS:
@@ -325,10 +331,6 @@ def gstin_issues(gstin: str, names: set) -> list[dict]:
 					break
 				first = p
 			out.append(_issue(gstin, compared[-1][0], compared[-1][1], names, first))
-	for row in found["rows"]:
-		for line in row["lines"]:
-			if line["key"] == PAYABLE and line["state"] == DIFFERS:
-				out.append(_issue(gstin, row["period"], line, names))
 	return out
 
 

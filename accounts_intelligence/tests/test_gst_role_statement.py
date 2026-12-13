@@ -18,10 +18,16 @@ OCT, NOV = "102026", "112026"
 LIABILITIES = "Duties and Taxes - _TIRC"
 
 
-def paid(liability=(0, 0, 0, 0), used=None):
-	"""A filed return whose 6.1 has the liability other than reverse charge and the credit used (GSTN keys)."""
+def paid(liability=(0, 0, 0, 0), used=None, cash=None):
+	"""A filed return whose 6.1 has the liability other than reverse charge, the credit used (GSTN keys) and the tax paid
+	in cash (by default the liability less the credit used; less when a negative liability was adjusted)."""
 	data = filed(oth=(0, 100, 100, 0), used=used)
 	data["tx_pmt"]["tx_py"][0].update(dict(zip(("iamt", "camt", "samt", "csamt"), liability, strict=True)))
+	if cash is None:
+		cash = list(liability)
+		for key, value in (used or {}).items():
+			cash[{"i": 0, "c": 1, "s": 2, "cs": 3}[key.split("_")[0]]] -= value
+	data["tx_pmt"]["pdcash"][0].update(dict(zip(("ipd", "cpd", "spd", "cspd"), cash, strict=True)))
 	return data
 
 
@@ -65,11 +71,11 @@ class RoleStatementCase(LiabilityCase):
 	def codes(self, code):
 		return [i for i in roles.issues(COMPANY_GSTIN) if i["code"] == code]
 
-	def october(self, used=None, liability=(0, 50, 50, 0)):
+	def october(self, used=None, liability=(0, 50, 50, 0), cash=None):
 		"""October filed on 20 November: 4(C) CGST / SGST 100 in, 6.1 liability 50 / 50 of which credit used 30 / 30."""
 		ledger.set_opening(COMPANY_GSTIN, heads(0, 0, 0))
 		self.file_3b(OCT, filing_date="2026-11-20")
-		self.store(paid(liability, used or {"c_pdc": 30, "s_pds": 30}), OCT)
+		self.store(paid(liability, used or {"c_pdc": 30, "s_pds": 30}, cash), OCT)
 
 	def standard_books(self, m, cash=20):
 		"""The standard flow: the claim into the credit ledger, the set-off on the filing day (credit and cash), the cash
@@ -140,6 +146,44 @@ class TestRoleStatement(RoleStatementCase):
 		[item] = self.codes("L10")
 		self.assertEqual((item["period"], item["amounts"]["cgst"]), (OCT, 5))
 		self.assertEqual(payable["window"]["until"], "2026-11-20")
+
+	def november(self, m, cash):
+		"""November filed on 10 December, 6.1 as October's; the set-off credits cash to tax payable that day."""
+		self.file_3b(NOV, filing_date="2026-12-10")
+		self.store(paid((0, 50, 50, 0), {"c_pdc": 30, "s_pds": 30}), NOV)
+		pay_c, pay_s = m[(account_roles.TAX_PAYABLE, "CGST")], m[(account_roles.TAX_PAYABLE, "SGST")]
+		self.journal("2026-12-10", [(self.ic("Output", "cgst"), cash, 0), (self.ic("Output", "sgst"), cash, 0),
+									(pay_c, 0, cash), (pay_s, 0, cash)])  # fmt: skip
+
+	def test_tax_payable_is_judged_at_the_latest_period_only(self):
+		"""L10 as L8: one issue, at the latest period compared, naming the first period of the run it differs in — not
+		one per period (20 periods x 9 GSTINs of amber at once after one-click mapping)."""
+		m = self.map()
+		self.october()
+		self.standard_books(m, cash=15)
+		self.november(m, cash=15)
+		self.assertEqual(self.lines(NOV)[roles.PAYABLE]["state"], "differs")
+		[item] = self.codes("L10")
+		self.assertEqual((item["period"], item["amounts"]["cgst"]), (NOV, 5))
+		self.assertIn("since GSTR-3B 102026", item["message"])
+
+	def test_a_later_period_that_ties_leaves_no_l10(self):
+		m = self.map()
+		self.october()
+		self.standard_books(m, cash=15)  # October differs
+		self.november(m, cash=20)  # November ties
+		self.assertEqual(self.codes("L10"), [])
+
+	def test_cash_expected_is_6_1_cash_less_reverse_charge(self):
+		"""A month that set a negative liability off against the tax: 6.1 paid 10 / 10 in cash on a liability of 50 / 50
+		with 30 / 30 of credit. The cash the set-off credits to tax payable is 6.1's cash less the reverse charge (10),
+		not the liability less the credit (20)."""
+		m = self.map()
+		self.october(cash=(0, 10, 10, 0))
+		self.standard_books(m, cash=10)
+		payable = self.lines()[roles.PAYABLE]
+		self.assertEqual((payable["expected"], payable["state"]), (heads(0, 10, 10), "ties"))
+		self.assertEqual(self.codes("L10"), [])
 
 	def test_suspense_not_nil_is_l11_on_the_total(self):
 		m = self.map()
