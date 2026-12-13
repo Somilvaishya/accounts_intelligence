@@ -675,3 +675,65 @@ class TestBackInGst(TdsTcsCase):
 		self.assertEqual(frappe.db.count("DocField", {"parent": gst.SETTINGS}), fields)
 		self.assertIn("accounts_intelligence.patches.remove_gst_tds_tcs",
 					  frappe.get_file_items(frappe.get_app_path("accounts_intelligence", "patches.txt")))  # fmt: skip
+
+
+class TestRestoreRows(TdsTcsCase):
+	"""patches/restore_gst_tds_tcs_accounts: a site that ran the old removal (12 December) lost its GST TDS / TCS
+	receivable rows; the retired patch does not bring them back. The new one, when the table is empty, rebuilds the rows
+	from the settings' Versions (each save's added / changed / removed rows, replayed in order: the latest state they
+	held), keeps only accounts that still exist, are ledgers and belong to the company, and changes nothing else."""
+
+	def version(self, **data):
+		return frappe.get_doc({"doctype": "Version", "ref_doctype": gst.SETTINGS, "docname": gst.SETTINGS,
+							   "data": frappe.as_json({"changed": [], "added": [], "removed": [], "row_changed": [],
+													   **data})}).insert(ignore_permissions=True)  # fmt: skip
+
+	def saved(self, name, kind, account_name, head=None, idx=1):
+		return ["gst_tds_tcs_accounts", {"name": name, "idx": idx, "kind": kind, "account": account_name,
+										 "tax_head": head, "parent": gst.SETTINGS, "parentfield": "gst_tds_tcs_accounts",
+										 "doctype": CHILD}]  # fmt: skip
+
+	def rows(self):
+		return [(r.kind, r.account, r.tax_head or None) for r in frappe.get_all(
+			CHILD, filters={"parent": gst.SETTINGS}, fields=["kind", "account", "tax_head"], order_by="idx")]  # fmt: skip
+
+	def test_rows_come_back_from_the_versions_once(self):
+		from accounts_intelligence.patches import restore_gst_tds_tcs_accounts as restore
+
+		frappe.db.delete("Version", {"ref_doctype": gst.SETTINGS})
+		cgst, sgst, tcs = account("GST TDS CGST Receivable"), account("GST TDS SGST Receivable"), account("GST TCS Receivable")
+		other = frappe.db.get_value("Account", {"company": ["!=", COMPANY], "is_group": 0}, "name")
+		self.version(added=[self.saved("r1", "TDS", cgst, "IGST", 1), self.saved("r2", "TDS", sgst, "SGST", 2),
+							self.saved("r3", "TCS", tcs, None, 3), self.saved("r4", "TDS", other, None, 4),
+							self.saved("r5", "TCS", "Deleted Receivable - _TIRC", None, 5),
+							["gst_account_roles", {"gstin": COMPANY_GSTIN, "role": "Interest", "account": cgst}]])  # fmt: skip
+		self.version(row_changed=[["gst_tds_tcs_accounts", 0, "r1", [["tax_head", "IGST", "CGST"]]]])
+		self.version(added=[self.saved("r6", "TCS", account("GST TCS Old"), None, 6)],
+					 removed=[self.saved("r6", "TCS", account("GST TCS Old"), None, 6)])  # fmt: skip
+		self.assertEqual(self.rows(), [])
+		singles = frappe.db.sql("select field, value from `tabSingles` where doctype = %s order by field", gst.SETTINGS)
+		roles = frappe.db.count("Accounts Intelligence GST Account Role")
+		restore.execute()
+		self.assertEqual(self.rows(), [("TDS", cgst, "CGST"), ("TDS", sgst, "SGST"), ("TCS", tcs, None)])
+		restore.execute()  # once: the table is no longer empty
+		self.assertEqual(len(self.rows()), 3)
+		self.assertEqual(frappe.db.sql("select field, value from `tabSingles` where doctype = %s order by field",
+									   gst.SETTINGS), singles)  # fmt: skip
+		self.assertEqual(frappe.db.count("Accounts Intelligence GST Account Role"), roles)
+		self.assertIn("accounts_intelligence.patches.restore_gst_tds_tcs_accounts",
+					  frappe.get_file_items(frappe.get_app_path("accounts_intelligence", "patches.txt")))  # fmt: skip
+
+	def test_a_table_with_rows_or_rows_removed_on_purpose_is_left_alone(self):
+		from accounts_intelligence.patches import restore_gst_tds_tcs_accounts as restore
+
+		frappe.db.delete("Version", {"ref_doctype": gst.SETTINGS})
+		cgst = account("GST TDS CGST Receivable")
+		self.version(added=[self.saved("r1", "TDS", cgst, "CGST")])
+		self.version(removed=[self.saved("r1", "TDS", cgst, "CGST")])  # taken out in the form: stays out
+		restore.execute()
+		self.assertEqual(self.rows(), [])
+		frappe.db.delete("Version", {"ref_doctype": gst.SETTINGS})
+		self.version(added=[self.saved("r1", "TDS", cgst, "CGST")])
+		self.set_account("TCS", "GST TCS Receivable")  # set again by hand already
+		restore.execute()
+		self.assertEqual(self.rows(), [("TCS", account("GST TCS Receivable"), None)])
