@@ -7,8 +7,8 @@ register correction          both of the above (apply_fix)
 
 Every GET a GST page loads is served cache-first (gst/fresh.py, @fresh.cached: its check runs before the cache is
 read; refresh=1 works it out now), but bill_detail, match_candidates and fix_suggestion (one record or period, read
-just before a write), dashboard_boot (the user's own rights), regenerate_2b_check (the portal session runs out by the
-minute) and the CSV downloads, which are worked out live. A cached
+just before a write), dashboard_boot (the user's own rights), gstin_setup (read right after an address is fixed),
+regenerate_2b_check (the portal session runs out by the minute) and the CSV downloads, which are worked out live. A cached
 answer whose figures a confirmation shows right before a write takes live=1 (@fresh.cached(live=True): worked out in
 the request, never stored): table4 (Claim all ready), ims_rows (the IMS upload's waiting count), reversals and rule42
 (a reversal's or a reclaim's amount), gstr3b_periods (the open periods a reversal may be posted in) and credit_ledger
@@ -805,6 +805,19 @@ def set_filed_tables(gstin: str, period: str, tables: str | dict) -> dict:
 		message=f"Filed tables entered by hand: {', '.join(sorted(values))}",
 	)  # fmt: skip
 	return row
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
+def itc_bridge(gstin: str, period: str) -> dict:
+	"""ITC of the bills posted in the period against ITC claimed in its GSTR-3B, line by line to a nil difference
+	(gst/bridge.py): {gstin, period, by_posting, by_claim, lines: [{key, label, sign, heads, drill}], difference, drill}."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst import bridge
+
+	return bridge.work_out(gstin, period)
 
 
 # ── reversals: Rules 37, 37A, 42 / 43 and 17(5) (gst/reversal/) ─────────────

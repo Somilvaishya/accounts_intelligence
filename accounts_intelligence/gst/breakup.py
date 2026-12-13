@@ -1391,6 +1391,14 @@ def recon_line(ask):
 	return recon.figure(ask)
 
 
+@figure("itc_bridge.line", "ITC by posting month and by claim", REGISTER)
+def itc_bridge_line(ask):
+	"""A line of the ITC bridge (line in extra; "by_posting" for its start): bridge.figure."""
+	from accounts_intelligence.gst import bridge
+
+	return bridge.figure(ask)
+
+
 # ── drill entries on the pages' responses ───────────────────────────────────
 
 
