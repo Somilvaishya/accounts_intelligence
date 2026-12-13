@@ -21,13 +21,21 @@ unit's turnover of the previous year; GSTR-6 by the 13th); cross-charge is no lo
 at the receiving GSTIN that belongs to the others is excess credit there (s.73 / 74, interest s.50) and lost to them.
 	I3 amber    a submitted Purchase Invoice posted from 1-4-2025 (and the start period) at a regular GSTIN of a company
 	            with more than one regular GSTIN, with credit on service lines (not a stock item, not a fixed asset, not
-	            ineligible; the supplier not one of the company's own GSTINs) that are common services: by their SAC
-	            (COMMON_SACS: legal / accounting / audit, management and IT consulting and IT services, advertising,
-	            market research, software licences — each in India Compliance's GST HSN Code list), by their words
-	            (COMMON_WORDS in the item name or expense account), or because the bill's service lines are split over
-	            more than one cost centre (its cost shared). Rent is not a common service by its SAC (every unit pays its
-	            own): only by words or a split. Amber: each bill is checked and, where it serves only its GSTIN,
-	            explained. Which unit a cost centre belongs to is not mapped, so a split is a signal, not proof.
+	            ineligible; the supplier not one of the company's own GSTINs) that are a common service:
+	            (a) a line of an ISD-able SAC (COMMON_SACS: legal / accounting / audit, management and IT consulting and
+	                IT services, advertising, market research, software licences — each in India Compliance's GST HSN
+	                Code list) booked to a cost centre the company's data places at another of its GSTINs and not at
+	                this one (centre_gstins: its name gives that GSTIN's state or a city of its addresses, or the GSTIN
+	                itself; a cost centre placed nowhere is not judged, and two-letter state codes never place one:
+	                "HR" is a department as often as Haryana); or
+	            (b) the bill says so (COMMON_WORDS in its remarks or a service line's item name or description: "common
+	                to all", "shared services", "all branches"...; "common area" is the building's, not the units').
+	            Never by an expense account's name (ERPNext's own "Legal Expenses" takes every professional bill), never
+	            by "head office" (the head office's own rent at its own GSTIN), never because a bill is split over cost
+	            centres (more than one cost centre is not more than one GSTIN). Rent is not ISD-able by its SAC (every
+	            unit pays its own): only by (b). The other units' share is not known: the issue carries no amount
+	            (amount_known false; the lines' ITC in itc, as context) and Needs you's law-check total leaves it out.
+	            Amber: each bill is checked and, where it serves only its GSTIN, explained.
 setup_item  the company has more than one regular GSTIN and no ISD registration: one setup line (key
 	        "isd_registration"), on the ISD page (view "setup") for the setup checklist to list.
 view        also "registrations" — the ISD rows of gstins.setup and every GSTIN of the PAN not counted, each with why
@@ -60,9 +68,13 @@ COMMON_SACS = (
 	("99837", "market research"),
 	("997331", "a software licence"),
 )
-# words of a service line's item name or expense account that name a common service (whole words, any case)
-COMMON_WORDS = ("audit", "auditor", "auditors", "legal", "consultancy", "consulting", "software", "advertisement",
-				"advertisements", "advertising", "head office", "corporate office", "ho rent")  # fmt: skip
+# words on a bill that say its service is shared by the units (its remarks, a service line's item name or description;
+# never an account's name): whole words or phrases, any case, punctuation read as spaces. "common area" (a building's)
+# is not one.
+COMMON_WORDS = re.compile(
+	r"\b(common (?!area)(to all|for all|services?|expenses?|costs?|charges)|shared (services?|costs?|expenses?|charges)"
+	r"|cost shar(e|ing)|all (branches|units|locations|offices|sites|plants|gstins|registrations|states))\b"
+)
 
 
 def isd_gstins() -> list[str]:
@@ -237,9 +249,31 @@ def section_20_from() -> datetime.date:
 	return max(SECTION_20_FROM, getdate(periods.to_date(gst.start_period())))
 
 
-def _words(text) -> str | None:
-	text = " " + " ".join(re.sub(r"[^0-9a-z]+", " ", (text or "").lower()).split()) + " "
-	return next((w for w in COMMON_WORDS if f" {w} " in text), None)
+def _words(*texts) -> str | None:
+	"""The first phrase of COMMON_WORDS in the texts, else None."""
+	for text in texts:
+		found = COMMON_WORDS.search(" ".join(re.sub(r"[^0-9a-z]+", " ", (text or "").lower()).split()))
+		if found:
+			return found.group(0)
+	return None
+
+
+def centre_gstins(company: str, regular: list[str]) -> dict[str, set]:
+	"""{cost centre: the GSTINs of the company its name places it at}: a regular GSTIN whose state, or a city of whose
+	addresses, its name gives (account_roles.places' names, without the two-letter codes), or the GSTIN written in it.
+	A cost centre placed nowhere is left out: which unit it serves is not known."""
+	from accounts_intelligence.gst import account_roles
+
+	found_places = [{**p, "abbrs": set()} for p in account_roles.places(company, regular)]
+	out = {}
+	for centre in frappe.get_all("Cost Center", filters={"company": company, "is_group": 0},
+								 fields=["name", "cost_center_name"]):  # fmt: skip
+		label = centre.cost_center_name or centre.name
+		gstins = set(account_roles._placed(label, found_places))
+		gstins |= {g for g in regular if g in (label or "").upper()}
+		if gstins:
+			out[centre.name] = gstins
+	return out
 
 
 def common_services(gstins) -> list[dict]:
@@ -253,7 +287,7 @@ def common_services(gstins) -> list[dict]:
 	lines = frappe.db.sql(
 		"""
 		select pi.name, pi.posting_date, pi.bill_no, pi.supplier_name, pi.supplier_gstin, pi.company_gstin,
-			pi.ai_itc_status, pi.ai_itc_claimed_in, item.gst_hsn_code, item.item_name, item.expense_account,
+			pi.ai_itc_status, pi.ai_itc_claimed_in, pi.remarks, item.gst_hsn_code, item.item_name, item.description,
 			item.cost_center, item.igst_amount as igst, item.cgst_amount as cgst, item.sgst_amount as sgst,
 			ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0) as cess
 		from `tabPurchase Invoice` pi
@@ -271,38 +305,38 @@ def common_services(gstins) -> list[dict]:
 		 "pan": pan},
 		as_dict=True,
 	)  # fmt: skip
+	placed = centre_gstins(company, regular) if lines else {}
 	bills = {}
 	for line in lines:
 		if not any(abs(flt(line[h])) >= 0.005 for h in HEADS):
 			continue
-		bill = bills.setdefault(line.name, {"line": line, "reasons": [], "amounts": zero(), "centres": set(),
-											"services": zero()})  # fmt: skip
-		code = (line.gst_hsn_code or "").strip()
-		reason = next((what for prefix, what in COMMON_SACS if code.startswith(prefix)), None)
-		word = None if reason else _words(line.item_name) or _words(line.expense_account)
-		if reason or word:
-			what = reason or f'"{word}" (the line\'s words)'
-			if what not in bill["reasons"]:
-				bill["reasons"].append(what)
-			add(bill["amounts"], heads(line))
-		if line.cost_center:
-			bill["centres"].add(line.cost_center)
+		bill = bills.setdefault(line.name, {"line": line, "reasons": [], "services": zero(), "words": None})
 		add(bill["services"], heads(line))
+		code = (line.gst_hsn_code or "").strip()
+		what = next((what for prefix, what in COMMON_SACS if code.startswith(prefix)), None)
+		others = sorted(placed.get(line.cost_center) or ())
+		if what and others and line.company_gstin not in others:
+			reason = f"{what} (SAC {code}) booked to cost centre {line.cost_center}, of {', '.join(others)}"
+			if reason not in bill["reasons"]:
+				bill["reasons"].append(reason)
+		bill["words"] = bill["words"] or _words(line.item_name, line.description)
 	isd = gst.isd_gstins(company)
 	others = len(regular) - 1
 	out = []
 	for name, bill in bills.items():
-		line, amounts = bill["line"], bill["amounts"]
-		if len(bill["centres"]) > 1:
-			bill["reasons"].append(f"service lines split over cost centres {', '.join(sorted(bill['centres']))}")
-			amounts = bill["services"]
-		if not bill["reasons"]:
+		line = bill["line"]
+		words = bill["words"] or _words(line.remarks)
+		reasons = list(bill["reasons"])
+		if words:
+			reasons.append(f'"{words}" on the bill')
+		if not reasons:
 			continue
 		period = line.ai_itc_claimed_in if line.ai_itc_status == gst.STATUS_CLAIMED else periods.period_of(line.posting_date)
 		message = (
 			f"{line.bill_no or name} of {line.supplier_name or line.supplier_gstin or 'the supplier'}: "
-			f"{'; '.join(bill['reasons'])} — ITC {heads_text(amounts)} taken at {line.company_gstin}. From 1 April 2025 "
-			f"input services received for the company's other registrations ({others} other regular GSTIN"
+			f"{'; '.join(reasons)} — a service for the company's other registrations, taken at {line.company_gstin} "
+			f"(ITC on its service lines {heads_text(bill['services'])}; the other units' share is not known). From 1 "
+			f"April 2025 input services received for the company's other registrations ({others} other regular GSTIN"
 			f"{'s' if others != 1 else ''}, distinct persons under section 25(4)) must come through an Input Service "
 			"Distributor (section 20 as substituted by the Finance Act, 2024; rule 39): credit kept here that belongs "
 			"to them is excess credit here (sections 73 / 74, interest under section 50), and they lose it."
@@ -323,7 +357,8 @@ def common_services(gstins) -> list[dict]:
 			)
 		out.append(issue(
 			"I3", line.company_gstin, period, message, action, ISD, severity="amber", section="current",
-			reference_doctype="Purchase Invoice", reference_name=name, document=line.bill_no or name, amounts=amounts,
+			reference_doctype="Purchase Invoice", reference_name=name, document=line.bill_no or name, amounts=None,
+			amount_known=False, itc=heads(bill["services"]),
 		))  # fmt: skip
 	return out
 

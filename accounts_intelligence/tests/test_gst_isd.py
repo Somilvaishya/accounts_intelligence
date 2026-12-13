@@ -157,9 +157,10 @@ class TestIsd(GSTTestCase):
 class TestSection20(GSTTestCase):
 	"""I3 (audit 2026-12-13, section 4): from 1-4-2025 input services received for the company's other registrations
 	(distinct persons, s.25(4)) come through an ISD (section 20 as substituted by the Finance Act, 2024; rule 39). A bill
-	at a regular GSTIN of a company with more than one is a common service by its SAC (legal / accounting / audit,
-	management and IT consulting, advertising, market research, software licences), by its line's words (audit, legal,
-	consultancy, software, advertising, head office ...), or when its service lines are split over cost centres; amber.
+	at a regular GSTIN of a company with more than one is a common service when an ISD-able SAC line (legal / accounting
+	/ audit, management and IT consulting, advertising, market research, software licences) is booked to a cost centre
+	the company's data places at another GSTIN, or when the bill says it is shared (common to all, shared services, all
+	branches); amber, the other units' share not known. No generic account name, no split over cost centres alone.
 	The company with several GSTINs and no ISD registration is one setup line; the ISD page says why an ISD GSTIN is not
 	counted."""
 
@@ -185,53 +186,106 @@ class TestSection20(GSTTestCase):
 	def common(self, gstin=None):
 		return {i["reference_name"]: i for i in isd.issues(gstin, TODAY) if i["code"] == "I3"}
 
-	def test_common_services_at_a_regular_gstin_are_i3(self):
-		flagged = {hsn: self.service(hsn) for hsn in ("998221", "998212", "998311", "998314", "998361", "998371", "997331")}
-		by_words = self.service("", item_name="Statutory audit fee FY 2025-26")
-		freight = self.service("996511", item_name="Freight inward")
-		rent = self.service("997212", item_name="Godown rent")
-		goods = self.service("39269099", item_name="Plastic parts")
-		stock = self.service("998314", item_code="_Test Trading Goods 1")  # a stock item is not a service received
-		blocked = self.service("998221", is_ineligible_for_itc=1)
-		own = self.service("998311", supplier_gstin=self.OWN_OTHER)  # a cross-charge of the company's own GSTIN
-		found = self.common()
-		self.assertEqual({hsn for hsn, b in flagged.items() if b.name in found}, set(flagged))
-		self.assertIn(by_words.name, found)
-		for bill in (freight, rent, goods, stock, blocked, own):
-			self.assertNotIn(bill.name, found)
-		item = found[flagged["998221"].name]
-		self.assertEqual((item["severity"], item["area"], item["gstin"]), ("amber", "isd", COMPANY_GSTIN))
-		self.assertEqual(item["amounts"]["cgst"], 900)
-		self.assertIn("section 20", item["message"])
-		self.assertIn("1 April 2025", item["message"])
-		self.assertIn("audit", item["message"])
-		self.assertIn(ISD_GSTIN, item["action"])
-		self.assertIn("GSTR-6", item["action"])
-		self.assertEqual({i["gstin"] for i in self.common(COMPANY_GSTIN).values()}, {COMPANY_GSTIN})
-		self.assertIn("I3", law.LAW_CODES)  # Needs you counts it with the law checks
-
-	def test_service_lines_split_over_cost_centres(self):
-		from india_compliance.gst_india.utils.tests import create_purchase_invoice
-
+	def centre(self, name):
+		"""A leaf cost centre of the test company, made once."""
 		abbr = frappe.get_cached_value("Company", COMPANY, "abbr")
-		branch = f"AI Test Branch - {abbr}"
-		if not frappe.db.exists("Cost Center", branch):
-			frappe.get_doc({"doctype": "Cost Center", "cost_center_name": "AI Test Branch", "company": COMPANY,
+		full = f"{name} - {abbr}"
+		if not frappe.db.exists("Cost Center", full):
+			frappe.get_doc({"doctype": "Cost Center", "cost_center_name": name, "company": COMPANY,
 							"parent_cost_center": frappe.db.get_value("Cost Center", {"company": COMPANY, "is_group": 1})}).insert(
 				ignore_permissions=True
 			)  # fmt: skip
-		lines = [{"item_code": "_Test Non Stock Item", "qty": 1, "rate": 5000, "gst_hsn_code": "998599",
+		return full
+
+	def test_an_isd_able_service_whose_cost_is_another_gstins_is_i3(self):
+		"""(a) An ISD-able SAC (legal / accounting / audit, consulting and IT, advertising, market research, software) at a
+		GSTIN whose cost is booked to a cost centre the company's data places at another GSTIN (its name gives that
+		GSTIN's state or a city of its addresses): amber, the other units' share not known."""
+		karnataka = self.centre("Karnataka Branch")  # the state of 29AAQCA8719H1Z2 only
+		gujarat = self.centre("Gujarat Office")  # the state of this GSTIN too: not another's
+		hr = self.centre("HR")  # Haryana's code, and a department: two letters never place a cost centre
+		flagged = {hsn: self.service(hsn, cost_center=karnataka)
+				   for hsn in ("998221", "998212", "998311", "998314", "998361", "998371", "997331")}  # fmt: skip
+		own = self.service("998221", cost_center=gujarat)
+		main = self.service("998221")  # Main: placed nowhere, not judged
+		department = self.service("998221", cost_center=hr)
+		freight = self.service("996511", item_name="Freight inward", cost_center=karnataka)  # not ISD-able by its SAC
+		stock = self.service("998314", item_code="_Test Trading Goods 1", cost_center=karnataka)
+		blocked = self.service("998221", is_ineligible_for_itc=1, cost_center=karnataka)
+		cross = self.service("998311", supplier_gstin=self.OWN_OTHER, cost_center=karnataka)  # the company's own GSTIN
+		found = self.common()
+		self.assertEqual({hsn for hsn, b in flagged.items() if b.name in found}, set(flagged))
+		for bill in (own, main, department, freight, stock, blocked, cross):
+			self.assertNotIn(bill.name, found)
+		item = found[flagged["998221"].name]
+		self.assertEqual((item["severity"], item["area"], item["gstin"]), ("amber", "isd", COMPANY_GSTIN))
+		self.assertIn(self.OWN_OTHER, item["message"])
+		self.assertIn(karnataka, item["message"])
+		self.assertIn("section 20", item["message"])
+		self.assertIn("1 April 2025", item["message"])
+		self.assertIn(ISD_GSTIN, item["action"])
+		self.assertIn("GSTR-6", item["action"])
+		self.assertEqual({i["gstin"] for i in self.common(COMPANY_GSTIN).values()}, {COMPANY_GSTIN})
+		self.assertIn("I3", law.LAW_CODES)
+
+	def test_the_share_is_not_known_and_not_counted_as_money(self):
+		"""The other units' share of a common service is not known: the issue carries no amount (the bill's ITC is only
+		context, in itc) and Needs you's law-check total leaves it out."""
+		bill = self.service("998221", cost_center=self.centre("Karnataka Branch"))
+		item = self.common()[bill.name]
+		self.assertEqual(sum(item["amounts"].values()), 0)
+		self.assertFalse(item["amount_known"])
+		self.assertEqual(item["itc"]["cgst"], 900)
+		self.assertIn("not known", item["message"])
+		from accounts_intelligence.gst import issues
+
+		need = law.need([issues.normalise(item)], COMPANY_GSTIN)
+		self.assertEqual(need["count"], 1)
+		self.assertIsNone(need["amount"])
+
+	def test_explicit_words_on_the_bill_are_i3(self):
+		"""(b) The bill says it is shared ("common to all branches", "shared services", "all units"): I3 whatever the
+		cost centre; a generic expense account (Legal Expenses), the head office's own rent and a common area are not."""
+		common = self.service("998599", item_name="Security services common to all branches")
+		shared = self.service("998311", item_name="IT support")
+		frappe.db.set_value("Purchase Invoice", shared.name, "remarks", "Shared services for all units, Q3")
+		legal = self.service("998212", item_name="Professional fees", expense_account=self.expense("Legal Expenses"))
+		audit = self.service("", item_name="Statutory audit fee FY 2025-26")
+		ho_rent = self.service("997212", item_name="Head office rent")
+		cam = self.service("997212", item_name="Common area maintenance charges")
+		found = self.common()
+		self.assertIn(common.name, found)
+		self.assertIn(shared.name, found)
+		self.assertIn("common to all", found[common.name]["message"])
+		for bill in (legal, audit, ho_rent, cam):
+			self.assertNotIn(bill.name, found)
+
+	def expense(self, name):
+		abbr = frappe.get_cached_value("Company", COMPANY, "abbr")
+		full = f"{name} - {abbr}"
+		if not frappe.db.exists("Account", full):
+			parent = frappe.db.get_value("Account", {"company": COMPANY, "is_group": 1, "root_type": "Expense"}, "name")
+			frappe.get_doc({"doctype": "Account", "account_name": name, "company": COMPANY, "parent_account": parent,
+							"root_type": "Expense", "account_type": "Expense Account"}).insert(ignore_permissions=True)  # fmt: skip
+		return full
+
+	def test_more_than_one_cost_centre_is_not_more_than_one_gstin(self):
+		from india_compliance.gst_india.utils.tests import create_purchase_invoice
+
+		abbr = frappe.get_cached_value("Company", COMPANY, "abbr")
+		branch = self.centre("AI Test Branch")
+		lines = [{"item_code": "_Test Non Stock Item", "qty": 1, "rate": 5000, "gst_hsn_code": "998221",
 				  "cost_center": cc, "expense_account": f"Cost of Goods Sold - {abbr}"} for cc in (f"Main - {abbr}", branch)]  # fmt: skip
 		frappe.db.set_single_value("Buying Settings", "allow_multiple_items", 1)
 		split = create_purchase_invoice(items=lines, is_in_state=1)
-		single = self.service("998599", item_name="Security services")
+		lines[1]["cost_center"] = self.centre("Karnataka Branch")
+		shared = create_purchase_invoice(items=lines, is_in_state=1)
 		found = self.common()
-		self.assertIn(split.name, found)
-		self.assertNotIn(single.name, found)
-		self.assertIn("cost centres", found[split.name]["message"])
+		self.assertNotIn(split.name, found)
+		self.assertIn(shared.name, found)
 
 	def test_one_regular_gstin_needs_no_isd(self):
-		bill = self.service("998221")
+		bill = self.service("998221", cost_center=self.centre("Karnataka Branch"))
 		with patch.object(gst, "company_gstins", return_value=[COMPANY_GSTIN, ISD_GSTIN]):
 			self.assertNotIn(bill.name, self.common())
 			self.assertTrue(isd.setup_item()["done"])
@@ -250,7 +304,7 @@ class TestSection20(GSTTestCase):
 		self.assertIn("Input Service Distributor", item["detail"])
 		self.assertIn("section 20", item["detail"])
 		self.assertEqual(isd.view(None, TODAY)["setup"], item)
-		bill = self.service("998221")
+		bill = self.service("998221", cost_center=self.centre("Karnataka Branch"))
 		self.assertIn("register", self.common()[bill.name]["action"].lower())
 
 	def test_the_isd_page_says_why_an_isd_gstin_is_not_counted(self):

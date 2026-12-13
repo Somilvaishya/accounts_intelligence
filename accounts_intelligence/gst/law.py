@@ -909,10 +909,15 @@ def _up_to(item, period) -> bool:
 	return not (period and periods.is_valid(item.get("period")) and periods.key(item["period"]) > periods.key(period))
 
 
+# not money at stake in Needs you's total: L7's figures are the shortfall to pay in cash, not ITC; I3's share of the other
+# units is not known (an issue whose amount_known is false is left out the same way)
+UNSUMMED = ("L7", "I3")
+
+
 def need(found, gstin=None, period=None) -> dict | None:
 	"""Needs you's line of the amber law checks (red ones are red issues), open up to the period as the rest of Needs
-	you: {title, detail, count, amount, link}. The link opens Issues on exactly these: their codes, amber not explained,
-	of the periods up to it."""
+	you: {title, detail, count, amount, link}; amount leaves out UNSUMMED (and None when nothing is left). The link
+	opens Issues on exactly these: their codes, amber not explained, of the periods up to it."""
 	amber = [i for i in found if i["code"] in LAW_CODES and i["severity"] == "amber" and not i["explained"]
 			 and _up_to(i, period)]  # fmt: skip
 	if not amber:
@@ -929,6 +934,7 @@ def need(found, gstin=None, period=None) -> dict | None:
 		"title": f"{len(amber)} law check{'s' if len(amber) != 1 else ''} to look at",
 		"detail": "; ".join(f"{LABELS[c]} ({n})" for c, n in sorted(by_code.items())) + ".",
 		"count": len(amber),
-		"amount": flt(sum(flt(i["amounts"].get(h)) for i in amber if i["code"] != "L7" for h in HEADS), 2) or None,
+		"amount": flt(sum(flt(i["amounts"].get(h)) for i in amber if i["code"] not in UNSUMMED
+						  and i.get("amount_known") is not False for h in HEADS), 2) or None,
 		"link": {"page": "issues", "params": params},
 	}
