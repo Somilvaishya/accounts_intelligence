@@ -21,16 +21,21 @@ B1  Section 17(5) watch: a purchase line whose HSN / SAC points to blocked credi
     9963 given in four digits cannot be told apart: a check to give the line its six-digit SAC), life insurance
     (997132), accident and health insurance (997133), motor vehicle insurance (997134, 17(5)(ab)), health and
     fitness centres (999723), and construction or works contract services (9954) capitalised (a fixed-asset line).
-    997131 is pension services (not blocked). Motor vehicle servicing, repair and maintenance (17(5)(ab), in so far as
-    it relates to a vehicle whose credit is blocked): the list's one SAC for it, 998714 (maintenance and repair of
-    transport machinery and equipment). Club membership has no SAC of its own in the list (999652 is sports facility
-    operation; 9995 / 999599 membership organisations include trade and professional bodies, not blocked): watched by
-    the supplier only. Where the HSN / SAC cannot say, the supplier does (SUPPLIER_WORDS): a bill line with no HSN /
-    SAC, and a GSTR-2B / IMS invoice or debit note no bill is linked to (not booked yet), are watched when the supplier
-    points to blocked credit — by the HSN / SAC of its other bills (as above), or by a word of its name (automobiles,
-    Toyota, restaurant, gym, insurance ...). A stock item is bought for resale and left out, and a supplier the company
-    buys stock from is not judged by its name ("Foods" there is the trade). Amber: check and mark the line ineligible
-    if blocked; never reversed here.
+    997131 is pension services (not blocked). Motor vehicle servicing, repair and maintenance (17(5)(ab)): the list's
+    one SAC for it, 998714 (maintenance and repair of transport machinery and equipment). 997134 and 998714 are blocked
+    only if the vehicle's own credit is blocked (not for goods carriers, passenger transport or driving schools): the
+    line is a check saying so. Club membership has no SAC of its own in the list (999652 is sports facility operation;
+    9995 / 999599 membership organisations include trade and professional bodies, not blocked): watched by the line's
+    words and the supplier only. Where the HSN / SAC cannot say, the supplier does (SUPPLIER_WORDS): a bill line with no
+    HSN / SAC, and a GSTR-2B / IMS invoice or debit note no bill is linked to (not booked yet), are watched when the
+    supplier points to blocked credit — by the HSN / SAC of its other bills, only one blocked whatever the use (never a
+    CONDITIONAL one: 997134, 998714, 996601, 9954 — one car policy does not make an insurer's every document blocked),
+    one issue per document; or by a word of its name that names the business (a vehicle dealer or workshop, a
+    passenger-vehicle maker's own company, a restaurant or caterer, a gym or sports club, a life / health / motor
+    insurer...: never a brand, a group's name or a trade word alone, nor insurance unqualified), one issue per GSTIN,
+    supplier and period listing its documents (documents) with their ITC together. A stock item is bought for resale
+    and left out, and a supplier the company buys stock from is not judged by its name ("Automobiles" there is the
+    spare-parts trade). Amber: check and mark the line ineligible if blocked; never reversed here.
     The rest of 17(5) (audit 2026-12-13), every SAC checked in India Compliance's GST HSN Code list (the same list on
     16.10 and version-16): rent-a-cab, 996601 (rental of road vehicles: blocked for a motor vehicle for persons of up
     to 13 seats; a truck is not), beauty treatment 999721 / 999722 / 999729, cosmetic and plastic surgery (999722),
@@ -95,28 +100,44 @@ BLOCKED = (
 	("9954", "construction / works contract of immovable property", "17(5)(c)-(d)", True),
 )
 VEHICLES = ("8703", "8711")  # a stock item (bought for resale) is 17(5)(a)'s further-supply exception
+# Blocked for some uses only, whatever the supplier: a vehicle's insurance (997134) and servicing (998714) only with the
+# vehicle's own credit (17(5)(ab)), renting a vehicle (996601) only for one of up to 13 seats, works contracts (9954)
+# only when capitalised. A bill line with one is a check of its own, but never tells what the supplier's other documents
+# are: one car policy does not make an insurer's every bill blocked (_suppliers leaves them out).
+CONDITIONAL = ("997134", "998714", "996601", "9954")
 FOOD_FOUR = "9963"  # the group given in four digits: food and beverages cannot be told from a stay
 FOOD_CHECK = ("accommodation, food and beverage services given in four digits: check whether it is food and beverages "
 			  "(blocked) or a stay (not blocked)", "17(5)(b)(i)")  # fmt: skip
+VEHICLE_ONLY = ("blocked only if the vehicle's own credit is blocked (not for goods carriers, passenger transport or "
+				"driving schools)")  # fmt: skip
 # Words of a supplier's name that point to blocked credit, read where the HSN / SAC cannot say (a bill line with none, a
 # GSTR-2B / IMS document not booked yet): (what, clause, words). Whole words or phrases, any case, the name's
-# punctuation read as spaces: "car" is not "Carbon", "gym" not "Gymkhana", "mg motor" is "MG Motor India". Each word
-# once, in lower case.
+# punctuation read as spaces: "cars" is not "Cars24", "gym" not "Gymkhana", "mg motor" is "MG Motor India". Each word
+# once, in lower case. Only words that name the business (fix of 2026-12-13, owner: "79,205 red issues"): a vehicle
+# dealer or workshop, a passenger-vehicle maker's own Indian company by its name, a restaurant or caterer, a gym, a
+# fitness centre or a sports club, a life / health / motor insurer, a cab hire, a salon, a hospital. Never a brand or a
+# group's name alone (Tech Mahindra is IT, Shree Maruti Courier a courier, Mahindra Logistics a transporter, Club
+# Mahindra holidays, Tata Motors trucks), never a trade word ("Motors", "Foods", "Sweets": the company may trade in them),
+# never insurance unqualified (a general insurer's fire, marine or goods-in-transit cover is not blocked), never "club"
+# alone. A name hint is a check, one per supplier and period (_name_issues), never a finding.
+VEHICLE_WHAT, LIFE_WHAT, MOTOR_INSURANCE_WHAT = ("motor vehicle, its servicing, repair or insurance", "life or health "
+												 "insurance", "motor vehicle insurance")  # fmt: skip
+CAB_WHAT, HEALTH_WHAT = "rent-a-cab: renting or hiring of a motor vehicle", "health services"
 SUPPLIER_WORDS = (
-	("motor vehicle, its servicing, repair or insurance", "17(5)(a) / (ab)", (
-		"automobile", "automobiles", "automotive", "motors", "tata motors", "mg motor", "car", "cars", "toyota",
-		"maruti", "suzuki", "hyundai", "honda", "mahindra", "kia", "skoda", "volkswagen", "renault", "nissan",
+	(VEHICLE_WHAT, "17(5)(a) / (ab)", (
+		"automobile", "automobiles", "automotive", "motorworks", "motor works", "cars", "car dealer", "car dealers",
+		"car showroom", "car service", "car services", "car care", "car workshop",
+		"toyota kirloskar", "maruti suzuki", "hyundai motor", "kia india", "mg motor", "skoda auto",
 	)),
 	("food and beverages or outdoor catering", "17(5)(b)(i)", (
-		"restaurant", "restaurants", "caterer", "caterers", "catering", "food", "foods", "sweets", "cafe", "dhaba",
+		"restaurant", "restaurants", "caterer", "caterers", "catering", "cafe", "dhaba",
 	)),
-	("club, health or fitness centre membership", "17(5)(b)(ii)", ("club", "gym", "fitness")),
-	("life, health or motor vehicle insurance", "17(5)(b)(i) / (ab)", ("insurance",)),
-	("rent-a-cab: renting or hiring of a motor vehicle", "17(5)(b)(i)", (
-		"cab", "cabs", "taxi", "taxis", "car rental", "car rentals", "rent a cab", "car hire",
-	)),
+	("club, health or fitness centre membership", "17(5)(b)(ii)", ("gym", "gyms", "fitness", "gymkhana", "golf club")),
+	(LIFE_WHAT, "17(5)(b)(i)", ("life insurance", "health insurance", "medical insurance", "mediclaim")),
+	(MOTOR_INSURANCE_WHAT, "17(5)(ab)", ("motor insurance", "vehicle insurance", "car insurance")),
+	(CAB_WHAT, "17(5)(b)(i)", ("cab", "cabs", "taxi", "taxis", "car rental", "car rentals", "rent a cab", "car hire")),
 	("beauty treatment or cosmetic surgery", "17(5)(b)(i)", ("salon", "salons", "spa", "parlour", "parlor", "beauty")),
-	("health services", "17(5)(b)(i)", ("hospital", "hospitals", "clinic", "clinics", "nursing home")),
+	(HEALTH_WHAT, "17(5)(b)(i)", ("hospital", "hospitals", "clinic", "clinics", "nursing home")),
 )  # fmt: skip
 # Words of a bill line (its item name or expense account) that point to blocked credit whatever its HSN / SAC says: no
 # SAC tells a holiday from a business trip, or goods given away from goods used. Same reading as SUPPLIER_WORDS; a stock
@@ -137,21 +158,17 @@ PROVISO_B = ("credit stays where the employer is obliged by a law in force to pr
 NOTES = {
 	"motor vehicle": "blocked unless the vehicle is for further supply of vehicles, transport of passengers or "
 	"imparting driving training",
-	"motor vehicle insurance": "blocked in so far as it relates to a motor vehicle whose credit is blocked",
-	"servicing / repair of transport equipment, motor vehicles included": "blocked in so far as it relates to a motor "
-	"vehicle whose credit is blocked",
-	SUPPLIER_WORDS[0][0]: "blocked unless the vehicle is for further supply of vehicles, transport of passengers or "
-	"imparting driving training; its servicing, repair and insurance in so far as they relate to a motor vehicle whose "
-	"credit is blocked",
-	SUPPLIER_WORDS[3][0]: "blocked for life and health insurance, and for a motor vehicle's in so far as it relates to "
-	"one whose credit is blocked",
+	MOTOR_INSURANCE_WHAT: VEHICLE_ONLY,
+	"servicing / repair of transport equipment, motor vehicles included": VEHICLE_ONLY,
+	VEHICLE_WHAT: "blocked unless the vehicle is for further supply of vehicles, transport of passengers or imparting "
+	"driving training; its servicing, repair and insurance are " + VEHICLE_ONLY,
+	LIFE_WHAT: PROVISO_B,
 	"rent-a-cab: rental of a road vehicle": "blocked for a motor vehicle for persons of up to 13 seats (driver included) "
 	"unless used for the same line of supply, passenger transport or driving training; a truck or a larger bus is not; "
 	+ PROVISO_B,
-	SUPPLIER_WORDS[4][0]: "blocked for a motor vehicle for persons of up to 13 seats (driver included) unless used for "
-	"the same line of supply, passenger transport or driving training; " + PROVISO_B,
+	CAB_WHAT: "blocked for a motor vehicle for persons of up to 13 seats (driver included) unless used for the same line "
+	"of supply, passenger transport or driving training; " + PROVISO_B,
 	"health services": PROVISO_B,
-	SUPPLIER_WORDS[6][0]: PROVISO_B,
 	"life insurance": PROVISO_B,
 	"accident and health insurance": PROVISO_B,
 	LINE_WORDS[0][0]: "a trip on business is not blocked",
@@ -421,6 +438,8 @@ def _suppliers(company) -> tuple[dict, set]:
 	)
 	blocked = {}
 	for line in lines:
+		if (line.gst_hsn_code or "").strip().startswith(CONDITIONAL):
+			continue  # blocked for some uses only: says nothing of the supplier's other documents
 		reason = blocked_reason(line.gst_hsn_code, line.is_fixed_asset, line.is_stock_item)
 		if reason and reason != FOOD_CHECK:
 			for key in (line.supplier, line.supplier_gstin):
@@ -434,20 +453,21 @@ def _suppliers(company) -> tuple[dict, set]:
 	return blocked, stock
 
 
-def supplier_reason(known, supplier, gstin, name) -> tuple[str, str, str] | None:
-	"""(what, clause, basis) when the supplier points to blocked credit: the blocked HSN / SAC of its bills, else
-	a word of its name (not for a supplier the company buys stock from); None otherwise. known: _suppliers()."""
+def supplier_reason(known, supplier, gstin, name) -> tuple[str, str, str, str] | None:
+	"""(what, clause, basis, by) when the supplier points to blocked credit: the blocked HSN / SAC of its bills (by
+	"bills"; never a CONDITIONAL one), else a word of its name (by "name"; not for a supplier the company buys stock
+	from); None otherwise. known: _suppliers()."""
 	blocked, stock = known
 	for key in (supplier, gstin):
 		if key and key in blocked:
 			(what, clause), codes = next(iter(blocked[key].items()))
-			return what, clause, f"by the supplier's bills with HSN {', '.join(sorted(codes))}"
+			return what, clause, f"by the supplier's bills with HSN {', '.join(sorted(codes))}", "bills"
 	if any(key and key in stock for key in (supplier, gstin)):
 		return None
 	found = name_reason(name)
 	if found:
 		what, clause, word = found
-		return what, clause, f'by the supplier\'s name: "{word}"'
+		return what, clause, f'by the supplier\'s name: "{word}"', "name"
 	return None
 
 
@@ -467,7 +487,70 @@ CHECK_USE = ("Check the use: if the credit is blocked, mark the line ineligible 
 def blocked_credit(gstins) -> list[dict]:
 	company = gst.site_company()
 	known = _suppliers(company)
-	return _bills_blocked(gstins, company, known) + _portal_blocked(gstins, known) + _cases_blocked(gstins, company)
+	hints = {}  # the documents only a supplier's name points at: one issue per supplier and period (_name_issues)
+	return (_bills_blocked(gstins, company, known, hints) + _portal_blocked(gstins, known, hints) + _name_issues(hints)
+			+ _cases_blocked(gstins, company))  # fmt: skip
+
+
+def _hint(hints, gstin, period, supplier, supplier_gstin, supplier_name, reason, doctype, name, document, date, values,
+		  where) -> None:  # fmt: skip
+	"""Add a document's ITC (values per head) to its supplier's name hint of the GSTIN and period."""
+	who = (supplier_gstin or "").strip().upper() or supplier or supplier_name or ""
+	entry = hints.setdefault((gstin, period, who), {
+		"gstin": gstin, "period": period, "supplier": supplier, "supplier_gstin": (supplier_gstin or "").strip().upper(),
+		"supplier_name": supplier_name, "reason": reason, "documents": {},
+	})  # fmt: skip
+	entry["supplier"] = entry["supplier"] or supplier
+	entry["supplier_name"] = entry["supplier_name"] or supplier_name
+	doc = entry["documents"].setdefault((doctype, name), {"doctype": doctype, "name": name, "document": document,
+														  "date": str(getdate(date)) if date else None, "where": where,
+														  "amounts": dict.fromkeys(HEADS, 0.0)})  # fmt: skip
+	for h in HEADS:
+		doc["amounts"][h] = flt(doc["amounts"][h] + flt(values.get(h)), 2)
+
+
+def _listed(documents, most=5) -> str:
+	names = [d["document"] or d["name"] for d in documents]
+	return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
+def _name_issues(hints) -> list[dict]:
+	"""B1 of the name hints: one per GSTIN, supplier and period, its documents listed (documents [{doctype, name,
+	document, date, where, amounts}], oldest first) and its ITC theirs together; the oldest document is its reference."""
+	out = []
+	for key in sorted(hints, key=lambda k: (k[0], periods.key(k[1]) if periods.is_valid(k[1]) else 0, k[2])):
+		hint = hints[key]
+		documents = sorted(hint["documents"].values(), key=lambda d: (d["date"] or "", d["name"]))
+		amounts = {h: flt(sum(d["amounts"][h] for d in documents), 2) for h in HEADS}
+		what, clause, word = hint["reason"]
+		bills = [d for d in documents if d["doctype"] == "Purchase Invoice"]
+		portal = [d for d in documents if d["doctype"] != "Purchase Invoice"]
+		parts = []
+		if bills:
+			parts.append(f"{len(bills)} bill{'s' if len(bills) != 1 else ''} with a line with no HSN / SAC "
+						 f"({_listed(bills)})")  # fmt: skip
+		if portal:
+			parts.append(f"{len(portal)} document{'s' if len(portal) != 1 else ''} in GSTR-2B / IMS not booked yet "
+						 f"({_listed(portal)})")  # fmt: skip
+		who = hint["supplier_name"] or hint["supplier_gstin"] or hint["supplier"] or "the supplier"
+		if hint["supplier_gstin"] and hint["supplier_gstin"] != who:
+			who += f" ({hint['supplier_gstin']})"
+		count = f"{len(documents)} document{'s' if len(documents) != 1 else ''}"
+		month = periods.month_label(hint["period"]) if periods.is_valid(hint["period"]) else hint["period"]
+		first = documents[0]
+		out.append(_issue(
+			"B1", hint["gstin"], hint["period"],
+			f"{who}, {count} of {month}: {'; '.join(parts)}. Only the supplier's name points to blocked credit: {what} "
+			f"(section {clause}, by the supplier's name: \"{word}\"{_note(what)}) — ITC {gst.money(sum(amounts.values()))} "
+			"may be blocked under section 17(5).",
+			"Give each bill line its HSN / SAC, and check what was bought before a document is booked. If the credit is "
+			"blocked, mark the line ineligible for ITC on the bill (India Compliance then reverses it in 4(B)(1)); if "
+			"it is not (for example a goods carrier's insurance, a business trip, a stay), explain it here.",
+			severity="amber", area="itc", reference_doctype=first["doctype"], reference_name=first["name"],
+			document=hint["supplier_name"] or hint["supplier_gstin"], amounts=amounts, documents=documents,
+			supplier_gstin=hint["supplier_gstin"] or None,
+		))  # fmt: skip
+	return out
 
 
 def _line_words_sql() -> tuple[str, dict]:
@@ -480,9 +563,10 @@ def _line_words_sql() -> tuple[str, dict]:
 	return sql, args
 
 
-def _bills_blocked(gstins, company, known) -> list[dict]:
+def _bills_blocked(gstins, company, known, hints) -> list[dict]:
 	"""B1 of the bills: a line with credit on it whose HSN / SAC points to blocked credit, or whose words (item name,
-	expense account) do (not a stock item), or one with no HSN / SAC (not a stock item) whose supplier does."""
+	expense account) do (not a stock item), or one with no HSN / SAC (not a stock item) whose supplier does by its other
+	bills; one the supplier's name alone points at goes to its name hint (hints, _name_issues)."""
 	prefixes = " or ".join(f"item.gst_hsn_code like '{p}%%'" for p, *_rest in BLOCKED)
 	words, word_args = _line_words_sql()
 	lines = frappe.db.sql(
@@ -519,7 +603,14 @@ def _bills_blocked(gstins, company, known) -> list[dict]:
 				key = (what, clause, f'by the line\'s words: "{word}"', "line")
 		if not key and not code and not line.is_stock_item:
 			found = supplier_reason(known, line.supplier, line.supplier_gstin, line.supplier_name)
-			key = (*found, "supplier") if found else None
+			if found and found[3] == "name":
+				period = (line.ai_itc_claimed_in if line.ai_itc_status == gst.STATUS_CLAIMED
+						  else periods.period_of(line.posting_date))  # fmt: skip
+				word = name_reason(line.supplier_name)
+				_hint(hints, line.company_gstin, period, line.supplier, line.supplier_gstin, line.supplier_name, word,
+					  "Purchase Invoice", line.name, line.bill_no or line.name, line.posting_date, line, "bill")  # fmt: skip
+				continue
+			key = (*found[:3], "supplier") if found else None
 		if not key:
 			continue
 		bill = bills.setdefault(line.name, {"line": line, "reasons": {}, "amounts": dict.fromkeys(HEADS, 0.0)})
@@ -629,9 +720,10 @@ def _cases_blocked(gstins, company) -> list[dict]:
 	return out
 
 
-def _portal_blocked(gstins, known) -> list[dict]:
+def _portal_blocked(gstins, known, hints) -> list[dict]:
 	"""B1 of a GSTR-2B / IMS invoice or debit note no bill is linked to (not booked yet) whose supplier points to blocked
-	credit; one rejected in IMS, ignored in India Compliance's reconciliation, or shown with no ITC is left out."""
+	credit by its other bills; one the supplier's name alone points at goes to its name hint (hints, _name_issues). One
+	rejected in IMS, ignored in India Compliance's reconciliation, or shown with no ITC is left out."""
 	start = periods.key(gst.start_period())
 	out = []
 	for d in frappe.get_all(compare.INWARD,
@@ -649,10 +741,14 @@ def _portal_blocked(gstins, known) -> list[dict]:
 		reason = supplier_reason(known, None, d.supplier_gstin, d.supplier_name)
 		if not reason:
 			continue
-		what, clause, basis = reason
+		what, clause, basis, by = reason
 		amounts = {h: flt(d.get(h), 2) for h in HEADS}
 		where = (f"in GSTR-2B {periods.month_label(period)}" if d.is_downloaded_from_2b and d.return_period_2b
 				 else f"in IMS ({d.ims_action or 'No Action'})")  # fmt: skip
+		if by == "name":
+			_hint(hints, d.company_gstin, period, None, d.supplier_gstin, d.supplier_name, name_reason(d.supplier_name),
+				  compare.INWARD, d.name, d.bill_no, d.bill_date, amounts, where)  # fmt: skip
+			continue
 		out.append(_issue(
 			"B1", d.company_gstin, period,
 			f"{d.bill_no} of {d.supplier_name or d.supplier_gstin} ({d.supplier_gstin}), {where} and not booked yet: "

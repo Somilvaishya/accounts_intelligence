@@ -17,6 +17,9 @@ from accounts_intelligence.gst import api, codes, home, issues, law, periods, ti
 from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase, this_period
 
 INWARD = "GST Inward Supply"
+# section 17(5)(ab): a motor vehicle's insurance, servicing, repair and maintenance are blocked only with the vehicle's own
+VEHICLE_ONLY = ("blocked only if the vehicle's own credit is blocked (not for goods carriers, passenger transport or "
+				"driving schools)")  # fmt: skip
 HEADS = ("igst", "cgst", "sgst", "cess")
 FILED = "102026"
 
@@ -34,6 +37,14 @@ def retsum(taxable, cgst, sgst, cash_cgst, cash_sgst, rcm=0.0):
 			"pditc": {"i_pdi": 0, "c_pdc": cgst - cash_cgst, "s_pds": sgst - cash_sgst},
 		},
 	}  # fmt: skip
+
+
+def own_gstin(name) -> str:
+	"""A supplier's own GSTIN, the same for the same name (each supplier of a test is a registration of its own)."""
+	import zlib
+
+	n = zlib.crc32(name.encode()) % 10**6
+	return f"07AAAC{chr(65 + n % 26)}{n % 10000:04d}A1Z{n % 10}"
 
 
 class LawCase(GSTTestCase):
@@ -200,6 +211,9 @@ class TestBlockedCredit(LawCase):
 		found = {i["reference_name"]: i for i in self.found("B1")}
 		self.assertEqual({hsn for hsn, b in bills.items() if b.name in found}, {"997132", "997133", "997134"})
 		self.assertIn("17(5)(ab)", found[bills["997134"].name]["message"])
+		self.assertEqual(found[bills["997134"].name]["severity"], "amber")
+		# 17(5)(ab): a vehicle's insurance is blocked only with the vehicle's own credit
+		self.assertIn(VEHICLE_ONLY, found[bills["997134"].name]["message"])
 		self.assertIn("life insurance", found[bills["997132"].name]["message"])
 
 	def test_food_by_its_six_digit_sac_and_a_four_digit_9963_is_a_check(self):
@@ -221,7 +235,7 @@ class TestBlockedCredit(LawCase):
 		self.assertEqual(item["severity"], "amber")
 		self.assertIn("17(5)(ab)", item["message"])
 		self.assertIn("servicing", item["message"])
-		self.assertIn("in so far as it relates to a motor vehicle whose credit is blocked", item["message"])
+		self.assertIn(VEHICLE_ONLY, item["message"])
 
 
 class TestBlockedCreditRestOfSection17_5(LawCase):
@@ -430,7 +444,7 @@ class TestBlockedCreditBySupplier(LawCase):
 			kwargs.update(posting_date=posting_date, set_posting_time=1)
 		bill = self.make_pi(**kwargs)
 		frappe.db.set_value("Purchase Invoice", bill.name, {"supplier": supplier_name, "supplier_name": supplier_name,
-															"supplier_gstin": gstin or bill.supplier_gstin})  # fmt: skip
+															"supplier_gstin": gstin or own_gstin(supplier_name)})  # fmt: skip
 		values = {"gst_hsn_code": hsn, "item_code": item_code, **line}
 		if cgst is not None:
 			values.update(cgst_amount=cgst, sgst_amount=sgst if sgst is not None else cgst)
@@ -454,7 +468,7 @@ class TestBlockedCreditBySupplier(LawCase):
 		self.assertIn(galaxy.name, found)
 		self.assertIn(toyota.name, found)
 		self.assertEqual(flt(sum(found[b.name]["amounts"][h] for b in (galaxy, toyota) for h in HEADS), 2), 8772.79)
-		for bill, word in ((galaxy, "automobiles"), (toyota, "toyota")):
+		for bill, word in ((galaxy, "automobiles"), (toyota, "toyota kirloskar")):
 			item = found[bill.name]
 			self.assertEqual((item["severity"], item["period"]), ("amber", "102026"))
 			self.assertIn("no HSN / SAC", item["message"])
@@ -464,14 +478,31 @@ class TestBlockedCreditBySupplier(LawCase):
 
 	def test_supplier_name_words_whole_words_any_case(self):
 		named = {name: self.bill(name) for name in (
-			"SAGAR RATNA RESTAURANT", "Shree Caterers", "Bikanervala Sweets", "Gold's Gym", "Delhi Gymkhana Club",
-			"HDFC Ergo General Insurance Co", "Kia India", "MG Motor India",
+			"SAGAR RATNA RESTAURANT", "Shree Caterers", "Haldiram Dhaba", "Cafe Coffee Day", "Gold's Gym",
+			"Delhi Gymkhana Club", "Kia India", "MG Motor India", "Jubilant Motorworks", "Prerna Car Service",
+			"Max Life Insurance Co", "Niva Bupa Health Insurance", "Acko Motor Insurance",
 			"Carbon Supplies", "Scarface Industries", "Oxford Book Depot", "Insurancekart Traders",
 		)}  # fmt: skip
 		found = {i["reference_name"] for i in self.found("B1")}
 		flagged = {name for name, bill in named.items() if bill.name in found}
-		self.assertEqual(flagged, {"SAGAR RATNA RESTAURANT", "Shree Caterers", "Bikanervala Sweets", "Gold's Gym",
-								   "Delhi Gymkhana Club", "HDFC Ergo General Insurance Co", "Kia India", "MG Motor India"})  # fmt: skip
+		self.assertEqual(flagged, {"SAGAR RATNA RESTAURANT", "Shree Caterers", "Haldiram Dhaba", "Cafe Coffee Day",
+								   "Gold's Gym", "Delhi Gymkhana Club", "Kia India", "MG Motor India",
+								   "Jubilant Motorworks", "Prerna Car Service", "Max Life Insurance Co",
+								   "Niva Bupa Health Insurance", "Acko Motor Insurance"})  # fmt: skip
+
+	def test_brand_conglomerate_and_trade_names_are_not_flagged(self):
+		"""A brand or a group's name is many businesses (Tech Mahindra is IT, Shree Maruti Courier a courier, Mahindra
+		Logistics a transporter), "Motors" / "Foods" are trades, and a general insurer's fire, marine or goods-in-transit
+		cover is not blocked: none of them, booked without HSN / SAC or in GSTR-2B not booked yet, is a 17(5) hint."""
+		names = ("Shree Maruti Courier Services", "Tech Mahindra Ltd", "Mahindra Logistics Ltd", "Club Mahindra Holidays",
+				 "Shiva Motors", "Tata Motors Ltd", "Honda India Power Products", "Suzuki Motorcycle India",
+				 "Hyundai Construction Equipment", "Toyota Tsusho India", "Royal Dry Foods", "Bikanervala Sweets",
+				 "HDFC Ergo General Insurance Co", "Oriental Fire and Marine Insurance", "Goods in Transit Insurance Co")  # fmt: skip
+		bills = {name: self.bill(name) for name in names}
+		documents = {name: self.portal(name, f"07AAACX{i:04d}A1Z{i % 10}", f"DOC-{i}") for i, name in enumerate(names)}
+		found = {i["reference_name"] for i in self.found("B1")}
+		self.assertEqual({n for n, b in bills.items() if b.name in found}, set())
+		self.assertEqual({n for n, d in documents.items() if d.name in found}, set())
 
 	def test_rent_a_cab_beauty_and_health_suppliers_by_their_name(self):
 		named = {name: self.bill(name) for name in ("Savaari Car Rentals", "Meru Cabs", "Lakme Salon", "Orchid Spa",
@@ -505,13 +536,13 @@ class TestBlockedCreditBySupplier(LawCase):
 		self.assertIn("food and beverages", found[later.name]["message"])
 
 	def test_a_supplier_of_stock_is_not_flagged_by_its_name(self):
-		"""A supplier the company buys stock from (bought for resale) is not judged by its name: 'Foods' there is the
-		trade, not a meal."""
+		"""A supplier the company buys stock from (bought for resale) is not judged by its name: 'Automobiles' there is
+		the trade (spare parts), not a car."""
 		gstin = "07AAACR1111A1Z1"  # a GSTR-2B document is the supplier's by its GSTIN
-		self.bill("Royal Dry Foods", hsn="08021100", item_code="_Test Trading Goods 1", gstin=gstin)
-		freight = self.bill("Royal Dry Foods", gstin=gstin)
-		document = self.portal("Royal Dry Foods", gstin, "RDF-9")
-		elsewhere = self.portal("Royal Dry Foods", "07AAACR5555A1Z5", "RDF-10")  # another GSTIN, no stock bought there
+		self.bill("Royal Automobiles", hsn="87089900", item_code="_Test Trading Goods 1", gstin=gstin)
+		freight = self.bill("Royal Automobiles", gstin=gstin)
+		document = self.portal("Royal Automobiles", gstin, "RDF-9")
+		elsewhere = self.portal("Royal Automobiles", "07AAACR5555A1Z5", "RDF-10")  # another GSTIN, no stock bought there
 		found = {i["reference_name"] for i in self.found("B1")}
 		self.assertNotIn(freight.name, found)
 		self.assertNotIn(document.name, found)
@@ -519,7 +550,7 @@ class TestBlockedCreditBySupplier(LawCase):
 
 	def test_gstr2b_and_ims_documents_not_booked_yet(self):
 		galaxy_gstin, ganesh_gstin = "07AAACG2222A1Z2", "07AAACS3333A1Z3"
-		self.bill("Shree Ganesh Enterprises", hsn="997134", gstin=ganesh_gstin)
+		self.bill("Shree Ganesh Enterprises", hsn="996331", gstin=ganesh_gstin)
 		galaxy = self.portal("Galaxy Automobiles", galaxy_gstin, "GA-1")
 		ganesh = self.portal("Shree Ganesh Enterprises", ganesh_gstin, "SG-1")
 		ims_only = self.portal("Toyota Kirloskar Motor Pvt Ltd", "29AAACT4444A1Z4", "TK-1", is_downloaded_from_2b=0,
@@ -540,17 +571,64 @@ class TestBlockedCreditBySupplier(LawCase):
 		self.assertIn("GA-1", item["message"])
 		self.assertIn("not booked", item["message"])
 		self.assertIn('"automobiles"', item["message"].lower())
-		self.assertIn("997134", found[ganesh.name]["message"])
-		self.assertIn("17(5)(ab)", found[ganesh.name]["message"])
+		self.assertIn("996331", found[ganesh.name]["message"])
+		self.assertIn("17(5)(b)(i)", found[ganesh.name]["message"])
+
+	def test_a_conditional_sac_never_marks_the_supplier(self):
+		"""997134 (a vehicle's insurance), 998714 (its servicing) and 996601 (renting a vehicle) are blocked only for some
+		vehicles: the bill carrying the SAC is a check, but the supplier's other documents are not judged by it — one car
+		policy does not make an insurer's every bill blocked."""
+		for i, (name, sac) in enumerate((("Bharat General Insurers", "997134"), ("Shree Transport Workshop", "998714"),
+										 ("Fleet Vehicle Hire", "996601"))):  # fmt: skip
+			gstin = f"07AAACK{i:04d}A1Z{i}"
+			own = self.bill(name, hsn=sac, gstin=gstin)
+			later = self.bill(name, gstin=gstin)  # no HSN / SAC
+			document = self.portal(name, gstin, f"K-{i}")
+			found = {x["reference_name"]: x for x in self.found("B1")}
+			self.assertIn(own.name, found, sac)
+			self.assertEqual(found[own.name]["severity"], "amber", sac)
+			self.assertNotIn(later.name, found, sac)
+			self.assertNotIn(document.name, found, sac)
+
+	def test_a_name_hint_is_one_issue_per_supplier_and_period(self):
+		"""Where only the supplier's name points to blocked credit, its documents of a period make one issue: every bill
+		line without HSN / SAC and every GSTR-2B document not booked yet, listed with their ITC; not one issue each."""
+		gstin = "07AAACG2222A1Z2"
+		october = [self.bill("Galaxy Automobiles", gstin=gstin, posting_date=f"2026-10-{d:02d}") for d in (3, 9, 21)]
+		portal = [self.portal("Galaxy Automobiles", gstin, f"GA-{n}") for n in (1, 2)]
+		november = self.bill("Galaxy Automobiles", gstin=gstin, posting_date="2026-11-05")
+		other = self.bill("Kia India", posting_date="2026-10-04")
+		found = [i for i in self.found("B1") if "Galaxy Automobiles" in i["message"]]
+		self.assertEqual(sorted(i["period"] for i in found), ["102026", "112026"])
+		[item] = [i for i in found if i["period"] == "102026"]
+		self.assertEqual(item["severity"], "amber")
+		self.assertEqual({(d["doctype"], d["name"]) for d in item["documents"]},
+						 {*(("Purchase Invoice", b.name) for b in october), *((INWARD, d.name) for d in portal)})  # fmt: skip
+		# its ITC is the documents' together: three bills and two documents of ₹180 each
+		self.assertEqual(flt(sum(item["amounts"].values()), 2), 900)
+		self.assertEqual(flt(sum(sum(d["amounts"].values()) for d in item["documents"]), 2), 900)
+		self.assertIn("5 documents", item["message"])
+		self.assertIn('"automobiles"', item["message"].lower())
+		for name in ("GA-1", "GA-2"):
+			self.assertIn(name, item["message"])
+		self.assertEqual((item["reference_doctype"], item["reference_name"]), ("Purchase Invoice", october[0].name))
+		[nov] = [i for i in found if i["period"] == "112026"]
+		self.assertEqual([d["name"] for d in nov["documents"]], [november.name])
+		self.assertIn(other.name, {i["reference_name"] for i in self.found("B1")})  # another supplier: its own issue
 
 	def test_the_word_list_is_one_documented_constant(self):
 		words = [w for _what, _clause, group in law.SUPPLIER_WORDS for w in group]
 		self.assertEqual(len(words), len(set(words)))
-		for word in ("automobile", "automobiles", "motors", "toyota", "maruti", "hyundai", "honda", "mahindra", "kia",
-					 "tata motors", "skoda", "volkswagen", "mg motor", "car", "cars", "restaurant", "caterer",
-					 "caterers", "food", "sweets", "club", "gym", "fitness", "insurance"):  # fmt: skip
+		for word in ("automobile", "automobiles", "automotive", "cars", "car dealer", "car showroom", "car service",
+					 "toyota kirloskar", "maruti suzuki", "kia india", "mg motor", "restaurant", "caterer", "caterers",
+					 "dhaba", "cafe", "gym", "fitness", "gymkhana", "life insurance", "health insurance",
+					 "motor insurance"):  # fmt: skip
 			self.assertIn(word, words)
 			self.assertEqual(word, word.lower().strip())
+		# not specific: a brand or a group is many businesses, a trade word is the trade, insurance alone is any cover
+		for word in ("motors", "toyota", "maruti", "suzuki", "honda", "mahindra", "tata motors", "hyundai", "car", "food",
+					 "foods", "sweets", "club", "insurance"):  # fmt: skip
+			self.assertNotIn(word, words)
 
 
 class TestCreditNotesInIMS(LawCase):
