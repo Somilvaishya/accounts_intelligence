@@ -2307,8 +2307,17 @@ def mark_gstr1(rows: list) -> list:
 	return rows
 
 
+@figure("gstr1.table", "GSTR-1: a table", BOOKS)
+def gstr1_table(ask):
+	"""One side (books, filed) of a GSTR-1 table entry (table, side in extra): sales/tables.figure."""
+	from accounts_intelligence.gst.sales import tables
+
+	return tables.figure(ask)
+
+
 def mark_gstr1_detail(result: dict, gstin: str, period: str) -> dict:
-	"""api.gstr1_detail: summary_books[].drill / summary_filed[].drill {amounts}: the row's documents."""
+	"""api.gstr1_detail: summary_books[].drill / summary_filed[].drill {amounts}: the row's documents; tables[].drill
+	{books, filed}: the table entry's documents on that side (round 6)."""
 	from accounts_intelligence.gst import periods as p
 
 	period = p.return_period(gstin, period)
@@ -2316,6 +2325,9 @@ def mark_gstr1_detail(result: dict, gstin: str, period: str) -> dict:
 		for r in result.get(key) or []:
 			if r.get("description") and r.get("description") != "Net Liability from Amendments":
 				r["drill"] = {"amounts": drill(f"gstr1.{side}", gstin, period, section=r["description"])}
+	for entry in result.get("tables") or []:
+		entry["drill"] = {side: drill("gstr1.table", gstin, period, table=entry["key"], side=side)
+						  for side in ("books", "filed") if entry.get(side) is not None}  # fmt: skip
 	return result
 
 

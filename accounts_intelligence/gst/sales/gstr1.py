@@ -347,6 +347,8 @@ def compute(gstin: str, period: str, save: bool = True, today=None) -> dict:
 	filed = attached_json(log.name) if is_filed and log.filed else None
 
 	due = due_date(gstin, period, preference)
+	from accounts_intelligence.gst.sales import tables
+
 	result = {
 		"gstin": gstin,
 		"return_type": RETURN_TYPE,
@@ -360,6 +362,7 @@ def compute(gstin: str, period: str, save: bool = True, today=None) -> dict:
 		"difference": None,
 		"counts": dict.fromkeys(COUNT_KEYS.values(), 0),
 		"rows": {"rows": [], "truncated": False, "total": 0},
+		"tables": tables.compare(gstin, books, filed),  # table by table (round 6, U11)
 		"stale": 0,
 		"checked_on": started,
 	}
@@ -388,7 +391,7 @@ def compute(gstin: str, period: str, save: bool = True, today=None) -> dict:
 	return result
 
 
-JSON_FIELDS = ("books", "filed", "difference", "counts", "books_summary", "filed_summary", "rows")
+JSON_FIELDS = ("books", "filed", "difference", "counts", "books_summary", "filed_summary", "rows", "tables")
 
 
 def _dumps(value):
@@ -655,6 +658,8 @@ def detail(gstin: str, period: str) -> dict:
 		"summary_books": (record or {}).get("books_summary") or [],
 		"summary_filed": (record or {}).get("filed_summary"),
 		"rows": (record or {}).get("rows", {}).get("rows", []),
+		# table by table (round 6, U11; tables.py): None when the period was not worked out with them
+		"tables": (record or {}).get("tables"),
 		"note": note,
 	}
 

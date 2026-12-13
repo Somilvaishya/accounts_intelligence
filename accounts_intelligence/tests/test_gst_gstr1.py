@@ -550,8 +550,9 @@ class TestGSTR1Api(GSTR1TestCase):
 		with patch.object(gstr1, "compute") as compute:
 			detail = api.gstr1_detail(COMPANY_GSTIN, PERIOD)
 		compute.assert_not_called()  # Final review M7 7: opening it does not work it out
-		self.assertEqual(set(detail), {"summary_books", "summary_filed", "rows", "note"})
-		self.assertEqual((detail["summary_books"], detail["summary_filed"], detail["rows"]), ([], None, []))
+		self.assertEqual(set(detail), {"summary_books", "summary_filed", "rows", "tables", "note"})
+		self.assertEqual((detail["summary_books"], detail["summary_filed"], detail["rows"], detail["tables"]),
+						 ([], None, [], None))  # fmt: skip
 		self.assertIn("not worked out", detail["note"])
 		row = api.gstr1_recompute(COMPANY_GSTIN, PERIOD)
 		self.assertEqual(set(row), PERIOD_KEYS)
