@@ -21,15 +21,24 @@ B1  Section 17(5) watch: a purchase line whose HSN / SAC points to blocked credi
     9963 given in four digits cannot be told apart: a check to give the line its six-digit SAC), life insurance
     (997132), accident and health insurance (997133), motor vehicle insurance (997134, 17(5)(ab)), health and
     fitness centres (999723), and construction or works contract services (9954) capitalised (a fixed-asset line).
-    997131 is pension services (not blocked). Club membership has no SAC of its own in the list (999652 is sports
-    facility operation; 9995 / 999599 membership organisations include trade and professional bodies, not blocked):
-    not watched. Amber: check and mark the line ineligible if blocked; never reversed here.
+    997131 is pension services (not blocked). Motor vehicle servicing, repair and maintenance (17(5)(ab), in so far as
+    it relates to a vehicle whose credit is blocked): the list's one SAC for it, 998714 (maintenance and repair of
+    transport machinery and equipment). Club membership has no SAC of its own in the list (999652 is sports facility
+    operation; 9995 / 999599 membership organisations include trade and professional bodies, not blocked): watched by
+    the supplier only. Where the HSN / SAC cannot say, the supplier does (SUPPLIER_WORDS): a bill line with no HSN /
+    SAC, and a GSTR-2B / IMS invoice or debit note no bill is linked to (not booked yet), are watched when the supplier
+    points to blocked credit — by the HSN / SAC of its other bills (as above), or by a word of its name (automobiles,
+    Toyota, restaurant, gym, insurance ...). A stock item is bought for resale and left out, and a supplier the company
+    buys stock from is not judged by its name ("Foods" there is the trade). Amber: check and mark the line ineligible
+    if blocked; never reversed here.
 B2  A supplier credit note in IMS still No Action or Pending whose GSTR-2B / GSTR-3B period is open: accepting it (or
     its deemed acceptance) takes its tax off the ITC; the amount is that exposure. One in a GSTR-2B whose GSTR-3B is
     filed was deemed accepted with it: nothing is left to decide. One in IMS only (kept out of GSTR-2B) counts in
     the first period from its own whose GSTR-3B is not filed. Amber.
 L3  interest due more than paid (liability/interest.py) already: red once a later return is filed without it.
 """
+
+import re
 
 import frappe
 from frappe.utils import cint, flt, get_last_day
@@ -54,17 +63,41 @@ BLOCKED = (
 	("997133", "accident and health insurance", "17(5)(b)(i)", False),
 	("997134", "motor vehicle insurance", "17(5)(ab)", False),
 	("999723", "health club or fitness centre", "17(5)(b)(ii)", False),
+	("998714", "servicing / repair of transport equipment, motor vehicles included", "17(5)(ab)", False),
 	("9954", "construction / works contract of immovable property", "17(5)(c)-(d)", True),
 )
 VEHICLES = ("8703", "8711")  # a stock item (bought for resale) is 17(5)(a)'s further-supply exception
 FOOD_FOUR = "9963"  # the group given in four digits: food and beverages cannot be told from a stay
 FOOD_CHECK = ("accommodation, food and beverage services given in four digits: check whether it is food and beverages "
 			  "(blocked) or a stay (not blocked)", "17(5)(b)(i)")  # fmt: skip
+# Words of a supplier's name that point to blocked credit, read where the HSN / SAC cannot say (a bill line with none, a
+# GSTR-2B / IMS document not booked yet): (what, clause, words). Whole words or phrases, any case, the name's
+# punctuation read as spaces: "car" is not "Carbon", "gym" not "Gymkhana", "mg motor" is "MG Motor India". Each word
+# once, in lower case.
+SUPPLIER_WORDS = (
+	("motor vehicle, its servicing, repair or insurance", "17(5)(a) / (ab)", (
+		"automobile", "automobiles", "automotive", "motors", "tata motors", "mg motor", "car", "cars", "toyota",
+		"maruti", "suzuki", "hyundai", "honda", "mahindra", "kia", "skoda", "volkswagen", "renault", "nissan",
+	)),
+	("food and beverages or outdoor catering", "17(5)(b)(i)", (
+		"restaurant", "restaurants", "caterer", "caterers", "catering", "food", "foods", "sweets", "cafe", "dhaba",
+	)),
+	("club, health or fitness centre membership", "17(5)(b)(ii)", ("club", "gym", "fitness")),
+	("life, health or motor vehicle insurance", "17(5)(b)(i) / (ab)", ("insurance",)),
+)  # fmt: skip
 NOTES = {
 	"motor vehicle": "blocked unless the vehicle is for further supply of vehicles, transport of passengers or "
 	"imparting driving training",
 	"motor vehicle insurance": "blocked in so far as it relates to a motor vehicle whose credit is blocked",
+	"servicing / repair of transport equipment, motor vehicles included": "blocked in so far as it relates to a motor "
+	"vehicle whose credit is blocked",
+	SUPPLIER_WORDS[0][0]: "blocked unless the vehicle is for further supply of vehicles, transport of passengers or "
+	"imparting driving training; its servicing, repair and insurance in so far as they relate to a motor vehicle whose "
+	"credit is blocked",
+	SUPPLIER_WORDS[3][0]: "blocked for life and health insurance, and for a motor vehicle's in so far as it relates to "
+	"one whose credit is blocked",
 }
+PORTAL_DOC_TYPES = ("Invoice", "Debit Note")  # what adds ITC (a credit note takes it away: B2)
 
 
 def _issue(code, gstin, period, message, action, **kwargs) -> dict:
@@ -287,11 +320,89 @@ def blocked_reason(hsn, fixed_asset, stock_item=0) -> tuple[str, str] | None:
 	return None
 
 
+def name_reason(name) -> tuple[str, str, str] | None:
+	"""(what, clause, word) of the first word of SUPPLIER_WORDS in a supplier's name, else None."""
+	text = " " + " ".join(re.sub(r"[^0-9a-z]+", " ", (name or "").lower()).split()) + " "
+	for what, clause, words in SUPPLIER_WORDS:
+		for word in words:
+			if f" {word} " in text:
+				return what, clause, word
+	return None
+
+
+def _suppliers(company) -> tuple[dict, set]:
+	"""What the company's submitted bills say of each supplier, keyed by the supplier (party) and by its GSTIN: the
+	blocked HSN / SAC its lines carry ({key: {(what, clause): {HSN}}}), and the suppliers it buys stock items from."""
+	prefixes = " or ".join(f"item.gst_hsn_code like '{p}%%'" for p, *_rest in BLOCKED)
+	joins = """
+		from `tabPurchase Invoice` pi
+		join `tabPurchase Invoice Item` item on item.parent = pi.name and item.parenttype = 'Purchase Invoice'
+		left join `tabItem` i on i.name = item.item_code
+		where pi.company = %(company)s and pi.docstatus = 1"""
+	lines = frappe.db.sql(
+		f"""select distinct pi.supplier, pi.supplier_gstin, item.gst_hsn_code, item.is_fixed_asset,
+			ifnull(i.is_stock_item, 0) as is_stock_item {joins} and ({prefixes})""",
+		{"company": company},
+		as_dict=True,
+	)
+	blocked = {}
+	for line in lines:
+		reason = blocked_reason(line.gst_hsn_code, line.is_fixed_asset, line.is_stock_item)
+		if reason and reason != FOOD_CHECK:
+			for key in (line.supplier, line.supplier_gstin):
+				if key:
+					blocked.setdefault(key, {}).setdefault(reason, set()).add(line.gst_hsn_code.strip())
+	stock = set()
+	for supplier, gstin in frappe.db.sql(
+		f"select distinct pi.supplier, pi.supplier_gstin {joins} and i.is_stock_item = 1", {"company": company}
+	):
+		stock.update(key for key in (supplier, gstin) if key)
+	return blocked, stock
+
+
+def supplier_reason(known, supplier, gstin, name) -> tuple[str, str, str] | None:
+	"""(what, clause, basis) when the supplier points to blocked credit: the blocked HSN / SAC of its bills, else
+	a word of its name (not for a supplier the company buys stock from); None otherwise. known: _suppliers()."""
+	blocked, stock = known
+	for key in (supplier, gstin):
+		if key and key in blocked:
+			(what, clause), codes = next(iter(blocked[key].items()))
+			return what, clause, f"by the supplier's bills with HSN {', '.join(sorted(codes))}"
+	if any(key and key in stock for key in (supplier, gstin)):
+		return None
+	found = name_reason(name)
+	if found:
+		what, clause, word = found
+		return what, clause, f'by the supplier\'s name: "{word}"'
+	return None
+
+
+def _note(what) -> str:
+	return f": {NOTES[what]}" if what in NOTES else ""
+
+
+def _has_tax(row) -> bool:
+	return any(abs(flt(row[h])) >= 0.005 for h in HEADS)
+
+
+CHECK_USE = ("Check the use: if the credit is blocked, mark the line ineligible for ITC on the bill (India Compliance "
+			 "then reverses it in 4(B)(1)); if an exception applies (for example a vehicle for further supply, "
+			 "passenger transport or driving training), explain it here.")  # fmt: skip
+
+
 def blocked_credit(gstins) -> list[dict]:
+	company = gst.site_company()
+	known = _suppliers(company)
+	return _bills_blocked(gstins, company, known) + _portal_blocked(gstins, known)
+
+
+def _bills_blocked(gstins, company, known) -> list[dict]:
+	"""B1 of the bills: a line whose HSN / SAC points to blocked credit, or one with no HSN / SAC (not a stock item,
+	with tax) whose supplier does."""
 	prefixes = " or ".join(f"item.gst_hsn_code like '{p}%%'" for p, *_rest in BLOCKED)
 	lines = frappe.db.sql(
 		f"""
-		select pi.name, pi.posting_date, pi.bill_no, pi.supplier_name, pi.supplier_gstin, pi.company_gstin,
+		select pi.name, pi.posting_date, pi.bill_no, pi.supplier, pi.supplier_name, pi.supplier_gstin, pi.company_gstin,
 			pi.ai_itc_status, pi.ai_itc_claimed_in, item.gst_hsn_code, item.is_fixed_asset, item.item_name,
 			ifnull(i.is_stock_item, 0) as is_stock_item,
 			item.igst_amount as igst, item.cgst_amount as cgst, item.sgst_amount as sgst,
@@ -302,40 +413,88 @@ def blocked_credit(gstins) -> list[dict]:
 		where pi.company_gstin in %(gstins)s and pi.company = %(company)s and pi.docstatus = 1
 			and pi.posting_date >= %(start)s and ifnull(pi.is_opening, 'No') != 'Yes'
 			and ifnull(item.is_ineligible_for_itc, 0) = 0 and ifnull(pi.ai_itc_status, '') != %(not_claimable)s
-			and ({prefixes} or item.gst_hsn_code = %(food)s)
+			and ({prefixes} or item.gst_hsn_code = %(food)s or trim(ifnull(item.gst_hsn_code, '')) = '')
 		order by pi.posting_date, pi.name, item.idx
 		""",
-		{"gstins": list(gstins), "company": gst.site_company(), "start": periods.to_date(gst.start_period()),
+		{"gstins": list(gstins), "company": company, "start": periods.to_date(gst.start_period()),
 		 "not_claimable": gst.STATUS_NOT_CLAIMABLE, "food": FOOD_FOUR},
 		as_dict=True,
 	)  # fmt: skip
 	bills = {}
 	for line in lines:
-		reason = blocked_reason(line.gst_hsn_code, line.is_fixed_asset, line.is_stock_item)
-		if not reason:
+		code = (line.gst_hsn_code or "").strip()
+		if code:
+			reason = blocked_reason(code, line.is_fixed_asset, line.is_stock_item)
+			key = (*reason, None) if reason else None  # (what, clause, basis): by its own HSN / SAC
+		elif line.is_stock_item or not _has_tax(line):
+			continue  # bought for resale, or no credit on it
+		else:
+			key = supplier_reason(known, line.supplier, line.supplier_gstin, line.supplier_name)
+		if not key:
 			continue
 		bill = bills.setdefault(line.name, {"line": line, "reasons": {}, "amounts": dict.fromkeys(HEADS, 0.0)})
-		bill["reasons"].setdefault(reason, []).append(line.gst_hsn_code)
+		bill["reasons"].setdefault(key, []).append(code)
 		for h in HEADS:
 			bill["amounts"][h] += flt(line[h])
 	out = []
 	for name, bill in bills.items():
 		line, amounts = bill["line"], {h: flt(v, 2) for h, v in bill["amounts"].items()}
-		what = "; ".join(f"HSN {', '.join(sorted(set(codes)))} ({w}, section {c}{': ' + NOTES[w] if w in NOTES else ''})"
-						 for (w, c), codes in bill["reasons"].items())  # fmt: skip
+		parts = []
+		for (w, c, basis), codes in bill["reasons"].items():
+			if basis:
+				parts.append(f"a line with no HSN / SAC ({w}, section {c}, {basis}{_note(w)})")
+			else:
+				parts.append(f"HSN {', '.join(sorted(set(codes)))} ({w}, section {c}{_note(w)})")
 		period = line.ai_itc_claimed_in if line.ai_itc_status == gst.STATUS_CLAIMED else periods.period_of(line.posting_date)
-		action = ("Check the use: if the credit is blocked, mark the line ineligible for ITC on the bill (India Compliance "
-				  "then reverses it in 4(B)(1)); if an exception applies (for example a vehicle for further supply, "
-				  "passenger transport or driving training), explain it here.")  # fmt: skip
-		if FOOD_CHECK in bill["reasons"]:
+		action = CHECK_USE
+		if any(basis for _w, _c, basis in bill["reasons"]):
+			action = "Give each line its HSN / SAC: the supplier is all that points to blocked credit. " + action
+		if any((w, c) == FOOD_CHECK for w, c, _basis in bill["reasons"]):
 			action = ("Give the line its six-digit SAC: 99633x is food and beverages (blocked), 99631x / 99632x a stay "
 					  "(not blocked). " + action)  # fmt: skip
 		out.append(_issue(
 			"B1", line.company_gstin, period,
-			f"{line.bill_no or name} of {line.supplier_name or line.supplier_gstin or 'the supplier'}: {what} — ITC "
-			f"{gst.money(sum(amounts.values()))} may be blocked under section 17(5).",
+			f"{line.bill_no or name} of {line.supplier_name or line.supplier_gstin or 'the supplier'}: {'; '.join(parts)} "
+			f"— ITC {gst.money(sum(amounts.values()))} may be blocked under section 17(5).",
 			action, severity="amber", area="itc", reference_doctype="Purchase Invoice", reference_name=name,
 			document=line.bill_no or name, amounts=amounts,
+		))  # fmt: skip
+	return out
+
+
+def _portal_blocked(gstins, known) -> list[dict]:
+	"""B1 of a GSTR-2B / IMS invoice or debit note no bill is linked to (not booked yet) whose supplier points to blocked
+	credit; one rejected in IMS, ignored in India Compliance's reconciliation, or shown with no ITC is left out."""
+	start = periods.key(gst.start_period())
+	out = []
+	for d in frappe.get_all(compare.INWARD,
+							filters={"company_gstin": ["in", list(gstins)], "doc_type": ["in", list(PORTAL_DOC_TYPES)],
+									 "link_name": ["is", "not set"]},
+							fields=["name", "company_gstin", "supplier_gstin", "supplier_name", "bill_no", "bill_date",
+									"ims_action", "action", "itc_availability", "is_downloaded_from_2b", "return_period_2b",
+									"sup_return_period", *HEADS],
+							order_by="bill_date, name"):  # fmt: skip
+		if d.ims_action == "Rejected" or d.action == "Ignore" or d.itc_availability == "No" or not _has_tax(d):
+			continue
+		period = compare.portal_period(d)
+		if not periods.is_valid(period) or periods.key(period) < start:
+			continue
+		reason = supplier_reason(known, None, d.supplier_gstin, d.supplier_name)
+		if not reason:
+			continue
+		what, clause, basis = reason
+		amounts = {h: flt(d.get(h), 2) for h in HEADS}
+		where = (f"in GSTR-2B {periods.month_label(period)}" if d.is_downloaded_from_2b and d.return_period_2b
+				 else f"in IMS ({d.ims_action or 'No Action'})")  # fmt: skip
+		out.append(_issue(
+			"B1", d.company_gstin, period,
+			f"{d.bill_no} of {d.supplier_name or d.supplier_gstin} ({d.supplier_gstin}), {where} and not booked yet: "
+			f"{what} (section {clause}, {basis}{_note(what)}) — ITC {gst.money(sum(amounts.values()))} may be blocked "
+			"under section 17(5).",
+			"Check what was bought before the bill is booked: if the credit is blocked, book it with the line ineligible "
+			"for ITC (India Compliance then reverses it in 4(B)(1)); if an exception applies, explain it here.",
+			severity="amber", area="itc", reference_doctype=compare.INWARD, reference_name=d.name, document=d.bill_no,
+			amounts=amounts,
 		))  # fmt: skip
 	return out
 

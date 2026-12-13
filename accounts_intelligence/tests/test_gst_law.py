@@ -1,8 +1,9 @@
 """Tests for the law checks (gst/law.py, comparison U5), each a normal issue with its title in codes.py:
 L7 Rule 86B (when the month's taxable supplies other than exempt and zero-rated exceed ₹50 lakh, at least 1% of the
 output tax is paid in cash: amber "check exemption" unless the exemption is recorded as not applicable, then red; an
-open return is a reminder), B1 the section 17(5) watch (bills whose HSN / SAC points to blocked credit, never reversed
-here), B2 supplier credit notes still undecided in IMS (the ITC they reduce); and L3, interest due more than paid,
+open return is a reminder), B1 the section 17(5) watch (bills whose HSN / SAC points to blocked credit, and where the HSN /
+SAC cannot say, a bill line with none or a GSTR-2B / IMS document not booked yet whose supplier points to it; never
+reversed here), B2 supplier credit notes still undecided in IMS (the ITC they reduce); and L3, interest due more than paid,
 surfacing in Needs you."""
 
 from types import SimpleNamespace
@@ -209,6 +210,141 @@ class TestBlockedCredit(LawCase):
 		self.assertIn("check", check["message"].lower())
 		self.assertIn("six-digit", check["action"])  # give the line its six-digit SAC
 		self.assertNotIn("check whether", found[bills["996331"].name]["message"])
+
+	def test_motor_vehicle_servicing_and_repair_by_its_sac(self):
+		# India Compliance's GST HSN Code list has one SAC for it: 998714, maintenance and repair services of transport
+		# machinery and equipment (section 17(5)(ab): in so far as it relates to a vehicle whose credit is blocked)
+		bills = {hsn: self.bill(hsn, item_code="_Test Non Stock Item") for hsn in ("998714", "998719", "998729")}
+		found = {i["reference_name"]: i for i in self.found("B1")}
+		self.assertEqual({hsn for hsn, b in bills.items() if b.name in found}, {"998714"})
+		item = found[bills["998714"].name]
+		self.assertEqual(item["severity"], "amber")
+		self.assertIn("17(5)(ab)", item["message"])
+		self.assertIn("servicing", item["message"])
+		self.assertIn("in so far as it relates to a motor vehicle whose credit is blocked", item["message"])
+
+
+class TestBlockedCreditBySupplier(LawCase):
+	"""B1 where the HSN / SAC cannot say: a bill line with none, or a GSTR-2B / IMS document not booked yet, whose
+	supplier points to blocked credit by its name or by the HSN / SAC of its other bills."""
+
+	def bill(self, supplier_name, hsn=None, item_code="_Test Non Stock Item", gstin=None, cgst=None, sgst=None,
+			 posting_date=None, **line):  # fmt: skip
+		kwargs = {"item_code": "_Test Trading Goods 1", "rate": 1000}
+		if posting_date:
+			kwargs.update(posting_date=posting_date, set_posting_time=1)
+		bill = self.make_pi(**kwargs)
+		frappe.db.set_value("Purchase Invoice", bill.name, {"supplier": supplier_name, "supplier_name": supplier_name,
+															"supplier_gstin": gstin or bill.supplier_gstin})  # fmt: skip
+		values = {"gst_hsn_code": hsn, "item_code": item_code, **line}
+		if cgst is not None:
+			values.update(cgst_amount=cgst, sgst_amount=sgst if sgst is not None else cgst)
+		frappe.db.set_value("Purchase Invoice Item", {"parent": bill.name}, values)
+		return bill
+
+	def portal(self, supplier_name, gstin, bill_no, period="102026", **kwargs):
+		"""A GSTR-2B document of the supplier no bill is linked to (not booked yet)."""
+		args = {"supplier_name": supplier_name, "supplier_gstin": gstin, "bill_no": bill_no, "bill_date": "2026-10-15",
+				"link_doctype": None, "link_name": None, "is_downloaded_from_2b": 1, "return_period_2b": period,
+				"sup_return_period": period, "items": [{"taxable_value": 1000, "rate": 18, "cgst": 90, "sgst": 90}],
+				"document_value": 1180}  # fmt: skip
+		args.update(kwargs)
+		return self.make_inward(frappe._dict(doctype="Purchase Invoice", name=None, posting_date="2026-10-15"), **args)
+
+	def test_toyota_and_galaxy_automobiles_bills_without_hsn_are_flagged(self):
+		"""The owner's Delhi bills of October 2026 from Toyota / Galaxy Automobiles, ITC 8,772.79, booked without HSN."""
+		galaxy = self.bill("Galaxy Automobiles", cgst=2193.20, sgst=2193.19, posting_date="2026-10-12")
+		toyota = self.bill("Toyota Kirloskar Motor Pvt Ltd", cgst=2193.20, sgst=2193.20, posting_date="2026-10-20")
+		found = {i["reference_name"]: i for i in self.found("B1")}
+		self.assertIn(galaxy.name, found)
+		self.assertIn(toyota.name, found)
+		self.assertEqual(flt(sum(found[b.name]["amounts"][h] for b in (galaxy, toyota) for h in HEADS), 2), 8772.79)
+		for bill, word in ((galaxy, "automobiles"), (toyota, "toyota")):
+			item = found[bill.name]
+			self.assertEqual((item["severity"], item["period"]), ("amber", "102026"))
+			self.assertIn("no HSN / SAC", item["message"])
+			self.assertIn(f'"{word}"', item["message"].lower())
+			self.assertIn("17(5)", item["message"])
+			self.assertIn("motor vehicle", item["message"])
+
+	def test_supplier_name_words_whole_words_any_case(self):
+		named = {name: self.bill(name) for name in (
+			"SAGAR RATNA RESTAURANT", "Shree Caterers", "Bikanervala Sweets", "Gold's Gym", "Delhi Gymkhana Club",
+			"HDFC Ergo General Insurance Co", "Kia India", "MG Motor India",
+			"Carbon Supplies", "Scarface Industries", "Oxford Book Depot", "Insurancekart Traders",
+		)}  # fmt: skip
+		found = {i["reference_name"] for i in self.found("B1")}
+		flagged = {name for name, bill in named.items() if bill.name in found}
+		self.assertEqual(flagged, {"SAGAR RATNA RESTAURANT", "Shree Caterers", "Bikanervala Sweets", "Gold's Gym",
+								   "Delhi Gymkhana Club", "HDFC Ergo General Insurance Co", "Kia India", "MG Motor India"})  # fmt: skip
+
+	def test_what_is_not_flagged_by_the_supplier(self):
+		plain = self.bill("_Test Registered Supplier")  # nothing in the name, no blocked bills
+		stock = self.bill("Shiva Motors", item_code="_Test Trading Goods 1")  # a stock item: bought for resale
+		with_hsn = self.bill("Galaxy Automobiles", hsn="998729")  # its own SAC says what it is
+		marked = self.bill("Galaxy Automobiles", is_ineligible_for_itc=1)
+		no_tax = self.bill("Galaxy Automobiles", cgst=0, sgst=0)
+		found = {i["reference_name"] for i in self.found("B1")}
+		for bill in (plain, stock, with_hsn, marked, no_tax):
+			self.assertNotIn(bill.name, found)
+
+	def test_a_supplier_whose_other_bills_carry_blocked_hsn(self):
+		food = self.bill("Shree Ganesh Enterprises", hsn="996331")
+		later = self.bill("Shree Ganesh Enterprises")
+		found = {i["reference_name"]: i for i in self.found("B1")}
+		self.assertIn(food.name, found)
+		self.assertIn(later.name, found)
+		self.assertIn("no HSN / SAC", found[later.name]["message"])
+		self.assertIn("996331", found[later.name]["message"])
+		self.assertIn("food and beverages", found[later.name]["message"])
+
+	def test_a_supplier_of_stock_is_not_flagged_by_its_name(self):
+		"""A supplier the company buys stock from (bought for resale) is not judged by its name: 'Foods' there is the
+		trade, not a meal."""
+		gstin = "07AAACR1111A1Z1"  # a GSTR-2B document is the supplier's by its GSTIN
+		self.bill("Royal Dry Foods", hsn="08021100", item_code="_Test Trading Goods 1", gstin=gstin)
+		freight = self.bill("Royal Dry Foods", gstin=gstin)
+		document = self.portal("Royal Dry Foods", gstin, "RDF-9")
+		elsewhere = self.portal("Royal Dry Foods", "07AAACR5555A1Z5", "RDF-10")  # another GSTIN, no stock bought there
+		found = {i["reference_name"] for i in self.found("B1")}
+		self.assertNotIn(freight.name, found)
+		self.assertNotIn(document.name, found)
+		self.assertIn(elsewhere.name, found)
+
+	def test_gstr2b_and_ims_documents_not_booked_yet(self):
+		galaxy_gstin, ganesh_gstin = "07AAACG2222A1Z2", "07AAACS3333A1Z3"
+		self.bill("Shree Ganesh Enterprises", hsn="997134", gstin=ganesh_gstin)
+		galaxy = self.portal("Galaxy Automobiles", galaxy_gstin, "GA-1")
+		ganesh = self.portal("Shree Ganesh Enterprises", ganesh_gstin, "SG-1")
+		ims_only = self.portal("Toyota Kirloskar Motor Pvt Ltd", "29AAACT4444A1Z4", "TK-1", is_downloaded_from_2b=0,
+							   return_period_2b=None, is_downloaded_from_ims=1, ims_action="No Action")  # fmt: skip
+		plain = self.portal("_Test Registered Supplier", "24AABCR6898M1ZN", "PL-1")
+		booked = self.bill("Galaxy Automobiles", hsn="998729", gstin=galaxy_gstin)
+		linked = self.make_inward(booked, supplier_name="Galaxy Automobiles", supplier_gstin=galaxy_gstin,
+								  return_period_2b="102026", is_downloaded_from_2b=1)  # fmt: skip
+		credit_note = self.portal("Galaxy Automobiles", galaxy_gstin, "GA-CN", doc_type="Credit Note")
+		rejected = self.portal("Galaxy Automobiles", galaxy_gstin, "GA-R", is_downloaded_from_ims=1, ims_action="Rejected")
+		found = {i["reference_name"]: i for i in self.found("B1") if i["reference_doctype"] == INWARD}
+		self.assertEqual(set(found), {galaxy.name, ganesh.name, ims_only.name})
+		for name in (plain.name, linked.name, credit_note.name, rejected.name):
+			self.assertNotIn(name, found)
+		item = found[galaxy.name]
+		self.assertEqual((item["severity"], item["area"], item["period"]), ("amber", "itc", "102026"))
+		self.assertEqual(item["amounts"], {"igst": 0, "cgst": 90, "sgst": 90, "cess": 0})
+		self.assertIn("GA-1", item["message"])
+		self.assertIn("not booked", item["message"])
+		self.assertIn('"automobiles"', item["message"].lower())
+		self.assertIn("997134", found[ganesh.name]["message"])
+		self.assertIn("17(5)(ab)", found[ganesh.name]["message"])
+
+	def test_the_word_list_is_one_documented_constant(self):
+		words = [w for _what, _clause, group in law.SUPPLIER_WORDS for w in group]
+		self.assertEqual(len(words), len(set(words)))
+		for word in ("automobile", "automobiles", "motors", "toyota", "maruti", "hyundai", "honda", "mahindra", "kia",
+					 "tata motors", "skoda", "volkswagen", "mg motor", "car", "cars", "restaurant", "caterer",
+					 "caterers", "food", "sweets", "club", "gym", "fitness", "insurance"):  # fmt: skip
+			self.assertIn(word, words)
+			self.assertEqual(word, word.lower().strip())
 
 
 class TestCreditNotesInIMS(LawCase):
