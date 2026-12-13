@@ -961,7 +961,7 @@ def role_payable(ask):
 
 # ── GSTR-3B (gst/liability/gstr3b.py) ───────────────────────────────────────
 
-TAX_ONLY = frozenset({"4C", "5.1", "6.1"})
+TAX_ONLY = frozenset({"4C", "5.1", "6.1", "4A1", "4A2", "4A3", "4A4", "4B1", "4D1", "4D2"})
 DOC_TABLES = {"3.1a": ("3.1a",), "3.1b": ("3.1b",), "3.1c": ("3.1c",), "3.1d": ("3.1d",), "3.1e": ("3.1e",),
 			  "3.1.1": ("3.1.1",), "3.2": ("3.2",), "5": ("5",), "6.1": ("3.1a", "3.1b", "3.1d")}  # fmt: skip
 
@@ -975,8 +975,9 @@ def _books_part(ask, gstin, period):
 	if key not in ask.memo:
 		record = frappe.db.get_value(gstr3b.DOCTYPE, gstr3b.name_of(gstin, period), ["books", "stale", "checked_on"],
 									 as_dict=True)  # fmt: skip
-		if record and record.books and not record.stale:
-			ask.memo[key] = (json.loads(record.books), record.checked_on, True)
+		stored = json.loads(record.books) if record and record.books and not record.stale else None
+		if stored and "blocked" in stored:  # one of the current shape (gstr3b._fresh)
+			ask.memo[key] = (stored, record.checked_on, True)
 		else:
 			ask.memo[key] = (gstr3b.books(gstin, period), None, False)
 	return ask.memo[key]
@@ -1030,6 +1031,8 @@ def _table_books(ask, table) -> tuple[dict, list, list]:
 	total = _side(_need(gstr3b._lines(table, tables), f"Table {table} of the books"), table)
 	if table == "4C":
 		docs, live = register_rows(gstin, period, "4C"), tieout.books(gstin, period)["4C"]
+	elif table in gstr3b.ROW_TABLES:
+		docs, live = table4_row_rows(ask, gstin, period, table)
 	else:
 		docs, live = table_rows(ask, gstin, period, DOC_TABLES[table], _keys(total))
 	lines = []
@@ -1040,6 +1043,33 @@ def _table_books(ask, table) -> tuple[dict, list, list]:
 		worked = f"as worked out on {_moment(checked_on)}" if checked_on else "as worked out now"
 		lines.append(line(f"The figure {worked} less its documents now: {NOT_EXPLAINED}", changed, kind=DIFFERENCE))
 	return total, docs, lines
+
+
+def table4_row_rows(ask, gstin, period, table) -> tuple[list, dict]:
+	"""(the documents of a row of Table 4 on the books' side, their total now) (gstr3b.row_value, P2-2): a 4(A) row the
+	register's bills claimed in it; 4(B)(1) its rule 42 / 43, section 17(5) and rule 38 reversal journal entries and the
+	blocked tax of the bills claimed in the return; 4(D)(1) the reclaim journal entries; 4(D)(2) India Compliance's
+	bills with ITC restricted by place of supply."""
+	from accounts_intelligence.gst.liability import gstr3b
+
+	part, row_3b = gstr3b.ROW_TABLES[table]
+	if table == "4D2":
+		return table_rows(ask, gstin, period, ("4D:OTH",), HEADS)
+	register = tieout.books(gstin, period)
+	if part == "4A":
+		return register_rows(gstin, period, f"4A:{row_3b}"), register["4A"][row_3b]
+	if table == "4D1":
+		return register_rows(gstin, period, "reclaim"), register["reclaim"]
+	docs = register_rows(gstin, period, "4B:RUL")
+	for doctype in gst.DOCTYPES:
+		names = frappe.get_all(doctype, filters={"company_gstin": gstin, "ai_itc_status": gst.STATUS_CLAIMED,
+												 "ai_itc_claimed_in": period, "docstatus": 1}, pluck="name")  # fmt: skip
+		docs += bill_rows(
+			doctype, names, note="Tax on items not eligible for ITC (section 17(5)): in 4(A) and reversed in 4(B)(1)",
+			pick=lambda b: (lambda v: v if any(abs(x) >= 0.005 for x in v.values()) else None)(
+				{h: flt(flt(b.tax[h]) - flt(b.itc[h]), 2) for h in HEADS}), tag="blocked",
+		)  # fmt: skip
+	return docs, plus(register["4B"]["RUL"], gstr3b.blocked(gstin, period))
 
 
 def _moment(value) -> str:

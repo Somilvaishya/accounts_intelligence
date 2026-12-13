@@ -5,6 +5,14 @@ Books, per GSTIN and return period (a quarterly filer's quarter, named by its la
 	3.1(a)-(e), 3.1.1, 3.2, 5   India Compliance's GSTR 3B Report, worked out by posting date and read with the
 	                            same reader as the filed return (retsum.parse), so both sides use one key map
 	4C                          the claim register (round 1's tieout.books: 4A - 4B + reclaims)
+	4(A)(1)-(4), 4(B)(1), 4(D)   each row on its own (P2-2): 4(A) rows the register's claims by row; 4(B)(1) the
+	                            permanent reversals booked (rule 42 / 43, section 17(5) and rule 38 journal entries)
+	                            and the blocked tax of the bills claimed in the return (Circular 170/02/2022: reported
+	                            in 4(A) at GSTR-2B and reversed in 4(B)(1)); 4(D)(1) the reclaims booked; 4(D)(2)
+	                            India Compliance's ITC restricted by place of supply. 4(A)(1), 4(A)(4) and 4(D)(2) are
+	                            also set against GSTR-2B's import, ISD and ITC-not-available documents (L13), and
+	                            4(D)(1) against the ECRS balance rebuilt from the returns filed from the start period
+	                            (4(B)(2) less 4(D)(1); with this return's own 4(B)(2), as GSTN's check reads it: L14)
 	6.1 tax payable             3.1(a) + 3.1(b) tax (other than reverse charge) and 3.1(d) tax (reverse charge)
 	5.1                         interest and late fee due (interest.py)
 Filed: the GSTR-3B the portal sent (GST Period filed_json, retsum.parse), with 5.1 / 6.1 typed by hand where the
@@ -44,7 +52,12 @@ TIES, DIFFERS, AWAITING, PARTLY, NOT_FILED = "Ties", "Differs", "Awaiting filed 
 NOT_WORKED_OUT = "Not worked out yet"
 UNKNOWN = filing.UNKNOWN
 T_TIES, T_DIFFERS, T_UNREADABLE, T_NA = "ties", "differs", "unreadable", "na"
-TABLES = ("3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "4C", "5", "5.1", "6.1")
+TABLES = ("3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "4A1", "4A2", "4A3", "4A4", "4B1", "4C", "4D1", "4D2", "5",
+		  "5.1", "6.1")  # fmt: skip
+# P2-2: Table 4 row by row, each (part of Table 4, GSTN's row)
+ROW_TABLES = {"4A1": ("4A", "IMPG"), "4A2": ("4A", "IMPS"), "4A3": ("4A", "ISRC"), "4A4": ("4A", "ISD"),
+			  "4B1": ("4B", "RUL"), "4D1": ("4D", "RUL"), "4D2": ("4D", "OTH")}  # fmt: skip
+GSTR2B_ROWS = ("4A1", "4A4", "4D2")  # rows GSTR-2B has its own figure for (L13)
 LABELS = {
 	"3.1a": "3.1(a) Outward taxable supplies",
 	"3.1b": "3.1(b) Zero-rated supplies",
@@ -53,13 +66,20 @@ LABELS = {
 	"3.1e": "3.1(e) Non-GST supplies",
 	"3.1.1": "3.1.1 Supplies through e-commerce operators",
 	"3.2": "3.2 Inter-state supplies to unregistered, composition and UIN holders",
+	"4A1": "4(A)(1) Import of goods",
+	"4A2": "4(A)(2) Import of services",
+	"4A3": "4(A)(3) Inward supplies liable to reverse charge",
+	"4A4": "4(A)(4) Inward supplies from ISD",
+	"4B1": "4(B)(1) ITC reversed: rules 38, 42 and 43 and section 17(5)",
 	"4C": "4(C) Net ITC available",
+	"4D1": "4(D)(1) ITC reclaimed, reversed in 4(B)(2) earlier",
+	"4D2": "4(D)(2) Ineligible ITC: section 16(4) and place of supply",
 	"5": "5 Exempt, nil-rated and non-GST inward supplies",
 	"5.1": "5.1 Interest and late fee",
 	"6.1": "6.1 Payment of tax",
 }
 # L1: a filed table differs from the books. 4(C) is R13 (round 1's tie-out); 5.1 is L3 / L4 (interest.py).
-L1_TABLES = tuple(t for t in TABLES if t not in ("4C", "5.1"))
+L1_TABLES = tuple(t for t in TABLES if t not in ("4C", "5.1", *ROW_TABLES))  # Table 4's rows are L12
 BOOKS_TABLES = ("3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "5")
 KEYS = ("taxable", *HEADS)
 QUARTERS = {3: "Jan - Mar", 6: "Apr - Jun", 9: "Jul - Sep", 12: "Oct - Dec"}
@@ -130,8 +150,42 @@ def books(gstin: str, period: str) -> dict:
 	result["4"] = tieout.books(gstin, period)
 	ineligible = (report.get("itc_elg") or {}).get("itc_inelg") or []
 	result["4D"] = {row["ty"]: tieout._gstn_heads(row) for row in ineligible if row.get("ty") in ("RUL", "OTH")}
+	result["blocked"] = blocked(gstin, period)
 	result["6.1"] = {"liability": liability(result)}
 	return result
+
+
+def blocked(gstin: str, period: str) -> dict:
+	"""Tax on the items not eligible for ITC (section 17(5) and the like) of the bills claimed in the return: the register
+	claims their eligible part only; filed as Circular 170/02/2022 says, the blocked part is in 4(A) and in 4(B)(1)."""
+	from accounts_intelligence.gst import bills
+
+	total = zero()
+	for doctype in gst.DOCTYPES:
+		names = frappe.get_all(doctype, filters={"company_gstin": gstin, "ai_itc_status": gst.STATUS_CLAIMED,
+												 "ai_itc_claimed_in": period, "docstatus": 1}, pluck="name")  # fmt: skip
+		for bill in bills.load(doctype, names).values():
+			add(total, {h: flt(bill.tax[h]) - flt(bill.itc[h]) for h in HEADS})
+	return total
+
+
+def row_value(table: str, tables: dict | None) -> dict | None:
+	"""A row of Table 4 (ROW_TABLES) on one side: the filed return's (GSTN's Table 4, tieout.parse_filed) or the books'
+	(the register's Table 4, tieout.books, with the blocked tax and India Compliance's 4(D)); None when not had."""
+	four = (tables or {}).get("4")
+	if four is None:
+		return None
+	part, row = ROW_TABLES[table]
+	if "reclaim" not in four:  # the filed return
+		return four[part][row]
+	if part == "4A":
+		return four["4A"][row]
+	if table == "4B1":
+		return None if tables.get("blocked") is None else add(dict(four["4B"]["RUL"]), tables["blocked"])
+	if table == "4D1":
+		return four["reclaim"]
+	inelg = tables.get("4D")
+	return None if inelg is None else add(zero(), inelg.get("OTH"))
 
 
 # ── filed ───────────────────────────────────────────────────────────────────
@@ -179,6 +233,9 @@ def _lines(table: str, tables: dict | None, dues: dict | None = None) -> dict | 
 	if table == "4C":
 		value = tables.get("4")
 		return None if value is None else {"4C": _th(value["4C"])}
+	if table in ROW_TABLES:
+		value = row_value(table, tables)
+		return None if value is None else {LABELS[table].split(" ")[0]: _th(value)}
 	if table == "5":
 		value = tables.get("5")
 		if value is None:
@@ -229,6 +286,35 @@ def compare(books_lines: dict | None, filed_lines: dict | None, tolerance: float
 	return table, off
 
 
+def _judge_rows(tables: dict, filed: dict | None, extra: dict, tolerance: float):
+	"""Table 4's rows beyond books against filed (P2-2), in place: 4(A)(1), 4(A)(4) and 4(D)(2) also against GSTR-2B
+	(gstr2b, gstr2b_difference = filed − GSTR-2B, gstr2b_state: ties / differs / unreadable while GSTR-2B of a month is
+	not downloaded or the filed row is not had); 4(D)(1) against the ECRS balance (ecrs: before, reversed_now (this
+	return's 4(B)(2)), available, reclaimed (its 4(D)(1)), beyond, state within / beyond / unreadable, basis)."""
+	portal = extra.get("gstr2b") or {}
+	for table in GSTR2B_ROWS:
+		value = tables[table]
+		mine = portal.get(table)
+		value["gstr2b"] = None if mine is None else _th(mine)
+		value["gstr2b_difference"], value["gstr2b_state"] = None, T_UNREADABLE
+		if mine is not None and value["filed"] is not None:
+			diff = _minus(value["filed"], _th(mine))
+			value["gstr2b_difference"] = diff
+			value["gstr2b_state"] = T_DIFFERS if any(abs(diff[h]) >= tolerance for h in HEADS) else T_TIES
+	value = tables["4D1"]
+	four = (filed or {}).get("4")
+	before = extra.get("ecrs_before")
+	ecrs = {"before": None, "reversed_now": None, "available": None, "reclaimed": None, "beyond": None,
+			"state": T_UNREADABLE, "basis": extra.get("ecrs_basis")}  # fmt: skip
+	if four is not None and before is not None:
+		reversed_now, reclaimed = add(zero(), four["4B"]["OTH"]), add(zero(), four["4D"]["RUL"])
+		available = add(add(zero(), before), reversed_now)
+		beyond = {h: flt(max(flt(reclaimed[h]) - flt(available[h]), 0.0), 2) for h in HEADS}
+		ecrs.update(before=add(zero(), before), reversed_now=reversed_now, available=available, reclaimed=reclaimed,
+					beyond=beyond, state="beyond" if any(beyond[h] >= tolerance for h in HEADS) else "within")  # fmt: skip
+	value["ecrs"] = ecrs
+
+
 def status_of(is_filed: bool, has_data: bool, tables: dict, dues: list) -> str:
 	if not is_filed:
 		return NOT_FILED
@@ -254,8 +340,9 @@ def _dues(gstin, period, filed, due_on, filed_on, day):
 	return interest.dues(gstin, period, filed, due_on, filed_on, day)
 
 
-def work_out(gstin: str, period: str, books_tables: dict | None, raw, hand, day=None) -> tuple[dict, dict]:
-	"""(the period's row, {table: differing lines}) from the books part (None when not had) and the filed data."""
+def work_out(gstin: str, period: str, books_tables: dict | None, raw, hand, day=None, extra=None) -> tuple[dict, dict]:
+	"""(the period's row, {table: differing lines}) from the books part (None when not had) and the filed data; extra
+	(_extra): GSTR-2B's figures of the rows that have one and the ECRS balance before the period."""
 	from accounts_intelligence.gst import views
 
 	day = getdate(day) if day else _today()
@@ -290,6 +377,7 @@ def work_out(gstin: str, period: str, books_tables: dict | None, raw, hand, day=
 		else:
 			books_side = _lines(table, books_tables)
 		tables[table], off[table] = compare(books_side, _lines(table, filed), tolerance)
+	_judge_rows(tables, filed, extra or {}, tolerance)
 	row.update(
 		tables=tables,
 		interest=interest,
@@ -319,11 +407,91 @@ def _load(gstins) -> dict:
 			tieout.DOCTYPE, filters={"gstin": ["in", list(gstins)]}, fields=["gstin", "period", "filed_json"]
 		)
 	}
-	return {"records": records, "raws": raws}
+	return {"records": records, "raws": raws, "gstr2b": _gstr2b_figures(gstins)}
+
+
+GSTR2B_CLASSES = {"4A1": ("IMPG", "IMPGSEZ"), "4A4": ("ISD", "ISDA")}
+CREDIT_NOTE_TYPES = ("Credit Note", "ISD Credit Note")
+
+
+def _gstr2b_figures(gstins) -> dict:
+	"""{"months": {(gstin, month)} with GSTR-2B downloaded, "rows": {(gstin, month): {4A1, 4A4, 4D2: heads}}} in two
+	queries: 4(A)(1) GSTR-2B's import documents (IMPG, IMPGSEZ), 4(A)(4) its ISD documents (ISD credit notes taken
+	away), 4(D)(2) its documents with ITC not available (place of supply; section 16(4): filed after the cut-off),
+	credit notes taken away; ITC available for the first two."""
+	gstins = list(gstins)
+	months = {
+		(r.gstin, r.return_period)
+		for r in frappe.get_all("GSTR Import Log", filters={"gstin": ["in", gstins], "return_type": "GSTR2b",
+							   "request_id": ["in", ["", None]]}, fields=["gstin", "return_period"])  # fmt: skip
+	}
+	rows = {}
+	for r in frappe.db.sql(
+		"""
+		select company_gstin as gstin, return_period_2b as month, classification, doc_type, itc_availability,
+			sum(igst) as igst, sum(cgst) as cgst, sum(sgst) as sgst, sum(cess) as cess
+		from `tabGST Inward Supply`
+		where company_gstin in %(gstins)s and is_downloaded_from_2b = 1 and ifnull(return_period_2b, '') != ''
+		group by company_gstin, return_period_2b, classification, doc_type, itc_availability
+		""",
+		{"gstins": gstins},
+		as_dict=True,
+	):
+		sign = -1 if r.doc_type in CREDIT_NOTE_TYPES else 1
+		figures = rows.setdefault((r.gstin, r.month), {table: zero() for table in GSTR2B_ROWS})
+		if r.itc_availability == "No":
+			add(figures["4D2"], r, sign)
+			continue
+		for table, classes in GSTR2B_CLASSES.items():
+			if r.classification in classes and r.itc_availability == "Yes":
+				add(figures[table], r, sign)
+	return {"months": months, "rows": rows}
+
+
+def _extra(gstin: str, period: str, data: dict) -> dict:
+	"""What a row of Table 4 is set against beyond the books (_judge_rows): GSTR-2B's figures of the period's months
+	(None while one is not downloaded) and the ECRS balance before the period."""
+	months = tieout.months(gstin, period)
+	portal = data.get("gstr2b") or {"months": set(), "rows": {}}
+	gstr2b = None
+	if all((gstin, m) in portal["months"] for m in months):
+		gstr2b = {table: zero() for table in GSTR2B_ROWS}
+		for m in months:
+			for table, heads in (portal["rows"].get((gstin, m)) or {}).items():
+				add(gstr2b[table], heads)
+	before, basis = _ecrs_before(gstin, period, data)
+	return {"gstr2b": gstr2b, "ecrs_before": before, "ecrs_basis": basis}
+
+
+def _ecrs_before(gstin: str, period: str, data: dict) -> tuple[dict | None, str]:
+	"""(the ECRS balance before the period, its basis): 4(B)(2) less 4(D)(1) of every return filed from the GSTIN's
+	first period (the start period) before it, read from what the portal sent (or Table 4 typed by hand); None when one
+	of those returns cannot be read. An opening balance reported on the portal before the start period is not here."""
+	memo = data.setdefault("ecrs", {})
+	if gstin not in memo:
+		running, found = zero(), {}
+		for p in return_periods(gstin):
+			found[p] = None if running is None else dict(running)
+			if running is None or not periods.is_filed(gstin, p):
+				continue
+			four = tieout.parse_filed(data["raws"].get((gstin, p))) if data["raws"].get((gstin, p)) else None
+			if four is None:
+				running = None
+				continue
+			add(running, four["4B"]["OTH"])
+			add(running, four["4D"]["RUL"], -1)
+		memo[gstin] = found
+	start = periods.month_label(return_periods(gstin)[0]) if return_periods(gstin) else ""
+	basis = (f"Rebuilt from the GSTR-3B returns filed from {start}: 4(B)(2) less 4(D)(1). An ECRS opening balance "
+			 "reported on the portal before then is not here (GSTN's ECRS statement is not fetched).")  # fmt: skip
+	return memo[gstin].get(period), basis
 
 
 def _fresh(record):
-	return _json(record.books) if record and record.books and not record.stale else None
+	"""The stored books part when it is fresh and of the current shape (one worked out before Table 4 was judged row by
+	row, P2-2, has no blocked tax: it is worked out again)."""
+	books_part = _json(record.books) if record and record.books and not record.stale else None
+	return books_part if books_part and "blocked" in books_part else None
 
 
 def _row(gstin, period, data, day=None, compute=False) -> tuple[dict, dict]:
@@ -344,7 +512,7 @@ def _row(gstin, period, data, day=None, compute=False) -> tuple[dict, dict]:
 			stored = _fresh(record)
 			checked_on = record.checked_on if stored is not None else None
 			waiting = stored is None
-	row, off = work_out(gstin, period, stored, raw, hand, day)
+	row, off = work_out(gstin, period, stored, raw, hand, day, _extra(gstin, period, data))
 	if waiting:
 		row.update(status=NOT_WORKED_OUT, tables={})
 		off = {}
@@ -482,7 +650,8 @@ def compute(gstin: str, period: str, save: bool = True) -> dict:
 	name = name_of(gstin, period)
 	record = frappe.db.get_value(DOCTYPE, name, ["hand_tables"], as_dict=True)
 	raw = frappe.db.get_value(tieout.DOCTYPE, tieout.name_of(gstin, period), "filed_json")
-	row, _off = work_out(gstin, period, figures, raw, _json(record.hand_tables) if record else None)
+	row, _off = work_out(gstin, period, figures, raw, _json(record.hand_tables) if record else None,
+						extra=_extra(gstin, period, _load([gstin])))
 	row["checked_on"] = str(started)
 	if save and row["filed"]:
 		_store(gstin, period, figures, row, started)
@@ -586,6 +755,8 @@ def after_tieout(gstin: str, period: str, table4: dict):
 	figures = _json(record.books)
 	if figures and figures.get("4") != json.loads(_dumps(table4)):
 		figures["4"] = table4
+		if "blocked" in figures:  # the claims moved: so may the blocked tax of the bills claimed (4(B)(1))
+			figures["blocked"] = blocked(gstin, period)
 		frappe.db.set_value(DOCTYPE, name, "books", _dumps(figures))
 
 
@@ -690,6 +861,87 @@ def _l1(gstin, period, row, off, reference) -> list[dict]:
 	return out
 
 
+ROW_ACTION = {
+	"4B1": "Circular 170/02/2022: report the tax blocked by section 17(5) (and rules 38 / 42 / 43 reversals) in 4(A) and "
+		   "reverse it in 4(B)(1), not netted off 4(A)(5) nor in 4(B)(2) (which feeds the ECRS as reclaimable); report "
+		   "the difference in the next GSTR-3B or correct the books, or explain it.",
+	"4D1": "Reclaim in 4(D)(1) only what was reversed in 4(B)(2) and is now allowed (rule 37 paid, supplier's return "
+		   "filed), as the reclaim journal entries book it; correct the books or the next return, or explain it.",
+	"4D2": "4(D)(2) carries ITC not available by section 16(4) or the place of supply (GSTR-2B's ITC not available): it "
+		   "changes no credit; make the books' figure match or explain it.",
+}
+DEFAULT_ROW_ACTION = ("Report the row as the register books it (the right row of 4(A) for imports, reverse charge and ISD) "
+					  "in the next GSTR-3B, or correct the register, or explain it.")  # fmt: skip
+
+
+def _l12(gstin, period, row, off, reference) -> list[dict]:
+	"""L12: a row of Table 4 (4(A)(1)-(4), 4(B)(1), 4(D)) filed differs from the books. Amber when net ITC 4(C) ties
+	(the credit is right, its row is not) and for 4(D) (it changes no credit); red otherwise (R13 has the net)."""
+	out = []
+	net_ties = (row["tables"].get("4C") or {}).get("state") == T_TIES
+	for table in ROW_TABLES:
+		lines = off.get(table) or []
+		if not lines:
+			continue
+		diff = lines[0][1]
+		amber = net_ties or table.startswith("4D")
+		out.append(
+			issue(
+				"L12", gstin, period,
+				f"GSTR-3B {period} of {gstin}: {LABELS[table]} filed differs from the books (filed − books) — "
+				f"{_heads_text(diff, HEADS)}" + (" (net ITC 4(C) ties: the credit is in another row)." if net_ties else "."),
+				ROW_ACTION.get(table, DEFAULT_ROW_ACTION), severity="amber" if amber else "red", section="earlier",
+				reference_doctype=reference[0], reference_name=reference[1], document=table, amounts=diff, table=table,
+			)
+		)  # fmt: skip
+	return out
+
+
+def _l13(gstin, period, row, reference) -> list[dict]:
+	"""L13: 4(A)(1), 4(A)(4) or 4(D)(2) filed differs from GSTR-2B's own documents of the period (amber)."""
+	out = []
+	for table in GSTR2B_ROWS:
+		value = row["tables"].get(table) or {}
+		if value.get("gstr2b_state") != T_DIFFERS:
+			continue
+		diff = value["gstr2b_difference"]
+		over = any(flt(diff[h]) >= gst.tolerance() for h in HEADS) and table != "4D2"
+		out.append(
+			issue(
+				"L13", gstin, period,
+				f"GSTR-3B {period} of {gstin}: {LABELS[table]} filed differs from GSTR-2B (filed − GSTR-2B) — "
+				f"{_heads_text(diff, HEADS)}.",
+				("ITC claimed beyond GSTR-2B counts towards a DRC-01C intimation (rule 88D): check the documents behind "
+				 "it, or explain it." if over else
+				 "GSTR-2B shows more than was filed: find the documents not reported (or reported in another row), or "
+				 "explain it."),
+				severity="amber", section="earlier", reference_doctype=reference[0], reference_name=reference[1],
+				document=table, amounts=diff, table=table,
+			)
+		)  # fmt: skip
+	return out
+
+
+def _l14(gstin, period, row, reference) -> list[dict]:
+	"""L14: 4(D)(1) reclaims more than the ECRS balance rebuilt from the returns (amber: an opening balance reported on
+	the portal before the start period is not here)."""
+	ecrs = (row["tables"].get("4D1") or {}).get("ecrs") or {}
+	if ecrs.get("state") != "beyond":
+		return []
+	return [
+		issue(
+			"L14", gstin, period,
+			f"GSTR-3B {period} of {gstin}: 4(D)(1) reclaims {_heads_text(ecrs['reclaimed'], HEADS)}, beyond the ECRS "
+			f"balance of {_heads_text(ecrs['available'], HEADS) or 'nil'} (by {_heads_text(ecrs['beyond'], HEADS)}). "
+			f"{ecrs.get('basis') or ''}",
+			"GSTN allows a reclaim only up to the ECRS balance (opening plus this return's 4(B)(2)): check the ECRS "
+			"statement on the portal; reverse the excess with interest (DRC-03) or explain it.",
+			severity="amber", section="earlier", reference_doctype=reference[0], reference_name=reference[1],
+			document="4D1", amounts=ecrs["beyond"], table="4D1",
+		)
+	]  # fmt: skip
+
+
 def _gstr1_filed(gstins) -> dict:
 	"""{(gstin, period): GSTR-1 filed tax per head, its amendments included} of the stored GSTR-1 records."""
 	from accounts_intelligence.gst.sales import gstr1
@@ -749,6 +1001,9 @@ def issues(gstin: str | None = None) -> list[dict]:
 		reference = _reference(names, g, period)
 		if row["status"] != NOT_WORKED_OUT:  # its tables come with the background job
 			out += _l1(g, period, row, off, reference)
+			out += _l12(g, period, row, off, reference)
+			out += _l13(g, period, row, reference)
+			out += _l14(g, period, row, reference)
 			out += _s3(g, period, row, gstr1_filed, reference)
 		out += interest.issues_of(g, period, row, reference)
 	return out
