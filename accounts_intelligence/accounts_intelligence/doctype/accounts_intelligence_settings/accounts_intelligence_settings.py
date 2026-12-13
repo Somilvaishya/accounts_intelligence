@@ -75,6 +75,18 @@ class AccountsIntelligenceSettings(Document):
 			elif self.gst_16_4_amber_days > 365:
 				frappe.throw(_("Section 16(4) warning days must be 365 or fewer."))
 		self._check_tds_tcs_accounts()
+		self._check_account_roles()
+
+	def _check_account_roles(self):
+		"""The GST account roles per GSTIN keep their rules (gst/account_roles.py): a GSTIN of the company, the heads a
+		role allows, a ledger of the company that is not India Compliance's, one role and one head per account."""
+		from accounts_intelligence import gst
+		from accounts_intelligence.gst import account_roles
+
+		table = self.get(account_roles.FIELD) or []
+		if table:
+			tds_tcs = {row.account for row in self.get("gst_tds_tcs_accounts") or [] if row.account}
+			account_roles.validate(table, gst.site_company(), tds_tcs)
 
 	def _check_tds_tcs_accounts(self):
 		"""A receivable account is either TDS's or TCS's: under both, every debit to it would count for one kind and

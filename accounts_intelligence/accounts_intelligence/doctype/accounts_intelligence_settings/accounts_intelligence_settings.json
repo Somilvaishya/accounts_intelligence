@@ -49,6 +49,7 @@
   "gst_aato_band",
   "gst_reversal_account",
   "gst_tds_tcs_accounts",
+  "gst_account_roles",
   "gst_common_credit_basis",
   "gst_rule_86b",
   "gst_rule_86b_gstins"
@@ -349,6 +350,14 @@
    "options": "Accounts Intelligence GST TDS TCS Account"
   },
   {
+   "depends_on": "gst_enabled",
+   "description": "Which of the company's own accounts plays which part in each GSTIN's GST: the electronic credit ledger, unclaimed ITC, cash ledger, tax payable, negative liability and so on (one row per GSTIN, role, head and account). India Compliance's Input, Output and reverse-charge accounts stay in GST Settings and are not listed here. Books ITC of a GSTIN is its Input, unclaimed and credit ledger accounts together, so moves between them change nothing. Use \"Suggest GST account roles\" to fill it from the account names.",
+   "fieldname": "gst_account_roles",
+   "fieldtype": "Table",
+   "label": "GST Account Roles",
+   "options": "Accounts Intelligence GST Account Role"
+  },
+  {
    "default": "Non-stock items",
    "depends_on": "gst_enabled",
    "description": "Rules 42 / 43: which claimed credit is common to taxable and exempt supplies. Non-stock items: the ITC of every claimed bill's items that are not stock items (services, expenses, consumables), unless the bill is ticked \"Not common credit (Rules 42/43)\"; a bill ticked \"Common credit (Rules 42/43)\" counts whole. Marked bills only: only bills ticked \"Common credit (Rules 42/43)\". Capital goods (Rule 43) count only on bills ticked common.",
@@ -376,7 +385,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-13 21:00:00.000000",
+ "modified": "2026-12-13 23:30:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence Settings",
