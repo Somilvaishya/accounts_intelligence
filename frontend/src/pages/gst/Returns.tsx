@@ -10,6 +10,7 @@ import {
 } from "../../gst/api";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { Figure, drillOf } from "../../gst/Breakup";
+import { ExportMenu } from "../../gst/Export";
 import { useGstLoad } from "../../gst/fresh";
 import {
   GSTR1_TONE, GSTR3B_TONE, HELP, byPeriod, count, financialYear, gstinPlace, periodLabel, periodsBetween, rupees, taxOf, type Tone,
@@ -96,13 +97,13 @@ export default function Returns() {
     <div className="space-y-4">
       <PageHead title="Returns" range caption="GSTR-1, GSTR-3B and GSTR-9 of each month: their status, and the books against what was filed"
         filters={[show && { key: "show", label: <>{SHOWS.find(([k]) => k === show)?.[1]}</>, params: ["show"], title: "Every month" }]}>
-        <button type="button" className="btn" disabled={!shown.length} title="The months shown, as an Excel file"
-          onClick={() => void downloadExcel("returns", [
+        <ExportMenu name="returns" disabled={!shown.length}
+          excel={() => downloadExcel("returns", [
             ["GSTIN", "Period", "GSTR-1 status", "GSTR-1 due", "GSTR-1 filed on", "GSTR-3B status", "GSTR-3B due", "GSTR-3B filed on"],
             ...shown.map((l) => [l.gstin.gstin, l.period, l.g1?.status, l.g1?.due_date, l.g1?.filing_date, l.g3?.status, l.g3?.due_date, l.g3?.filing_date]),
-          ])}>
-          Excel
-        </button>
+          ])}
+          json={() => shown.map((l) => ({ gstin: l.gstin.gstin, period: l.period, gstr1: l.g1 ?? null, gstr3b: l.g3 ?? null }))}
+          filters={show ? [SHOWS.find(([k]) => k === show)?.[1] ?? show] : []} />
       </PageHead>
 
       <CountChips label="Show" chips={chips} value={show}

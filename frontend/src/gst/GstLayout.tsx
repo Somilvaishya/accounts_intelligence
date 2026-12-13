@@ -3,16 +3,20 @@
 // every page and the Help drawer), the boot data, the GSTIN and period in the address (kept on
 // every link to another page), the bill and breakup drawers, the action notices, and the freshness of each page's
 // data (fresh.tsx). It never loads the inter-company dashboard (a company site cannot answer it) and has no
-// assistant panel.
+// assistant panel. The period in the address is the top bar's: `from` – `to`; a link's (or an opened address's)
+// `period=MMYYYY` (with `quarter=1`, its quarter) becomes that `from` – `to`, so a link opens on its month. A page's
+// own state never goes under `period` (Claims's "ready for" aside, never taken: ownPeriodPage): what GSTR-3B opens is
+// its `month`, so Back, Forward and a reload never take it for a link and move the top bar.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, Outlet, useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
+import { Link, Outlet, useLocation, useNavigate, useNavigationType, useOutletContext, useSearchParams } from "react-router-dom";
 import { SERVER_MESSAGE, useLoad } from "../api";
 import Icon from "../components/Icon";
 import { getBoot, getCalendar, type Boot, type ComplianceCalendar, type DrillRef, type PageLink, type Row, type Shown } from "./api";
 import BillDrawer from "./BillDrawer";
 import { BreakupContext, BreakupDrawer } from "./Breakup";
+import { PrintHeader } from "./Export";
 import { FreshContext, FreshRegistry, useRealtime } from "./fresh";
-import { gstinPlace, humanize, isPeriod, knowCodes, pagePath } from "./format";
+import { gstinPlace, humanize, isPeriod, knowCodes, pagePath, quarter } from "./format";
 import { pageHelp, pageHelpKey } from "./help";
 import { HelpDrawer, PageHelp } from "./HelpGuide";
 import { IS_SERVER } from "./SectionSwitch";
@@ -96,9 +100,20 @@ function useCalendar(boot: Boot | undefined, gstin: string, version: number): Ca
 export const useGst = () => useOutletContext<GstShell>();
 
 const USER = document.getElementById("root")?.dataset.user || "";
-/** The filters every page shares: kept on the top bar's links and on every link from one page to another. A page's own
- * `period` (a month close step's, IMS's GSTR-2B period) is not: Month close writes the month it shows there. */
+/** The filters every page shares: kept on the top bar's links and on every link from one page to another. A link's
+ * `period` becomes the top bar's `from` – `to` on arrival; a page's own month (GSTR-3B's `month`, the period it
+ * opens) or Claims's "ready for" `period` is the page's own and is not kept. */
 const KEPT = ["gstin", "from", "to"] as const;
+
+/** Claims's Ready and Missed tabs read `period` as the GSTR-3B month bills are ready for (or claimed late in), over
+ * bills of every posting month: as the top bar's period it would narrow them by posting month instead. There it
+ * stays the tab's own filter, a chip of the page. */
+function ownPeriodPage(page: string, params: URLSearchParams) {
+  if (page !== "claims") return false;
+  const tab = (params.get("tab") ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const group = params.get("group") ?? "";
+  return !tab || tab === "ready" || tab.startsWith("missed") || (tab === "unclaimed" && group !== "stuck" && !group.startsWith("step:"));
+}
 
 export default function GstLayout() {
   const boot = useLoad(getBoot, "boot");
@@ -142,7 +157,34 @@ export default function GstLayout() {
     const value = params.get(key);
     return isPeriod(value) ? value : undefined;
   };
-  const range: Range = { from: period("from"), to: period("to") };
+  // The page's path after /gst: "" for the Dashboard.
+  const pageKey = pathname.replace(/^\/gst\/?/, "").replace(/\/$/, "");
+  // A page opened or a link followed with `period` (and `quarter=1`): that month (or quarter) is the top bar's period,
+  // written as `from` – `to` in place of it. Every page's own state goes under another name (GSTR-3B's `month`), so
+  // an address a page wrote never holds `period`: Back, Forward or a reload to it leaves the top bar where it was.
+  // Only Claims's "ready for" `period` stays the page's (ownPeriodPage); a page writing `period` in place would not
+  // move the top bar at once either (a replace on the same page is no arrival).
+  const location = useLocation();
+  const navigation = useNavigationType();
+  const seenPath = useRef<string | null>(null);
+  const own = period("period");
+  const opened = navigation !== "REPLACE" || seenPath.current !== pathname;
+  const linked: Range | null = own && opened && !ownPeriodPage(pageKey, params)
+    ? { from: params.get("quarter") === "1" ? quarter(own).from : own, to: own } : null;
+  const range: Range = linked ?? { from: period("from"), to: period("to") };
+  // After the router listens (a passive effect: the router subscribes in a layout effect, after its children's).
+  useEffect(() => {
+    seenPath.current = pathname;
+    if (!linked) return;
+    setParams((p) => {
+      const next = new URLSearchParams(p);
+      next.delete("period");
+      next.delete("quarter");
+      next.set("from", linked.from!);
+      next.set("to", linked.to!);
+      return next;
+    }, { replace: true });
+  }, [location.key]);
 
   const navigate = useNavigate();
   const update = (values: Record<string, string | undefined>) => {
@@ -185,8 +227,6 @@ export default function GstLayout() {
     return q.toString() ? `${path}?${q}` : path;
   };
 
-  // The page's path after /gst: "" for the Dashboard.
-  const pageKey = pathname.replace(/^\/gst\/?/, "").replace(/\/$/, "");
   const chosen = boot.data?.gstins.find((g) => g.gstin === gstin);
   // An ISD registration picked on a page that has nothing for it: its ISD page opens instead.
   const setGstin = (g: string) => {
@@ -194,7 +234,9 @@ export default function GstLayout() {
     if (isd && !ISD_PAGES.has(pageKey)) navigate(link("/gst/isd", { gstin: g, period: undefined }));
     else update({ gstin: g });
   };
-  const setRange = (r: Range) => update({ from: r.from, to: r.to });
+  // The top bar's period is every page's: a link's own period (such as Claims's "ready for") or a page's own month
+  // (GSTR-3B's) gives way to it, so the two never disagree.
+  const setRange = (r: Range) => update({ from: r.from, to: r.to, period: undefined, quarter: undefined, month: undefined });
   const shell: GstShell = {
     boot: boot.data, bootError: boot.error, gstin, setGstin, range, setRange, month: range.to, query, link, to, version, refresh,
     notify: setNotice, openBill: setBill, home, openHelp: (key) => setHelp({ key: key ?? null }), calendar,
@@ -220,9 +262,10 @@ export default function GstLayout() {
         onHelp={() => setHelp({ key: null })} themeButton={<ThemeButton />} scope={scope} />
 
       <main className="mx-auto max-w-[1600px] space-y-4 p-4 lg:p-6">
+        <PrintHeader shell={shell} />
         {said && <NoticeBar notice={{ tone: "info", text: said }} onClose={() => setSaid(null)} />}
         {notice && <NoticeBar notice={notice} onClose={() => setNotice(null)} />}
-        {helpEntry && !isdOff && <PageHelp pageKey={helpKey} entry={helpEntry} />}
+        {helpEntry && !isdOff && <div className="print:hidden"><PageHelp pageKey={helpKey} entry={helpEntry} /></div>}
         {isdOff && chosen ? <IsdNote place={gstinPlace(chosen)} gstin={chosen.gstin} isdPage={link("/gst/isd")} every={() => update({ gstin: undefined })} />
           : <Outlet context={shell} />}
       </main>
@@ -264,7 +307,7 @@ function NoticeBar({ notice, onClose }: { notice: Notice; onClose: () => void })
     info: "border-line bg-surface text-ink-2",
   }[notice.tone];
   return (
-    <div className={`rounded-xl border px-4 py-3 text-sm ${style}`} role={notice.tone === "bad" ? "alert" : "status"}>
+    <div className={`rounded-xl border px-4 py-3 text-sm print:hidden ${style}`} role={notice.tone === "bad" ? "alert" : "status"}>
       <div className="flex items-start gap-3">
         <Icon name={notice.tone === "bad" ? "alert" : notice.tone === "good" ? "check" : "chat"} className="mt-0.5 h-4 w-4 shrink-0" />
         <div className="min-w-0 flex-1">

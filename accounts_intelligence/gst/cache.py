@@ -31,7 +31,9 @@ from frappe.utils import now_datetime, today
 
 TTL = 60
 PREFIX = "ai_gst"
-VERSION = "3"  # raise when what is cached changes shape: a value of the old shape is never read
+# raise when what is cached changes shape, or was worked out wrongly: a value of an older version is never read (4: the
+# issues read GSTR-3B 6.1's credit used the GSTN way, B1 watches suppliers; a value an old worker kept is not read)
+VERSION = "4"
 ALL, COMPANY = "all", "*"
 
 

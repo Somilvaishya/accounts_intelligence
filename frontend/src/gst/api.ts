@@ -32,6 +32,8 @@ export interface Boot {
   latest_period: string;
   can_explain: boolean;
   can_act: boolean;
+  /** May write Accounts Intelligence Settings (System Manager, Accounts Intelligence Manager): maps the GST account roles. */
+  can_edit_settings?: boolean;
   /** The group server's dashboard, on a connected company site. */
   server_url: string | null;
   /** Older servers: whether scheduled pulls from the GST portal are on. */
@@ -240,6 +242,8 @@ export interface FiledTable {
   "4A": Record<Row4A, Heads>;
   "4B": Record<Row4B, Heads>;
   "4C": Heads;
+  /** RUL 4(D)(1) reclaimed, OTH 4(D)(2) ineligible; absent when typed by hand without it (not known, never 0). */
+  "4D"?: Record<Row4B, Heads> | null;
 }
 
 export interface RedItem {
@@ -264,6 +268,10 @@ export interface RedItem {
   review: string | null;
   /** R15: a bill posted before the GST start period (not on the Claims page): claimed or not is not known. */
   before_start?: boolean;
+  /** I3: false when the amount at stake (the other GSTINs' share) is not known: amounts then hold no tax at stake. */
+  amount_known?: boolean;
+  /** B1 by the supplier's name: every document of the supplier and period, oldest first. */
+  documents?: { doctype: string; name: string; document: string | null; date: string | null; amounts?: Heads }[];
 }
 
 export interface RedBucket extends Heads {
@@ -318,7 +326,7 @@ export interface PortalStatus extends GstinRef {
 
 // Month close, next actions ---------------------------------------------------------------------------------
 export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger", "reversals",
-  "jobwork", "isd", "suppliers", "annual", "home", "compare", "returns", "cases", "reconciliations"] as const;
+  "jobwork", "isd", "tdstcs", "suppliers", "annual", "home", "compare", "returns", "cases", "reconciliations"] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** A screen and its query string: gstin, period, tab, view, rule. */
@@ -540,6 +548,11 @@ export interface Gstr1TableRow {
   state?: "ties" | "differs" | "na" | (string & {});
   /** books, filed: the documents behind each. */
   drill?: Drill | DrillRef | null;
+  /** Table 14 (14(a), 14(b)) only: how the filed figure is known. "documents": line by line, per operator; "total": the
+   * return's summary total only; null: not known (filed is null, never nil). Absent on other tables. */
+  filed_basis?: "documents" | "total" | null;
+  /** Table 14 only: why the filed figure is not known, or is a total only. */
+  note?: string | null;
 }
 
 export interface Gstr1Detail {
@@ -572,7 +585,10 @@ export interface SalesChecks {
 
 // GSTR-3B every table, interest and late fee, credit ledger ------------------------------------------------------
 export const GSTR3B_TABLES = ["3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "4C", "5", "5.1", "6.1"] as const;
-export type Gstr3bTable = (typeof GSTR3B_TABLES)[number];
+/** Table 4 row by row (P2-2): judged on their own (L12); 4(A)(1), 4(A)(4) and 4(D)(2) also against GSTR-2B (L13);
+ *  4(D)(2) is shown against the books for information only (state "na"), GSTR-2B being its one reference. */
+export const TABLE4_ROWS = ["4A1", "4A2", "4A3", "4A4", "4B1", "4D1", "4D2"] as const;
+export type Gstr3bTable = (typeof GSTR3B_TABLES)[number] | (typeof TABLE4_ROWS)[number];
 export type TableState = "ties" | "differs" | "unreadable" | "na";
 
 /** One table of a period: books, filed and their difference, and whether they tie. */
@@ -581,6 +597,10 @@ export interface Gstr3bTableRow {
   filed: TaxableHeads | null;
   difference: (Heads & { taxable?: number }) | null;
   state: TableState;
+  /** 4(A)(1), 4(A)(4), 4(D)(2): GSTR-2B's own figure, filed − GSTR-2B and its state (null while GSTR-2B is missing). */
+  gstr2b?: Heads | null;
+  gstr2b_difference?: Heads | null;
+  gstr2b_state?: TableState;
   /** books, filed: the documents behind each side. */
   drill?: Drill;
 }
@@ -660,6 +680,25 @@ export interface Gstr3bPrepare {
   warnings?: Warning[];
   /** Keyed by the line's path: 3.1.a, 3.1.1.ii, 3.2.unreg.<pos>, 4.A.OTH, 4.C, 4.D.RUL, 5.gst, 6.1.itc_use.igst… */
   drill?: Drill;
+  /** GSTN's auto-populated GSTR-3B (from GSTR-1 / 1A and GSTR-2B, as fetched) against these figures; null until fetched. */
+  gstn?: GstnComparison | null;
+}
+
+/** One table of GSTN's auto-populated GSTR-3B against the books: GSTN − books; a side not readable is null. */
+export interface GstnTable {
+  books: Partial<TaxableHeads> | null;
+  gstn: Partial<TaxableHeads> | null;
+  difference: Partial<TaxableHeads> | null;
+  state: "ties" | "differs" | "unreadable";
+}
+
+export interface GstnComparison {
+  received: string | null;
+  note: string;
+  tables: Record<string, GstnTable>;
+  /** The liability tables (3.1–3.2) and the ITC tables (4A) as a whole. */
+  liability: "ties" | "differs" | "unreadable";
+  itc: "ties" | "differs" | "unreadable";
 }
 
 /** A period of the credit ledger. A figure that cannot be read from the filed return is null, never zero. */
@@ -685,6 +724,9 @@ export interface CreditLedger {
   rows: LedgerRow[];
   /** The books record the GST set-off (output against input): only then is the ledger judged against them. */
   setoff_in_books: boolean;
+  /** The ECRS opening (reversed in 4(B)(2) before the start period, not reclaimed yet); null until entered: until then a
+   *  4(D)(1) reclaim is not judged (L14). */
+  ecrs_opening?: Heads | null;
 }
 
 /** 5.1 and 6.1 typed from the filed GSTR-3B when the portal's summary could not be read. */
@@ -810,7 +852,7 @@ export interface Rule42 {
   why: string | null;
 }
 
-// Other returns: job work (ITC-04), ISD, suppliers ----------------------------------------------------------
+// Other returns: job work (ITC-04), ISD, TDS / TCS credits, suppliers ------------------------------------------
 export interface Challan {
   doctype: string;
   name: string;
@@ -869,6 +911,67 @@ export interface IsdRecipient {
 export interface Isd {
   distributor: IsdDistributor[];
   recipient: IsdRecipient[];
+  /** The company's ISD GSTINs and every GSTIN of its PAN that is not counted, each with why (address disabled, not
+   * linked, another company's, a supplier's address, another PAN's: then the GSTIN is null and the address named). */
+  registrations?: GstinSetup[];
+  /** Why no ISD registration is known: no address of the PAN carries one. Null when one is. */
+  note?: string | null;
+  /** The setup line "An ISD registration for common services" (key isd_registration): not done when the company has
+   * several regular GSTINs and no ISD (section 20 from 1-4-2025). */
+  setup?: SetupItem | null;
+}
+
+/** An e-commerce operator a TCS row's sales went through: its TCS credit, and its GSTR-8 against GSTR-1 Table 14(a).
+ * A figure that is not known is null, never zero. */
+export interface TdsTcsOperator {
+  /** The operator's GSTIN. */
+  etin: string;
+  /** Taxable value of the period's sales through the operator (Sales Invoices with its GSTIN, not reverse charge). */
+  sales_value: number;
+  /** Its TCS credit on the portal (GSTR-2A); null when the period's GSTR-2A is not known. */
+  credit: number | null;
+  first_invoice?: string | null;
+  /** Table 14(a) taxable value in the books (the GSTR-1 books computation, net of returns). */
+  books_14a: number | null;
+  /** The same in the filed GSTR-1; null before it is filed with its figures. */
+  filed_14a: number | null;
+  /** The operator's net value in its GSTR-8 (GSTR-2A TCS rows); null when the period's GSTR-2A is not downloaded. */
+  reported: number | null;
+  /** reported − (filed_14a, else books_14a); null when either side is not known. */
+  difference: number | null;
+  state: "ties" | "differs" | "not_known" | (string & {});
+  /** books_14a, filed_14a, reported, credit, difference (sales_value on an older server): the documents behind each. */
+  drill?: Drill;
+}
+
+export interface TdsTcsRow {
+  gstin: string;
+  period: string;
+  kind: "TDS" | "TCS";
+  /** The period's GSTR-2A credit of the kind, per head; null while GSTR-2A is off or the period not downloaded. */
+  portal: Heads | null;
+  /** Per head only when each head has its own receivable account ("compared": "heads"); else null. */
+  books: Heads | null;
+  difference: Heads | null;
+  /** One account for every head: the comparison is of totals. */
+  total: { portal: number | null; books: number | null; difference: number | null };
+  compared: "heads" | "total";
+  /** The kind has a receivable account in Accounts Intelligence Settings. */
+  accounts_set: boolean;
+  operators: TdsTcsOperator[];
+  /** The period's GSTR-2A was downloaded after it settled (books ahead of the portal is judged only then). */
+  settled?: boolean;
+  /** … after the month was complete (portal ahead of the books is judged only then). */
+  complete?: boolean;
+  downloaded_on?: string | null;
+  first_document?: string | null;
+  first_voucher?: string | null;
+  /** portal, books, difference (the totals columns open the same). */
+  drill?: Drill;
+}
+
+export interface TdsTcs {
+  rows: TdsTcsRow[];
 }
 
 export interface SupplierRow {
@@ -1136,7 +1239,7 @@ export const explainPeriod = (gstin: string, period: string, note: string) =>
 export const reopenPeriod = (gstin: string, period: string) => call<null>(m("reopen_period"), { gstin, period }, true);
 /** Tie a reopened period out again with its stored filed figures; it locks if it ties. Returns its status. */
 export const lockPeriod = (gstin: string, period: string) => call<string>(m("lock_period"), { gstin, period }, true);
-export const setFiledFigures = (gstin: string, period: string, figures: { "4A": Record<Row4A, Heads>; "4B": Record<Row4B, Heads> }) =>
+export const setFiledFigures = (gstin: string, period: string, figures: { "4A": Record<Row4A, Heads>; "4B": Record<Row4B, Heads>; "4D"?: Record<Row4B, Heads> }) =>
   call<string>(m("set_filed_figures"), { gstin, period, figures: JSON.stringify(figures) }, true);
 
 /** Claim bills missed in a filed return late, each in the first open period after its filed one, with the reason
@@ -1158,6 +1261,9 @@ export const getGstr3bPrepare = (gstin: string, period: string) => call<Gstr3bPr
 export const getCreditLedger = (gstin: string, live = false) => call<CreditLedger>(m("credit_ledger"), { gstin, live: liveArg(live) });
 export const setLedgerOpening = (gstin: string, values: Heads) =>
   call<{ ok: boolean }>(m("set_ledger_opening"), { gstin, values: JSON.stringify(values) }, true);
+/** The ECRS opening: ITC reversed in 4(B)(2) before the start period and not reclaimed yet (the portal's ECRS). */
+export const setEcrsOpening = (gstin: string, values: Heads) =>
+  call<{ ok: boolean }>(m("set_ecrs_opening"), { gstin, values: JSON.stringify(values) }, true);
 /** A notified extension: the due date the period is judged by (days late, interest, late fee). Empty clears it. */
 export const setDueDate = (gstin: string, returnType: string, period: string, dueDate: string) =>
   call<Gstr3bPeriod | null>(m("set_due_date"), { gstin, return_type: returnType, period, due_date: dueDate || undefined }, true);
@@ -1178,6 +1284,9 @@ export const getJobwork = (gstin?: string) => call<Jobwork>(m("jobwork"), { gsti
 export const markItc04Filed = (gstin: string, period: string, filed: boolean) =>
   call<unknown>(m("mark_itc04_filed"), { gstin, period, filed: filed ? "1" : "0" }, true);
 export const getIsd = (gstin?: string) => call<Isd>(m("isd"), { gstin });
+/** api.tdstcs: { rows }; an older server answered the list itself. `period` narrows to one month on the server. */
+export const getTdsTcs = (gstin?: string, period?: string) =>
+  call<TdsTcs | TdsTcsRow[]>(m("tdstcs"), { gstin, period }).then((d): TdsTcs => (Array.isArray(d) ? { rows: d } : { rows: d?.rows ?? [] }));
 export const getSuppliers = (gstin?: string) => call<Suppliers>(m("suppliers"), { gstin });
 
 export const getAnnual = (gstin: string, fy: string) => call<Annual>(m("annual"), { gstin, fy });
@@ -1789,7 +1898,7 @@ export async function downloadExcel(name: string, rows: (string | number | boole
 // Round 6: setup checklist, GSTIN diagnostics, ITC bridge (gst/setup.py…), notices and applications, branch
 // transfers, reconciliation statements -------------------------------------------------------------------------------
 export type SetupKey = "otp" | "gstr1_filed" | "gstr3b_filed" | "gstr2a" | "ledger_opening" | "turnover_band" | "isd" | "supplier_status"
-  | "common_credit";
+  | "common_credit" | "account_roles" | "isd_registration";
 
 /** One thing to set up once: done or not, and its one action (a POST, confirmed first) or link. */
 export interface SetupItem {
@@ -1807,6 +1916,97 @@ export interface SetupItem {
 }
 
 export const getSetupChecklist = () => call<SetupItem[]>(m("setup_checklist"), {});
+
+// GST account roles (gst/account_roles.py): which ledger account plays which part in each GSTIN's GST --------------
+/** The roles of Accounts Intelligence Settings' GST account roles table, in its order. */
+export const ACCOUNT_ROLES = [
+  "Electronic credit ledger", "Unclaimed ITC", "Electronic cash ledger", "Tax payable", "RCM statement", "Negative liability",
+  "ITC reversed, reclaimable", "ITC reversed, permanent", "Interest", "Late fee", "Penalty", "Mismatch suspense",
+  "Internal non-GST transfer",
+] as const;
+/** IGST, CGST, SGST, Cess, or All (an account of every head). */
+export type RoleHead = "IGST" | "CGST" | "SGST" | "Cess" | "All";
+
+/** One row the account names suggest: the account plays the role, under the head, for the GSTIN. */
+export interface RoleRow {
+  gstin: string;
+  role: string;
+  tax_head: RoleHead | (string & {});
+  account: string;
+}
+
+export interface SuggestedRole extends RoleRow {
+  /** What in the name placed it ("Electronic credit ledger" in its name, Haryana (06…); head IGST). */
+  why: string;
+  /** Already in the settings' table, as suggested. */
+  mapped: boolean;
+  /** The account is in the table under another role, head or GSTIN: "Unclaimed ITC (IGST) of 06…". */
+  mapped_as: string | null;
+  gl_entries: number;
+  /** Debit − credit of its GL entries. */
+  balance: number;
+}
+
+export interface RoleSuggestion {
+  company: string;
+  gstins: { gstin: string; state: string | null; isd: boolean }[];
+  rows: SuggestedRole[];
+  /** Accounts whose GSTIN or head the name cannot tell: mapped by hand. */
+  unplaced: { account: string; role: string | null; tax_head: string; why: string; gstins: string[] }[];
+  /** Legacy, duplicate, rate-specific, unused or group accounts: move the balance, then disable (never delete). */
+  redundant: { account: string; why: string; advice: string; gl_entries: number; balance: number }[];
+  /** Accounts under the wrong root type (balance sheet side). */
+  classification: { account: string; root_type: string; expected: string; why: string }[];
+  /** India Compliance's own GST accounts by type ("Input", "Output"…): they stay in GST Settings. */
+  india_compliance: Record<string, string[]>;
+}
+
+/** The suggestion read from the account names; writes nothing. */
+export const getRoleSuggestion = () => call<RoleSuggestion>("gst.account_roles.suggest", {});
+/** Write the rows into Accounts Intelligence Settings (Accounts Manager, System Manager); rows already there are
+ * skipped, and a row that breaks the table's rules refuses the whole write. */
+export const applyRoleSuggestion = (rows: RoleRow[]) =>
+  call<{ added: number; rows: RoleRow[] }>("gst.account_roles.apply_suggestion", {
+    rows: JSON.stringify(rows.map(({ gstin, role, tax_head, account }) => ({ gstin, role, tax_head, account }))),
+  }, true);
+
+export type RoleLineKey = "credit_ledger" | "unclaimed" | "tax_payable" | "negative_liability" | "suspense";
+
+/** One line of the role statement: the role's accounts in the books against what the returns or the register say. */
+export interface RoleLine {
+  key: RoleLineKey | (string & {});
+  role: string;
+  label: string;
+  accounts: string[];
+  /** Every account has its head: compared per head. Else on the total (an account of every head). */
+  by_head: boolean;
+  books: Heads | null;
+  books_total: number | null;
+  expected: Heads | null;
+  expected_total: number | null;
+  /** Expected − books. */
+  difference: Heads | null;
+  difference_total: number | null;
+  /** ties, differs, not_known (with why), na (filed after the next period ended: not compared). */
+  state: "ties" | "differs" | "not_known" | "na" | (string & {});
+  why: string | null;
+  window?: { after: string | null; end: string; until: string } | null;
+  /** books, expected: the documents behind each. */
+  drill?: Drill;
+}
+
+export interface RoleStatement {
+  gstin: string;
+  tolerance?: number;
+  /** Per line, its accounts mapped for the GSTIN (none: the line is not known). */
+  mapped: Partial<Record<RoleLineKey, string[]>>;
+  /** Every filed GSTR-3B period, oldest first. */
+  rows: { period: string; filed_on: string | null; end: string | null; until: string | null; lines: RoleLine[] }[];
+}
+
+/** The GSTIN's role accounts against its filed GSTR-3B returns and the claim register, per filed period. */
+export const getRoleStatement = (gstin: string, period?: string) =>
+  call<RoleStatement>("gst.liability.roles.statement", { gstin, period });
 
 /** Every GSTIN on the company's addresses, and whether it is counted here: when not, why (another PAN, the address
  * disabled, not linked to the company, no PAN on Company). */
@@ -1886,7 +2086,8 @@ export interface CasePayment {
 export interface GstCase {
   name: string;
   kind: CaseKind | (string & {});
-  /** ASMT-10, DRC-01, DRC-01A, DRC-07, RFD-01, REG-14, LUT, APL-01, Other. */
+  /** ASMT-10, DRC-01, DRC-01A, DRC-01B, DRC-01C, DRC-07, GSTR-3A, REG-14, REG-31, RFD-01, LUT, APL-01… Other (the
+   * doctype's list: never hard-coded here). */
   form: string | null;
   reference_no: string | null;
   gstin: string | null;
@@ -1901,7 +2102,7 @@ export interface GstCase {
   /** The date the case is due by (state, days_left): Pending its due date; an order its due date while unpaid or open
    * to appeal; Replied / Hearing / Appeal its next date; closed none. */
   due_by?: string | null;
-  /** CGST Act section of the demand: 73, 74, 76, 122-125, Other. */
+  /** CGST Act section of the demand: 73, 74, 74A, 76, 122-125, 129, 130, Other. */
   section?: string | null;
   status: string;
   /** In favour, Against, Partly; null while open. */

@@ -118,9 +118,17 @@ export default function Suppliers() {
 }
 
 const sum = (rows: SupplierRow[], of: (r: SupplierRow) => number | null | undefined) => rows.reduce((t, r) => t + (of(r) ?? 0), 0);
-/** A count's total over the rows that know it; "not known" when none does. */
-const knownTotal = (rows: SupplierRow[], of: (r: SupplierRow) => number | null) =>
-  (rows.some((r) => of(r) != null) ? count(sum(rows, of)) : <span className="text-xs font-normal text-amber-700 dark:text-amber-400">not known</span>);
+/** A count's total over the rows that know it, saying how many do not; "not known" when none does. */
+const knownTotal = (rows: SupplierRow[], of: (r: SupplierRow) => number | null) => {
+  const notKnown = rows.filter((r) => of(r) == null).length;
+  if (notKnown === rows.length) return <span className="text-xs font-normal text-amber-700 dark:text-amber-400">not known</span>;
+  return (
+    <>
+      {count(sum(rows, of))}
+      {notKnown > 0 && <div className="text-[11px] font-normal text-amber-700 dark:text-amber-400">{count(notKnown)} not known, left out</div>}
+    </>
+  );
+};
 
 const known = (n: number | null) => (n == null ? <span className="text-xs text-amber-700 dark:text-amber-400">not known</span>
   : <span className={n ? "font-semibold text-rose-700 dark:text-rose-400" : "text-ink-3"}>{count(n)}</span>);
@@ -151,12 +159,12 @@ function supplierColumns(only: PeriodFilter | null): Column<SupplierRow>[] {
     { key: "supplier_id", label: "Supplier ID", value: (r) => r.supplier, hidden: true },
     only
       ? {
-        key: "bills", label: `Bills · ${only.label}`, amount: true, value: (r) => periodBills(r, only),
+        key: "bills", label: `Bills · ${only.label}`, amount: true, filter: "count", value: (r) => periodBills(r, only),
         render: (r) => <span className="font-semibold tabular-nums text-rose-700 dark:text-rose-400">{count(periodBills(r, only))}</span>,
         total: (rows) => count(sum(rows, (r) => periodBills(r, only))),
       }
       : {
-        key: "bills", label: "Bills", amount: true, value: (r) => r.bills, total: (rows) => count(sum(rows, (r) => r.bills)),
+        key: "bills", label: "Bills", amount: true, filter: "count", value: (r) => r.bills, total: (rows) => count(sum(rows, (r) => r.bills)),
         render: (r) => (r.bills && drillOf(r.drill, "bills")
           ? <Figure drill={drillOf(r.drill, "bills")} shown={r.bills} label={`Bills of ${r.supplier_name || r.supplier_gstin}`}>{count(r.bills)}</Figure>
           : <span className="tabular-nums">{count(r.bills)}</span>),
@@ -184,10 +192,11 @@ function supplierColumns(only: PeriodFilter | null): Column<SupplierRow>[] {
         </>
       ) : <span className="text-ink-3">—</span>),
     },
-    { key: "a1", label: "Bills after cancellation", amount: true, value: (r) => r.a1, hidden: true },
-    // "Not known" sorts as -1, below 0; the total counts only what is known.
-    { key: "not_in_gstr1", label: "Not in its GSTR-1", amount: true, value: (r) => r.not_in_gstr1 ?? -1, csv: (r) => r.not_in_gstr1 ?? "not known", render: (r) => known(r.not_in_gstr1), total: (rows) => knownTotal(rows, (r) => r.not_in_gstr1) },
-    { key: "gstr3b_not_filed", label: "GSTR-3B not filed", amount: true, value: (r) => r.gstr3b_not_filed ?? -1, csv: (r) => r.gstr3b_not_filed ?? "not known", render: (r) => (
+    { key: "a1", label: "Bills after cancellation", amount: true, filter: "count", value: (r) => r.a1, hidden: true },
+    // Counts of bills and periods, not rupees. "Not known" is no number: it never matches a ≥ / ≤ filter, sorts last
+    // whichever way, and the total counts only what is known, saying how many it leaves out.
+    { key: "not_in_gstr1", label: "Not in its GSTR-1", amount: true, filter: "count", value: (r) => r.not_in_gstr1, csv: (r) => r.not_in_gstr1 ?? "not known", render: (r) => known(r.not_in_gstr1), total: (rows) => knownTotal(rows, (r) => r.not_in_gstr1) },
+    { key: "gstr3b_not_filed", label: "GSTR-3B not filed", amount: true, filter: "count", value: (r) => r.gstr3b_not_filed, csv: (r) => r.gstr3b_not_filed ?? "not known", render: (r) => (
         <>
           {known(r.gstr3b_not_filed)}
           {r.gstr3b_not_filed != null && !!r.gstr3b_not_known && (
@@ -198,7 +207,7 @@ function supplierColumns(only: PeriodFilter | null): Column<SupplierRow>[] {
         </>
       ),
       total: (rows) => knownTotal(rows, (r) => r.gstr3b_not_filed) },
-    { key: "not_known", label: "Not settled yet", amount: true, value: (r) => r.not_known ?? -1, csv: (r) => r.not_known ?? "not known", render: (r) => (r.not_known == null ? known(null) : <span className={r.not_known ? "text-amber-700 dark:text-amber-400" : "text-ink-3"}>{count(r.not_known)}</span>), total: (rows) => knownTotal(rows, (r) => r.not_known) },
+    { key: "not_known", label: "Not settled yet", amount: true, filter: "count", value: (r) => r.not_known, csv: (r) => r.not_known ?? "not known", render: (r) => (r.not_known == null ? known(null) : <span className={r.not_known ? "text-amber-700 dark:text-amber-400" : "text-ink-3"}>{count(r.not_known)}</span>), total: (rows) => knownTotal(rows, (r) => r.not_known) },
     { key: "state", label: "State", value: (r) => STATE_LABEL[r.state] ?? r.state, render: (r) => <Badge tone={STATE_TONE[r.state] ?? "muted"}>{STATE_LABEL[r.state] ?? r.state}</Badge> },
   ];
 }

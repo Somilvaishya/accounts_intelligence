@@ -195,6 +195,16 @@ class TestOutwardAndTaxPaid(AnnualCase):
 		self.assertEqual(self.values(result, "9", "9-late-fee-paid"), self.heads(None, 0, 125, 125))
 		self.assertEqual({line["source"] for line in result["tables"]["9"]}, {"GSTR-3B filed"})
 
+	def test_table_9_paid_through_itc_by_the_head_of_the_tax_paid(self):
+		"""The owner's Delhi GSTR-3B of October 2026: IGST paid with IGST credit 18,16,727; CGST paid with IGST credit
+		4,24,639 and CGST credit 4,81,774; SGST paid with SGST credit 9,06,413 — nothing left unpaid."""
+		self.gstr3b("102026", data=fixture("gstr3b", "delhi_oct_2026.json"))
+		result = self.compute()
+		self.assertEqual(self.values(result, "9", "9-payable"), self.heads(None, 1816727, 906413, 906413))
+		self.assertEqual(self.values(result, "9", "9-cash"), self.heads(None))
+		self.assertEqual(self.values(result, "9", "9-itc"), self.heads(None, 1816727, 906413, 906413))
+		self.assertEqual(self.values(result, "9", "9-unpaid"), self.heads(None))
+
 	def test_table_9_none_when_6_1_cannot_be_read(self):
 		broken = copy.deepcopy(GSTR3B)
 		del broken["data"]["tx_pmt"]
@@ -343,11 +353,93 @@ class TestCredit(CreditCase):
 		journal(amount=6, posting_date="2026-03-31", submit=True)  # last year's
 		result = self.compute()
 		self.assertEqual(self.values(result, "7", "7A"), self.heads(None, 0, 3, 3))
+		self.assertEqual(self.values(result, "7", "7A1"), self.heads(None, 0, 4, 4))  # rule 37A (FY 2024-25 form)
 		self.assertEqual(self.values(result, "7", "7C"), self.heads(None, 0, 2, 2))
 		self.assertEqual(self.values(result, "7", "7D"), self.heads(None, 0, 1, 1))
-		self.assertEqual(self.values(result, "7", "7H"), self.heads(None, 0, 9, 9))  # 37A's 4 and the other 5
+		self.assertEqual(self.values(result, "7", "7H"), self.heads(None, 0, 5, 5))  # the reversal outside the register
 		self.assertEqual(self.values(result, "7", "7I"), self.heads(None, 0, 15, 15))
 		self.assertEqual(self.values(result, "7", "7J"), self.heads(None, 0, -6, -6))  # 6O 9 + 6H 0 − 15
+
+	def test_a_17_5_reversal_journal_entry_is_7e_whatever_its_type_and_rule_38_is_7a2(self):
+		"""Audit 2026-12-13 (1.6): a "Reversal Of ITC" journal entry whose remark or title names section 17(5) is 7E,
+		typed "Others" (4(B)(2), V5 lists it) or "As per rules 42 & 43" (4(B)(1)); one naming Rule 38 is 7A2 (the form
+		from FY 2024-25, Notification 13/2025-Central Tax); 7H keeps every other reversal not through the register."""
+		from accounts_intelligence.tests.test_gst_reversal_register import journal
+
+		self.gstr3b("112026")
+
+		def reversal(amount, reason, **values):
+			doc = journal(amount=amount, posting_date="2026-11-30", reason=reason)
+			doc.update(values)
+			doc.save()
+			return doc.submit() or doc
+
+		reversal(2, "Others", user_remark="ITC on staff food reversed: section 17(5)")
+		reversal(3, "As per rules 42 & 43 of CGST Rules", title="Blocked credit u/s 17 (5) — car insurance")
+		reversal(4, "As per rules 42 & 43 of CGST Rules", user_remark="Rule 38: banking company's 50%")
+		reversal(5, "Others", user_remark="Supplier not paid")
+		result = self.compute()
+		self.assertEqual(self.values(result, "7", "7E"), self.heads(None, 0, 5, 5))
+		self.assertEqual(self.line(result, "7", "7E")["source"], "Books")
+		self.assertEqual(self.values(result, "7", "7A2"), self.heads(None, 0, 4, 4))  # rule 38 (FY 2024-25 form)
+		self.assertEqual(self.values(result, "7", "7H"), self.heads(None, 0, 5, 5))
+		self.assertIn("17(5) reversal journal entries", self.line(result, "7", "7E")["label"])
+		self.assertIn("not in A to E", self.line(result, "7", "7H")["label"])
+
+	def test_7e_is_the_years_gstr3b_4b1_blocked_tax(self):
+		"""Fix pass 2026-12-13 (1): GSTR-9 7E's blocked items are the year's GSTR-3B 4(B)(1) blocked tax, bill for bill, by
+		India Compliance's rule (an ineligible line of a bill not restricted by place of supply): a claimed bill's
+		ineligible line, and a Not claimable bill (every line blocked) in its ITC claim period."""
+		from accounts_intelligence.gst.liability import gstr3b
+
+		self.gstr3b("112026")
+		claimed = self.make_pi(posting_date="2026-11-05", set_posting_time=1, bill_date="2026-11-05", qty=2)
+		frappe.db.set_value("Purchase Invoice Item", claimed.items[0].name, "is_ineligible_for_itc", 1)
+		frappe.db.set_value("Purchase Invoice", claimed.name, {"ai_itc_status": "Claimed", "ai_itc_claimed_in": "112026"})
+		other = self.bill(kind="blocked", status="Not claimable")
+		frappe.db.set_value("Purchase Invoice", other.name, "itc_claim_period", "112026")
+		self.assertEqual(gstr3b.blocked(COMPANY_GSTIN, "112026")["cgst"], 27)
+		result = self.compute()
+		self.assertEqual(self.values(result, "7", "7E"), self.heads(None, 0, 27, 27))
+		self.assertEqual(self.values(result, "6", "6B-inputs"), self.heads(None, 0, 27, 27))
+
+	def test_reversal_journal_entries_outside_the_register_by_the_rule_they_name(self):
+		"""Fix pass 2026-12-13 (5): "As per rules 42 & 43" is India Compliance's only 4(B)(1) Reversal Type: a journal entry
+		of that type (or a remark) naming rule 42 is 7C, rule 43 7D, neither 7C (the drill says so); one naming rule 37A
+		is 7A1, rule 37 is 7A (the FY 2024-25 form); any other stays 7H."""
+		from accounts_intelligence.tests.test_gst_reversal_register import journal
+
+		self.gstr3b("112026")
+		rules = "As per rules 42 & 43 of CGST Rules"
+
+		def reversal(amount, reason, **values):
+			doc = journal(amount=amount, posting_date="2026-11-30", reason=reason)
+			doc.update(values)
+			doc.save()
+			return doc.submit() or doc
+
+		reversal(2, rules, user_remark="Common credit reversed under Rule 42 for exempt supplies")
+		reversal(3, rules, user_remark="Rule 43: capital goods used for exempt supplies")
+		unnamed = reversal(4, rules)
+		reversal(5, "Others", user_remark="Rule 37A: supplier did not file GSTR-3B by 30 September")
+		reversal(6, "Others", user_remark="Rule 37 - supplier not paid within 180 days")
+		reversal(7, "Others", user_remark="Goods not received")
+		result = self.compute()
+		for key, amount in (("7A", 6), ("7A1", 5), ("7A2", 0), ("7C", 6), ("7D", 3), ("7H", 7)):
+			self.assertEqual(self.values(result, "7", key), self.heads(None, 0, amount, amount), key)
+		self.assertEqual(self.values(result, "7", "7I"), self.heads(None, 0, 27, 27))
+		from accounts_intelligence.gst.annual import gstr9
+
+		entry = gstr9.reversal_entries(COMPANY_GSTIN, 2026)[unnamed.name]
+		self.assertEqual(entry["line"], "7C")
+		self.assertIn("names neither rule 42 nor rule 43", entry["note"])
+
+	def test_6h_is_not_known_when_a_returns_4d_is_not(self):
+		"""Fix pass 2026-12-13 (2): a GSTR-3B whose Table 4 was typed by hand without 4(D) gives no 6H (not 0)."""
+		self.gstr3b("112026", data=tieout.to_gstn({"4A": {"OTH": {"cgst": 9, "sgst": 9}}}))
+		result = self.compute()
+		self.assertEqual(self.values(result, "6", "6H"), dict.fromkeys(("taxable", "igst", "cgst", "sgst", "cess")))
+		self.assertIn("4(D)", "\n".join(result["missing"]))
 
 	def test_table_8_from_gstr2b(self):
 		self.gstr3b("112026")  # 6H (in 8B) comes from 4(D)(1)
@@ -625,6 +717,41 @@ class TestGSTR9C(SalesCreditCase):
 		result = year.set_manual(COMPANY_GSTIN, FY, "12C", {"cgst": 1, "sgst": 1})
 		self.assertEqual(self.values(result, "12", "12D", "gstr9c"), self.heads(None, 0, 6, 6))
 		self.assertEqual(self.values(result, "12", "12F", "gstr9c"), self.heads(None, 0, 1, 1))
+
+	def test_table_12a_a_move_into_the_credit_ledger_accounts_changes_nothing(self):
+		"""P1-4 (GGIL ACC-JV-2026-05663, 31-03-2026: Input Tax IGST / CGST / SGST moved into "Electronic Credit
+		Ledger-<head>-HR"): the GSTIN's credit ledger and unclaimed accounts are books ITC too, the move between them is
+		neutral, and the set-off from the credit ledger account (or through a tax payable account) is credit used."""
+		from india_compliance.gst_india.utils import get_gst_accounts_by_type
+
+		from accounts_intelligence.gst import account_roles
+		from accounts_intelligence.tests.test_gst_account_roles import ecl_rows, map_roles, role_row
+
+		self.gstr3b("112026")
+		self.bill()  # claimed: 9 / 9
+		before = self.values(self.compute(), "12", "12A", "gstr9c")
+		self.assertEqual(before, self.heads(None, 0, 9, 9))
+		payable = role_row(COMPANY_GSTIN, account_roles.TAX_PAYABLE, "SGST", "S Gst Payable - Gujarat",
+						   "Duties and Taxes - _TIRC")  # fmt: skip
+		map_roles(*ecl_rows(), payable)
+		self.addCleanup(frappe.db.delete, account_roles.DOCTYPE)
+		ecl = {h: a for a, h in account_roles.accounts(COMPANY_GSTIN, account_roles.CREDIT_LEDGER).items()}
+		inputs, outputs = get_gst_accounts_by_type(COMPANY, "Input"), get_gst_accounts_by_type(COMPANY, "Output")
+
+		def journal(posting_date, rows):
+			frappe.get_doc(
+				{"doctype": "Journal Entry", "company": COMPANY, "company_gstin": COMPANY_GSTIN,
+				 "posting_date": posting_date,
+				 "accounts": [{"account": a, "debit_in_account_currency": d, "credit_in_account_currency": c}
+							  for a, d, c in rows]}
+			).submit()  # fmt: skip
+
+		journal("2027-03-31", [(ecl["cgst"], 9, 0), (ecl["sgst"], 9, 0), (inputs.cgst_account, 0, 9),
+							   (inputs.sgst_account, 0, 9)])  # fmt: skip
+		self.assertEqual(self.values(self.compute(), "12", "12A", "gstr9c"), before)
+		journal("2027-03-31", [(outputs.cgst_account, 4, 0), (ecl["cgst"], 0, 4)])  # set-off: credit used
+		journal("2027-03-31", [(payable["account"], 3, 0), (ecl["sgst"], 0, 3)])  # set-off through tax payable
+		self.assertEqual(self.values(self.compute(), "12", "12A", "gstr9c"), before)
 
 	def test_lines_typed_by_hand_survive_recompute(self):
 		self.compute()

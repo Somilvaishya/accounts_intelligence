@@ -8,12 +8,16 @@ from accounts_intelligence.auth import SETTINGS
 UNREADABLE = {SETTINGS: {"private_key", "pending_private_key"}}
 
 
-@frappe.whitelist()
-def get_password(doctype: str, name: str | int, fieldname: str):
-	"""Frappe's frappe.client.get_password, except that it refuses this app's private keys.
+@frappe.whitelist(methods=["GET", "POST", "PUT", "DELETE"])
+def get_password(doctype: str, name: str | int, fieldname: str) -> str:
+	"""Return a document's password field (System Manager only), refusing this app's private keys.
 
-	Without this, any System Manager, or any API key with that role, could export the key and sign
-	requests as this site from anywhere.
+	Replaces frappe.client.get_password (override_whitelisted_methods), with the same HTTP methods and the
+	same check (System Manager only), except that it refuses this app's private keys (Accounts Intelligence
+	Settings' private_key and pending_private_key). Without this, any System Manager, or any API key with that
+	role, could export the key and sign requests as this site from anywhere.
+
+	Returns the password; Frappe raises when none is set.
 	"""
 	if fieldname in UNREADABLE.get(doctype, ()):
 		frappe.throw(_("This site's private key cannot be read through the API."), frappe.PermissionError)

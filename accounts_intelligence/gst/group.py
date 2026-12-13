@@ -32,8 +32,7 @@ def _status(red, missing, amber) -> str:
 
 def _areas_of(data) -> dict:
 	"""{area: {"red", "amber", "explained"}} of a stored row: what the site sent of the known areas (a row stored before
-	an area was retired, as TDS / TCS on 2026-12-12, may still carry it), or for an older site its own counts as ITC
-	claims'."""
+	an area was retired may still carry it), or for an older site its own counts as ITC claims'."""
 	if data.get("areas") is not None:
 		return {area: counts for area, counts in data["areas"].items() if area in AREAS}
 	return {"itc": {k: data.get(k, 0) for k in ZERO}}
@@ -68,9 +67,22 @@ def _months(latest=None) -> list[str]:
 @frappe.whitelist(methods=["GET"])
 @fresh.cached(_check, scope="group", roles=roles.ROLES)
 def grid(latest: str | None = None, area: str | None = None) -> dict:
-	"""Company rows x GSTIN rows x the last twelve months: each cell's worst status and counts, of every area or of
-	area; each cell also has every area's counts (areas, from sites that send them), the period's GSTR-1 and GSTR-3B
-	status and its reversals due (None when not known)."""
+	"""Return each group company's GST status per GSTIN and month, last twelve months; read-only.
+
+	Company rows x GSTIN rows x the last twelve months: each cell's worst status and counts, of every area or
+	of area; each cell also has every area's counts (areas, from sites that send them), the period's GSTR-1
+	and GSTR-3B status and its reversals due (None when not known). From what the company sites sent with
+	their sync, on the group server; Accounts Intelligence User or Manager, or System Manager. Served from the
+	cache (gst/fresh.py); refresh=1 works it out now.
+
+	latest: the last month shown, "MMYYYY" (e.g. "112026"); default the latest open period.
+	area: one of itc, reversal, suppliers, sales, liability, jobwork, isd, tdstcs, annual, data; default every
+	area but missing data.
+
+	Returns {"months": ["MMYYYY", ...], "companies": [{pan, name, site_url, "gstins": [{gstin, state,
+	received_on, "cells": [{period, status ("red" | "missing" | "amber" | "ok" | "none": not sent / not
+	known), red, amber, missing, claimed, unclaimed, tie, areas, gstr1, gstr3b, reversals_due}]}]}]}.
+	"""
 	roles.check()
 	if area and area not in AREAS:
 		frappe.throw(_("{0} is not a GST area ({1}).").format(area, ", ".join(AREAS)))
@@ -137,9 +149,16 @@ def grid(latest: str | None = None, area: str | None = None) -> dict:
 @frappe.whitelist(methods=["GET"])
 @fresh.cached(_check, scope="group", roles=roles.ROLES)
 def areas() -> dict:
-	"""Company x area over the last twelve months: each area's unexplained red and amber and explained issues of
+	"""Return each group company's GST issues per area over the last twelve months; read-only.
+
+	Company x area over the last twelve months: each area's unexplained red and amber and explained issues of
 	every GSTIN and month added up, and periods_red, the months with red in the area (on any GSTIN). Every area
-	is there for every company (zeros when nothing); an older site's rows count for ITC claims only."""
+	is there for every company (zeros when nothing); an older site's rows count for ITC claims only. Accounts
+	Intelligence User or Manager, or System Manager. Served from the cache; refresh=1 works it out now.
+
+	Returns {"areas": [area, ...], "companies": [{pan, name, site_url, "cells": {area: {red, amber, explained,
+	periods_red}}}]}.
+	"""
 	roles.check()
 	months = _months()
 	entities = {e.name: e for e in frappe.get_all(ENTITY, fields=["name", "company_name", "site_url"])}
@@ -172,7 +191,18 @@ def areas() -> dict:
 @frappe.whitelist(methods=["GET"])
 @fresh.cached(_check, scope="group", roles=roles.ROLES)
 def chain(a: str | None = None, b: str | None = None) -> dict:
-	"""Bills between group companies with their claim chain; with a and b, only that pair (either way)."""
+	"""Return bills between group companies with their GST claim chain (sale, IMS, GSTR-2B, claim); read-only.
+
+	A group company's invoice to another, followed into the buyer's IMS action, GSTR-2B and ITC claim. On the
+	group server; Accounts Intelligence User or Manager, or System Manager. Served from the cache; refresh=1
+	works it out now.
+
+	a, b: two group companies' PANs: with both, only bills between that pair (either way); otherwise all.
+
+	Returns {"rows": [{buyer, seller ({pan, name}), bill, bill_no, bill_date, supplier_gstin, buyer_gstin, the
+	tax heads, matched_sale (the seller's sales invoice, or null), ims_action, period_2b, status, claimed_in,
+	step, state}], "truncated": true when over 5000 rows}.
+	"""
 	roles.check()
 	filters = {}
 	if a and b:

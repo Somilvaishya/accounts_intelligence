@@ -13,6 +13,7 @@ import DataTable, { type Column } from "../../gst/DataTable";
 import { useGstLoad } from "../../gst/fresh";
 import { count, deskUrl, gstinPlace, humanize, periodLabel, rupees, type Tone } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
+import { FORM_HELP } from "../../gst/help";
 import { Badge, CountChips, PageHead, type CountChip } from "../../gst/ui";
 
 const NEW_ROUTE = "/app/accounts-intelligence-gst-case/new";
@@ -153,7 +154,9 @@ function caseColumns(showGstin: boolean, place: (gstin: string) => string): Colu
       render: (c) => (
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-medium">{c.form || c.kind}</span>
+            {c.form && FORM_HELP[c.form]
+              ? <span className="cursor-help font-medium underline decoration-ink-3/50 decoration-dotted underline-offset-2" title={`${c.form}: ${FORM_HELP[c.form]}`}>{c.form}</span>
+              : <span className="font-medium">{c.form || c.kind}</span>}
             <Badge tone={c.kind === "Application" ? "explained" : c.kind === "Order" ? "bad" : "muted"}>{c.kind}</Badge>
             {c.reference_no && <span className="text-xs tabular-nums text-ink-3">{c.reference_no}</span>}
           </div>
@@ -162,6 +165,8 @@ function caseColumns(showGstin: boolean, place: (gstin: string) => string): Colu
       ),
     },
     { key: "kind", label: "Kind", value: (c) => c.kind, hidden: true },
+    { key: "form", label: "Form", value: (c) => c.form, hidden: true },
+    { key: "section", label: "Section", value: (c) => c.section, hidden: true },
     { key: "reference", label: "Reference", value: (c) => c.reference_no, hidden: true },
     ...(showGstin ? [{
       key: "gstin", label: "GSTIN", value: (c: GstCase) => c.gstin, csv: (c: GstCase) => c.gstin,

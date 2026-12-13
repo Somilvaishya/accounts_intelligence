@@ -10,8 +10,10 @@ self-certified since Notification 30/2021-Central Tax), Tables 5, 7, 9 and 12. L
 	9    tax per rate from the books (Sales Invoice items with tax; Purchase Invoice items under reverse charge, the
 	     "(RCM)" rows); P their total; Q the tax GSTR-9 Table 9 shows paid (cash + ITC); R = P − Q. Interest, late fee,
 	     penalty and others are not in the books' lines here: P and Q are tax only
-	12   A ITC per books: the GSTIN's input tax accounts, debits less credits of the year, set-off entries (journal
-	     entries debiting an output tax account) left out; B / C typed by hand; D = A + B − C; E = GSTR-9 7J; F = E − D
+	12   A ITC per books: the GSTIN's ITC accounts (India Compliance's Input with the GSTIN's electronic credit ledger
+	     and unclaimed ITC accounts: a move between them is neutral, audit P1-4), debits less credits of the year,
+	     set-off entries (journal entries debiting an output tax or the GSTIN's tax payable account) left out; B / C
+	     typed by hand; D = A + B − C; E = GSTR-9 7J; F = E − D
 """
 
 import frappe
@@ -190,13 +192,14 @@ def rate_lines(gstin: str, year: int) -> list[dict]:
 
 
 def itc_entries(gstin: str, year: int, by_voucher: bool = False) -> tuple[dict, list]:
-	"""({input account: head}, the GL entries 12A counts per account, and per voucher too when by_voucher:
-	voucher_type, voucher_no, posting_date): the year's entries of the GSTIN on India Compliance's input tax accounts,
-	journal entries that debit an output tax account left out (the set-off of the returns: credit used, not booked)."""
+	"""({ITC account: head}, the GL entries 12A counts per account, and per voucher too when by_voucher:
+	voucher_type, voucher_no, posting_date): the year's entries of the GSTIN on its ITC accounts (ledger.itc_accounts),
+	journal entries that debit an output tax or the GSTIN's tax payable account left out (the set-off of the returns:
+	credit used, not booked)."""
 	from accounts_intelligence.gst.liability import ledger
 
 	company = gst.site_company()
-	inputs, outputs = ledger.accounts(company, "Input"), ledger.accounts(company, "Output")
+	inputs, outputs = ledger.itc_accounts(company, gstin), ledger.liability_accounts(company, gstin)
 	if not inputs:
 		return inputs, []
 	voucher = "gle.voucher_type, gle.voucher_no, min(gle.posting_date) as posting_date, " if by_voucher else ""
@@ -222,8 +225,8 @@ def itc_entries(gstin: str, year: int, by_voucher: bool = False) -> tuple[dict, 
 
 
 def books_itc(gstin: str, year: int) -> dict:
-	"""12A: per head, debits less credits of the year on India Compliance's input tax accounts carrying the GSTIN, leaving
-	out journal entries that debit an output tax account (the set-off of the returns: credit used, not booked)."""
+	"""12A: per head, debits less credits of the year on the GSTIN's ITC accounts (itc_entries), leaving out journal
+	entries that debit an output tax or tax payable account (the set-off of the returns: credit used, not booked)."""
 	result = figures()
 	inputs, rows = itc_entries(gstin, year)
 	for row in rows:

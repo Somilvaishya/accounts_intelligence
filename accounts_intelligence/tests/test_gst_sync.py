@@ -357,20 +357,21 @@ class TestStore(ServerCase):
 		self.assertEqual((data["red"], data["missing"]), (1, ["D1"]))
 
 	def test_every_missing_data_code_is_kept(self):
-		"""Round 3, R6: D10–D12 are missing-data codes as D1–D9 are; anything not D and a number is dropped (and D13,
-		TDS / TCS, no longer a GST code: test_an_older_sites_tds_tcs_is_accepted_and_dropped)."""
-		data = self._stored(missing=["D1", "D10", "D12", "D9", "X1", "D", "Dx", "D1a", "D123", "D1\n", 5, None, "D10"])
-		self.assertEqual(data["missing"], ["D1", "D10", "D12", "D9"])
+		"""Round 3, R6: D10–D13 are missing-data codes as D1–D9 are; anything not D and a number is dropped."""
+		data = self._stored(missing=["D1", "D10", "D13", "D9", "X1", "D", "Dx", "D1a", "D123", "D1\n", 5, None, "D10"])
+		self.assertEqual(data["missing"], ["D1", "D10", "D13", "D9"])
 
-	def test_an_older_sites_tds_tcs_is_accepted_and_dropped(self):
-		"""Owner, 2026-12-12: TDS / TCS left the GST system. A site not yet updated still sends a "tdstcs" area and D13
-		(TDS / TCS receivable account not set): the row is stored, without them; the other areas and codes stay."""
+	def test_tds_tcs_is_an_area_again_and_an_unknown_area_is_dropped(self):
+		"""Owner, 2026-12-13: TDS / TCS is back. A site sends a "tdstcs" area and D13 (TDS / TCS receivable account not
+		set): both are stored; an area the server does not know is still dropped."""
 		data = self._stored(
-			areas={"tdstcs": {"red": 2, "amber": 1, "explained": 0}, "sales": {"red": 1, "amber": 0, "explained": 0}},
+			areas={"tdstcs": {"red": 2, "amber": 1, "explained": 0}, "sales": {"red": 1, "amber": 0, "explained": 0},
+				   "retired": {"red": 3, "amber": 0, "explained": 0}},
 			missing=["D1", "D13"],
 		)  # fmt: skip
-		self.assertEqual(data["areas"], {"sales": {"red": 1, "amber": 0, "explained": 0}})
-		self.assertEqual(data["missing"], ["D1"])
+		self.assertEqual(data["areas"], {"tdstcs": {"red": 2, "amber": 1, "explained": 0},
+										 "sales": {"red": 1, "amber": 0, "explained": 0}})  # fmt: skip
+		self.assertEqual(data["missing"], ["D1", "D13"])
 
 	def test_bad_area_counts_and_statuses_are_refused(self):
 		"""M12 Task 2: never trust the client: a count that is negative, not a whole number, text or a flag; areas
@@ -539,18 +540,24 @@ class TestGroup(ServerCase):
 		cell = self.cell(group.grid(), OWN_PAN, OWN_GSTIN, self.p1)
 		self.assertEqual(cell["red"], 3)
 
-	def test_a_stored_tds_tcs_area_is_not_counted(self):
-		"""Owner, 2026-12-12: a row stored before the server was updated may still carry a "tdstcs" area: the grid and
-		the company × area table read past it."""
+	def test_a_stored_area_the_server_does_not_know_is_not_counted(self):
+		"""Owner, 2026-12-12: a row stored before an area was retired may still carry it: the grid and the company ×
+		area table read past it. TDS / TCS ("tdstcs") is an area again since 2026-12-13 and counts."""
 		name = frappe.db.get_value(gst_sync.SUMMARY, {"entity": OWN_PAN, "period": self.p2})
 		data = frappe.parse_json(frappe.db.get_value(gst_sync.SUMMARY, name, "data"))
-		data["areas"]["tdstcs"] = {"red": 4, "amber": 0, "explained": 0}
+		data["areas"]["retired"] = {"red": 4, "amber": 0, "explained": 0}
 		frappe.db.set_value(gst_sync.SUMMARY, name, "data", frappe.as_json(data))
 		cell = self.cell(group.grid(), OWN_PAN, OWN_GSTIN, self.p2)
 		self.assertEqual((cell["status"], cell["red"], cell["amber"]), ("amber", 0, 2))
-		self.assertNotIn("tdstcs", cell["areas"])
+		self.assertNotIn("retired", cell["areas"])
 		own = next(c for c in group.areas()["companies"] if c["pan"] == OWN_PAN)
-		self.assertNotIn("tdstcs", own["cells"])
+		self.assertNotIn("retired", own["cells"])
+		data["areas"]["tdstcs"] = {"red": 4, "amber": 0, "explained": 0}
+		frappe.db.set_value(gst_sync.SUMMARY, name, "data", frappe.as_json(data))
+		cell = self.cell(group.grid(), OWN_PAN, OWN_GSTIN, self.p2)
+		self.assertEqual((cell["status"], cell["red"], cell["areas"]["tdstcs"]["red"]), ("red", 4, 4))
+		own = next(c for c in group.areas()["companies"] if c["pan"] == OWN_PAN)
+		self.assertIn("tdstcs", own["cells"])
 
 	def test_grid_of_one_area(self):
 		sales = group.grid(area="sales")

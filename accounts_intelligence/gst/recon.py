@@ -9,10 +9,12 @@ an end — and what is left: the unexplained difference, nil within the toleranc
 	             supplier, not reverse charge): documents with no bill, bills with no document or a document of another
 	             period, tax that differs, items not eligible
 	3b_2b        ITC in GSTR-2B → 4(A)(5) of GSTR-3B as filed (before it is filed: the claim register's 4(A)(5) to file):
-	             documents not claimed, bills claimed without GSTR-2B or with an earlier period's, reclaims, and 4(B)(2)
-	             as filed against the reversals booked, both ways (Circular 170/02/2022: beyond them, reported in
-	             4(A)(5) and reversed in 4(B)(2); short of them, booked and netted off 4(A)(5)), each by the filed 4(B)(2)
-	             and the reversal journal entries
+	             documents not claimed, bills claimed without GSTR-2B or with an earlier period's (its document linked
+	             to the bill, or found by supplier GSTIN and bill number), reclaims, and 4(B)(1) and 4(B)(2) as filed
+	             against the reversals booked, both ways (Circular 170/02/2022: beyond them, reported in 4(A)(5) at
+	             GSTR-2B and reversed in 4(B)(1) — section 17(5), rules 38 / 42 / 43 — or 4(B)(2); short of them, booked
+	             and netted off 4(A)(5)). 4(B)(1) beyond the reversals booked is drilled to the bills whose blocked tax
+	             it reverses, and any part no bill carries is named as such: a residual is never silent (B3, P1-8)
 	gstr1_3b     GSTR-1 tax as filed → 3.1(a) + 3.1(b) tax of GSTR-3B as filed (the DRC-01B comparison): the GSTR-1
 	             documents not filed as in the books, amendments reported in this GSTR-1, and the documents India
 	             Compliance's GSTR-3B report (3.1(a) / (b)) and its GSTR-1 books count differently (in one only, or with
@@ -357,21 +359,44 @@ def _linked_bills(ctx, docs) -> dict:
 	return ctx.once("linked", read)
 
 
-def _other_documents(ctx, keys) -> dict:
-	"""{(doctype, bill): [its supplier documents]} of the bills (any period, from GSTR-2B, IMS or GSTR-2A)."""
+OTHER_FIELDS = ["name", "link_name", "bill_no", "supplier_gstin", "is_downloaded_from_2b", "return_period_2b",
+				"is_downloaded_from_ims", "is_downloaded_from_2a", "itc_availability", "is_reverse_charge"]  # fmt: skip
+
+
+def _bill_key(supplier_gstin, bill_no) -> tuple:
+	return ((supplier_gstin or "").strip().upper(), (bill_no or "").strip().upper())
+
+
+def _other_documents(ctx, keys, wanted=None) -> dict:
+	"""{(doctype, bill): [its supplier documents]} of the bills (any period, from GSTR-2B, IMS or GSTR-2A); a bill with
+	none linked to it (wanted: the bills) also gets the documents of another period's GSTR-2B linked to no bill with its
+	supplier GSTIN and bill number (marked unlinked): the document is there, not yet matched."""
 	by_doctype = {}
 	for doctype, name in keys:
 		by_doctype.setdefault(doctype, []).append(name)
 	found = {}
 	for doctype, names in by_doctype.items():
 		for first in range(0, len(names), 1000):
+			for d in frappe.get_all(INWARD, filters={"link_doctype": doctype, "link_name": ["in", names[first : first + 1000]]},
+									fields=OTHER_FIELDS):  # fmt: skip
+				found.setdefault((doctype, d.link_name), []).append(d)
+	bare = {}
+	for key in keys:
+		bill = (wanted or {}).get(key)
+		if key not in found and bill and bill.get("supplier_gstin") and bill.get("bill_no"):
+			bare[_bill_key(bill.supplier_gstin, bill.bill_no)] = key
+	if bare:
+		numbers = list({number for _gstin, number in bare})
+		for first in range(0, len(numbers), 1000):
 			for d in frappe.get_all(
 				INWARD,
-				filters={"link_doctype": doctype, "link_name": ["in", names[first : first + 1000]]},
-				fields=["name", "link_name", "bill_no", "is_downloaded_from_2b", "return_period_2b", "is_downloaded_from_ims",
-						"is_downloaded_from_2a", "itc_availability", "is_reverse_charge"],
+				filters={"company_gstin": ctx.gstin, "is_downloaded_from_2b": 1, "return_period_2b": ["not in", ctx.months],
+						 "bill_no": ["in", numbers[first : first + 1000]], "link_name": ["is", "not set"]},
+				fields=OTHER_FIELDS,
 			):  # fmt: skip
-				found.setdefault((doctype, d.link_name), []).append(d)
+				key = bare.get(_bill_key(d.supplier_gstin, d.bill_no))
+				if key:
+					found.setdefault(key, []).append(frappe._dict(d, unlinked=True))
 	return found
 
 
@@ -380,7 +405,9 @@ def _bill_part(ctx, bill, docs) -> tuple[str, str]:
 	in this one but not counted (no ITC available, reverse charge), in IMS or GSTR-2A only, or there is none."""
 	other = [d for d in docs if d.is_downloaded_from_2b and d.return_period_2b and d.return_period_2b not in ctx.months]
 	if other:
-		return "doc_other_period", f"{other[0].bill_no}: in GSTR-2B of {_month(other[0].return_period_2b)}"
+		return "doc_other_period", (f"{other[0].bill_no}: in GSTR-2B of {_month(other[0].return_period_2b)}"
+									+ (" (not linked to the bill: matched by supplier GSTIN and bill number)"
+									   if other[0].get("unlinked") else ""))  # fmt: skip
 	if any(d.is_downloaded_from_2b for d in docs):
 		return "doc_not_counted", "Its document in GSTR-2B has no ITC available or is under reverse charge"
 	if any(d.is_downloaded_from_ims or d.is_downloaded_from_2a for d in docs):
@@ -413,7 +440,7 @@ def _walk_2b(ctx, docs, wanted: dict, doc_part) -> dict:
 			part, note = doc_part(d, linked.get(d.link) if d.link else None)
 		add(part, dict(r, **{h: flt(-flt(r[h]), 2) for h in ("taxable", *HEADS)}, note=note, line=part))
 	alone = [k for k in wanted if k not in paired]
-	others = _other_documents(ctx, alone) if alone else {}
+	others = _other_documents(ctx, alone, wanted) if alone else {}
 	taxable = {}
 	for doctype in {k[0] for k in wanted}:
 		taxable.update({(doctype, n): v for n, v in breakup._taxable(doctype, [k[1] for k in wanted if k[0] == doctype]).items()})
@@ -536,32 +563,68 @@ def three_b_two_b(ctx) -> dict:
 		end = side(end_label, _plus(table4["4A"]["OTH"], reclaim),
 				   drill=breakup.drill("3b.prepare", ctx.gstin, ctx.period, path="4.A.OTH"))  # fmt: skip
 		return statement("3b_2b", _start_2b(ctx, docs), lines, end)
-	lines += _reversal_lines(ctx, filed_4["4B"]["OTH"], table4["4B"]["OTH"])
+	for row in ("RUL", "OTH"):
+		lines += _reversal_lines(ctx, filed_4["4B"][row], table4["4B"][row], row, wanted)
 	end = side(end_label, filed_4["4A"]["OTH"], drill=breakup.drill("table4.filed", ctx.gstin, ctx.period, part="4A:OTH"))
 	return statement("3b_2b", _start_2b(ctx, docs), lines, end)
 
 
-def _reversal_lines(ctx, filed, booked) -> list:
-	"""4(B)(2) as filed against the reversals booked (the register's 4(B)(2)), head by head and both ways (Circular
-	170/02/2022): beyond them, ITC reported in 4(A)(5) at GSTR-2B and reversed in 4(B)(2) (added); short of them,
-	reversals booked and netted off 4(A)(5) instead of reported in 4(B)(2) (taken away). Each line's documents, of its
-	heads: the filed 4(B)(2) and, taken away, the reversal journal entries booked — never what 4(A)(5) leaves."""
+REVERSAL_LINES = {
+	# row of 4(B): (key suffix, the row in words, line beyond the reversals booked, line short of them)
+	"RUL": ("4b1", "4(B)(1) rules 38 / 42 / 43 and section 17(5)",
+			"Add: reported in 4(A)(5) at GSTR-2B and reversed in 4(B)(1) as filed, beyond the reversals booked (Circular "
+			"170/02/2022: section 17(5), rules 38 / 42 / 43)",
+			"Less: reversals booked as 4(B)(1), not reported in 4(B)(1) as filed: netted off 4(A)(5)"),
+	"OTH": ("4b2", "4(B)(2) others",
+			"Add: reported in 4(A)(5) and reversed in 4(B)(2) as filed, beyond the reversals booked (Circular 170/02/2022)",
+			"Less: reversals booked, not reported in 4(B)(2) as filed: netted off 4(A)(5)"),
+}  # fmt: skip
+
+
+def _blocked_rows(ctx, claimed: dict, heads: set) -> list:
+	"""Rows of the bills of 4(A)(5) with tax on items not eligible for ITC (section 17(5) and the like), of the heads: the
+	register claims their eligible part only, so reported in 4(A)(5) at GSTR-2B their blocked tax is reversed in 4(B)(1)."""
 	from accounts_intelligence.gst import breakup
 
-	gap = _plus(filed, booked, -1)
-	booked_rows = breakup.register_rows(ctx.gstin, ctx.period, "4B:OTH")
 	out = []
-	for key, label, wanted in (
-		("reversed_4b2", "Add: reported in 4(A)(5) and reversed in 4(B)(2) as filed, beyond the reversals booked "
-		 "(Circular 170/02/2022)", lambda v: v >= 0.005),
-		("netted_4b2", "Less: reversals booked, not reported in 4(B)(2) as filed: netted off 4(A)(5)", lambda v: v <= -0.005),
-	):  # fmt: skip
+	for key in sorted(claimed, key=lambda k: (str(claimed[k].posting_date), k)):
+		bill = claimed[key]
+		blocked = {h: flt(flt(bill.tax[h]) - flt(bill.itc[h]), 2) if h in heads else 0.0 for h in HEADS}
+		if _nonzero(blocked):
+			out.append(breakup.bill_row(key[0], bill, blocked, None, "Tax on items not eligible for ITC (section 17(5)): "
+										"reported in 4(A)(5) at GSTR-2B, reversed in 4(B)(1)", tag="reversed_4b1"))  # fmt: skip
+	return out
+
+
+def _reversal_lines(ctx, filed, booked, row="OTH", claimed=None) -> list:
+	"""4(B)(1) or 4(B)(2) (row RUL / OTH) as filed against the reversals booked (the register's), head by head and both
+	ways (Circular 170/02/2022): beyond them, ITC reported in 4(A)(5) at GSTR-2B and reversed in that row (added); short
+	of them, reversals booked and netted off 4(A)(5) instead of reported in it (taken away). Each line's documents, of its
+	heads: beyond 4(B)(1), the bills of 4(A)(5) whose blocked tax it reverses (claimed: the register's 4(A)(5) bills) and
+	what of it no bill carries, named so; otherwise the filed row and, taken away, the reversal journal entries booked —
+	never what 4(A)(5) leaves."""
+	from accounts_intelligence.gst import breakup
+
+	suffix, what, beyond, short = REVERSAL_LINES[row]
+	gap = _plus(filed, booked, -1)
+	booked_rows = breakup.register_rows(ctx.gstin, ctx.period, f"4B:{row}")
+	out = []
+	for key, label, wanted in ((f"reversed_{suffix}", beyond, lambda v: v >= 0.005),
+							   (f"netted_{suffix}", short, lambda v: v <= -0.005)):  # fmt: skip
 		heads = {h for h in HEADS if wanted(gap[h])}
 		if not heads:
 			continue
 		only = lambda values, sign=1: {h: flt(sign * flt((values or {}).get(h)), 2) if h in heads else 0.0 for h in HEADS}  # noqa: E731
-		rows = [_record_row(ctx.gstin, ctx.period, only(filed), "4(B)(2) others, as filed")]
-		rows += [dict(r, **only(r, -1), note=f"{r['note']}: booked") for r in booked_rows if _nonzero(only(r))]
+		if row == "RUL" and key.startswith("reversed"):
+			rows = _blocked_rows(ctx, claimed or {}, heads)
+			rest = _plus(only(gap), _total(rows), -1)
+			if _nonzero(rest):
+				journals = ", ".join(r["name"] for r in booked_rows if _nonzero(only(r))) or "none"
+				rows.append(_record_row(ctx.gstin, ctx.period, rest, f"{what} as filed, less the reversals booked "
+										f"({journals}) and the bills listed: no document behind it"))  # fmt: skip
+		else:
+			rows = [_record_row(ctx.gstin, ctx.period, only(filed), f"{what}, as filed")]
+			rows += [dict(r, **only(r, -1), note=f"{r['note']}: booked") for r in booked_rows if _nonzero(only(r))]
 		out.append(line(key, label, only(gap), rows))
 	return out
 

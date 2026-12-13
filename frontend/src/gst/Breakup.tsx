@@ -152,6 +152,7 @@ function Body({ data, drill, shown, shownAt }: { data: Breakup; drill: DrillRef;
           empty={adds ? "No document is behind this figure: the lines above account for all of it."
             : "No document is behind this figure."}
           minWidth="880px"
+          print={false}
         />
       </section>
     </>

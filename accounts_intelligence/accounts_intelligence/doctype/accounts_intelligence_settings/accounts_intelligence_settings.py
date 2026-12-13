@@ -54,8 +54,8 @@ class AccountsIntelligenceSettings(Document):
 		self._check_gst()
 
 	def _check_gst(self):
-		"""GST claim control needs India Compliance, a start period written as MMYYYY, and Section 16(4) warning days
-		between 1 and 365 (30 when empty)."""
+		"""GST claim control needs India Compliance, a start period written as MMYYYY, Section 16(4) warning days
+		between 1 and 365 (30 when empty), and each TDS / TCS receivable account under one kind only."""
 		from accounts_intelligence import gst
 		from accounts_intelligence.gst import periods
 
@@ -74,6 +74,69 @@ class AccountsIntelligenceSettings(Document):
 				self.gst_16_4_amber_days = 30
 			elif self.gst_16_4_amber_days > 365:
 				frappe.throw(_("Section 16(4) warning days must be 365 or fewer."))
+		self._check_tds_tcs_accounts()
+		self._check_account_roles()
+
+	def _check_account_roles(self):
+		"""The GST account roles per GSTIN keep their rules (gst/account_roles.py): a GSTIN of the company, the heads a
+		role allows, a ledger of the company that is not India Compliance's, one role and one head per account."""
+		from accounts_intelligence import gst
+		from accounts_intelligence.gst import account_roles
+
+		table = self.get(account_roles.FIELD) or []
+		if table:
+			tds_tcs = {row.account for row in self.get("gst_tds_tcs_accounts") or [] if row.account}
+			account_roles.validate(table, gst.site_company(), tds_tcs)
+
+	def _check_tds_tcs_accounts(self):
+		"""A receivable account is either TDS's or TCS's: under both, every debit to it would count for one kind and
+		the other would show the portal's credit as missing from the books (gst/other/tdstcs.py, T1). It is listed
+		once (under two heads its entries would count twice), a ledger (a group has no entries of its own) of the
+		site's company (another company's entries are never this company's books)."""
+		from accounts_intelligence import gst
+
+		rows = [row for row in self.get("gst_tds_tcs_accounts") or [] if row.account]
+		kinds, seen = {}, {}
+		for row in rows:
+			if row.kind:
+				kinds.setdefault(row.account, set()).add(row.kind)
+			seen[row.account] = seen.get(row.account, 0) + 1
+		shared = sorted(account for account, found in kinds.items() if len(found) > 1)
+		if shared:
+			frappe.throw(
+				_("{0} is listed under both TDS and TCS: give each kind its own receivable account.").format(
+					", ".join(shared)
+				)
+			)
+		twice = sorted(account for account, n in seen.items() if n > 1)
+		if twice:
+			frappe.throw(
+				_(
+					"{0} is listed more than once in the GST TDS / TCS receivable accounts (under two heads its entries "
+					"would count twice): list each account once, with its head, or with none when it holds every head."
+				).format(", ".join(twice))
+			)
+		if not rows:
+			return
+		company = gst.site_company()
+		details = {
+			a.name: a
+			for a in frappe.get_all("Account", filters={"name": ["in", list(seen)]}, fields=["name", "company", "is_group"])
+		}
+		for row in rows:
+			found = details.get(row.account)
+			if not found or (company and found.company != company):
+				frappe.throw(
+					_("GST TDS / TCS receivable accounts, row {0}: {1} is not an account of {2}.").format(
+						row.idx, row.account, company or _("this company")
+					)
+				)
+			if found.is_group:
+				frappe.throw(
+					_("GST TDS / TCS receivable accounts, row {0}: {1} is a group; give its ledger account.").format(
+						row.idx, row.account
+					)
+				)
 
 	def on_update(self):
 		if self.gst_enabled and self.has_value_changed("gst_enabled"):

@@ -16,6 +16,7 @@ kept in the GST Log even though the request itself is rolled back.
 """
 
 import importlib
+from typing import Any
 
 import frappe
 from frappe import _
@@ -40,6 +41,11 @@ class LinkGuard:
 
 	@frappe.whitelist()
 	def link_documents(self, purchase_invoice_name, inward_supply_name, link_doctype, *args, **kwargs):
+		"""India Compliance's link of a bill to a supplier document, refused when it would break a claimed bill.
+
+		A claimed bill's supplier document must stay linked to it: linking that document elsewhere is refused
+		(the refusal is kept in the GST Log). Otherwise India Compliance's own link_documents runs unchanged.
+		"""
 		if gst.enabled():
 			_refuse(link_refusals(purchase_invoice_name, inward_supply_name, link_doctype), _("link"))
 		return super().link_documents(
@@ -48,6 +54,12 @@ class LinkGuard:
 
 	@frappe.whitelist()
 	def unlink_documents(self, data, exclude_from_reconciliation=False, *args, **kwargs):
+		"""India Compliance's unlink of bills and supplier documents, refused for a claimed bill's document.
+
+		Unlinking resets the document's IMS action to No Action, which the next upload would send to the
+		portal, so it is refused for a claimed bill (the refusal is kept in the GST Log). Otherwise India
+		Compliance's own unlink_documents runs unchanged.
+		"""
 		if gst.enabled():
 			_refuse(unlink_refusals(data), _("unlink"))
 		return super().unlink_documents(data, exclude_from_reconciliation, *args, **kwargs)
@@ -56,6 +68,13 @@ class LinkGuard:
 class GuardedIMS(LinkGuard, GSTInvoiceManagementSystem):
 	@frappe.whitelist()
 	def update_action(self, invoice_names, action, declared_overrides=None, *args, **kwargs):
+		"""India Compliance's IMS action on supplier documents, refused where it would break claimed ITC.
+
+		Rejected, Pending or No Action is refused for a claimed bill's document (B2B, CDNR), and any action
+		for an IMS period whose GSTR-3B is filed; the refusal is kept in the GST Log. An action that goes
+		through is logged in the GST Log as a person's decision (the autopilot never uploads it as its own).
+		Nothing reaches the portal here: the upload is save_invoices.
+		"""
 		names = frappe.parse_json(invoice_names) if isinstance(invoice_names, str) else invoice_names
 		names = list(names or [])
 		if gst.enabled():
@@ -239,6 +258,13 @@ def _ic():
 	return importlib.import_module(IC_IMS)
 
 
+def _call_ic(method: str, company_gstin: str, kwargs: dict):
+	"""India Compliance's own method with company_gstin and, of the rest, only what it takes (frappe.call matches its
+	signature). Frappe hands a whitelisted function taking **kwargs the whole form_dict, cmd included; India
+	Compliance's upload methods take company_gstin alone (a TypeError on every click, fresh review 2026-12-13)."""
+	return frappe.call(getattr(_ic(), method), company_gstin=company_gstin, **kwargs)
+
+
 def _sending(company_gstin: str, kind: str) -> list[str]:
 	"""The documents India Compliance's save (or reset) sends now (its own lists)."""
 	if not gst.enabled():
@@ -284,21 +310,59 @@ def _uploaded(company_gstin, result, names=(), before=None):
 	return result
 
 
-@frappe.whitelist()
-def save_invoices(company_gstin: str, *args, **kwargs):
+@frappe.whitelist(methods=["POST"])
+def save_invoices(company_gstin: str, **kwargs: Any) -> dict | None:
+	"""Upload the GSTIN's waiting IMS actions to the GST portal, unless one would break a claimed bill.
+
+	Replaces India Compliance's save_invoices (override_whitelisted_methods), so its IMS page goes through
+	this guard. Needs India Compliance's write rights on GST Invoice Management System and GST Return Log.
+	A refusal sends nothing and is kept in the GST Log. Reaches the GST portal: call it only on the user's
+	explicit yes.
+
+	company_gstin: one of the company's own GSTINs. Anything else a request sends (cmd and the like) reaches India
+	Compliance only where its own method takes it.
+
+	Returns India Compliance's answer: None once the portal took it, or {"error_type": "otp_requested" |
+	"invalid_otp", ...} when the GSTIN must log in with an OTP first. An upload the portal took stamps the
+	GSTIN's last IMS upload and logs the documents sent.
+	"""
 	_guard_upload(company_gstin)
 	names, before = _sending(company_gstin, "save"), ic_requests(company_gstin)
-	return _uploaded(company_gstin, _ic().save_invoices(company_gstin, *args, **kwargs), names, before)
+	return _uploaded(company_gstin, _call_ic("save_invoices", company_gstin, kwargs), names, before)
 
 
-@frappe.whitelist()
-def reset_invoices(company_gstin: str, *args, **kwargs):
+@frappe.whitelist(methods=["POST"])
+def reset_invoices(company_gstin: str, **kwargs: Any) -> dict | None:
+	"""Send the GSTIN's IMS resets to the GST portal, unless one would break a claimed bill.
+
+	Replaces India Compliance's reset_invoices (override_whitelisted_methods). Needs India Compliance's write
+	rights on GST Invoice Management System and GST Return Log. A refusal sends nothing and is kept in the GST
+	Log. Reaches the GST portal: only on the user's explicit yes.
+
+	company_gstin: one of the company's own GSTINs. Anything else a request sends (cmd and the like) reaches India
+	Compliance only where its own method takes it.
+
+	Returns India Compliance's answer: None once the portal took it, or {"error_type": "otp_requested" |
+	"invalid_otp", ...} when the GSTIN must log in with an OTP first.
+	"""
 	_guard_upload(company_gstin)
 	names, before = _sending(company_gstin, "reset"), ic_requests(company_gstin)
-	return _uploaded(company_gstin, _ic().reset_invoices(company_gstin, *args, **kwargs), names, before)
+	return _uploaded(company_gstin, _call_ic("reset_invoices", company_gstin, kwargs), names, before)
 
 
-@frappe.whitelist()
-def sync_with_gstn_and_reupload(company_gstin: str, *args, **kwargs):
+@frappe.whitelist(methods=["POST"])
+def sync_with_gstn_and_reupload(company_gstin: str, **kwargs: Any) -> dict | None:
+	"""Queue India Compliance's IMS re-download and re-upload, unless it would break a claimed bill.
+
+	Replaces India Compliance's sync_with_gstn_and_reupload (override_whitelisted_methods), the way out of a
+	failed IMS upload. Needs India Compliance's write rights and a live portal session. A refusal sends
+	nothing and is kept in the GST Log. Reaches the GST portal: only on the user's explicit yes.
+
+	company_gstin: one of the company's own GSTINs. Anything else a request sends (cmd and the like) reaches India
+	Compliance only where its own method takes it.
+
+	Returns None once queued, or {"error_type": "otp_requested" | "invalid_otp", ...} when the GSTIN must log
+	in with an OTP first.
+	"""
 	_guard_upload(company_gstin)
-	return _ic().sync_with_gstn_and_reupload(company_gstin, *args, **kwargs)
+	return _call_ic("sync_with_gstn_and_reupload", company_gstin, kwargs)

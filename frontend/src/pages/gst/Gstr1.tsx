@@ -285,10 +285,15 @@ function tableDrill(d: Gstr1TableRow["drill"], side: "books" | "filed" | "differ
   return drillOf(d as Drill, side);
 }
 
+/** A Table 14 line (14(a), 14(b)) whose filed figure is not known: the filed return's Table 14 is not downloaded. */
+const unknown14 = (r: Gstr1TableRow) => r.filed_basis === null && !!r.note;
+
 /** GSTR-1 table by table: the books against the filed return, each with its taxable value, tax and documents. */
 function Tables({ rows, period: p }: { rows: Gstr1TableRow[]; period: Gstr1Period }) {
   const cell = (r: Gstr1TableRow, side: "books" | "filed", what: "taxable" | "tax") => {
     const h = r[side];
+    // Table 14 of a filed return that is not downloaded: not known, never nil.
+    if (!h && side === "filed" && unknown14(r)) return <span className="text-amber-700 dark:text-amber-400" title={humanize(r.note)}>not known</span>;
     if (!h) return <span className="text-ink-3">—</span>;
     const value = what === "taxable" ? h.taxable ?? 0 : taxOf(h as Partial<Heads>);
     const d = tableDrill(r.drill, side);
@@ -331,6 +336,10 @@ function Tables({ rows, period: p }: { rows: Gstr1TableRow[]; period: Gstr1Perio
                   <td className="px-3 py-1.5">
                     <span className="font-semibold">{r.table}</span>
                     {r.label && <span className="ml-1.5 text-ink-2">{r.label}</span>}
+                    {r.filed_basis === "total" && <span className="ml-1.5"><Badge tone="muted" title={humanize(r.note)}>total only</Badge></span>}
+                    {r.note && (
+                      <div className={`mt-0.5 max-w-[34rem] text-[11px] ${unknown14(r) ? "text-amber-700 dark:text-amber-400" : "text-ink-3"}`}>{humanize(r.note)}</div>
+                    )}
                   </td>
                   <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{cell(r, "books", "taxable")}</td>
                   <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{cell(r, "books", "tax")}</td>

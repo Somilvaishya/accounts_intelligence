@@ -41,7 +41,8 @@ export default function Home() {
   const shell = useGst();
   const boot = readyBoot(shell);
   const { gstin } = shell;
-  // Home is of one month: the last of the period chosen in the top bar, else the server's open period.
+  // Home is of one month: the last of the period chosen in the top bar (a link's `period` sets it, GstLayout), else
+  // the server's open period. The ITC bridge walks the same month.
   const period = shell.month;
   const loaded = useGstLoad(() => whenBoot(shell, () => getHome(gstin || undefined, period)), `${gstin}|${period}|${shell.version}|${!!boot}`);
   const gate = bootGate(shell);
@@ -78,7 +79,7 @@ export default function Home() {
       <Calendar shell={shell} gstin={gstin} />
       <SetupCard shell={shell} />
       {data && !!data.compare?.length && (
-        <div className={`transition-opacity ${loaded.loading ? "opacity-60" : ""}`}><CompareCard shell={shell} rows={data.compare} period={data.period} /></div>
+        <div className={`transition-opacity ${loaded.loading ? "opacity-60" : ""}`}><CompareCard shell={shell} rows={data.compare} period={period ?? data.period} /></div>
       )}
       {fallback && (
         <section className="space-y-4" aria-labelledby="fallback-title">
@@ -268,7 +269,8 @@ function CompareCard({ shell, rows, period }: { shell: GstShell; rows: HomeCompa
     else n.add(k);
     return n;
   });
-  const target = (r: HomeCompareRow) => (r.link ? shell.to(r.link) : shell.link("/gst/compare", { tab: r.key === "sales" ? "sales" : undefined }));
+  const target = (r: HomeCompareRow) => (r.link ? shell.to(r.link)
+    : r.key === "tdstcs" ? shell.link("/gst/tdstcs") : shell.link("/gst/compare", { tab: r.key === "sales" ? "sales" : undefined }));
   const figure = (r: HomeCompareRow, field: "erp" | "portal" | "ims" | "gap", label: string) => {
     const value = r[field];
     if (value == null) return <span className="text-ink-3" title="Not known, or not applicable">—</span>;

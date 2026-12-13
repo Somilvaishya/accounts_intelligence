@@ -25,6 +25,7 @@ from accounts_intelligence.tests.test_gst_annual import FY, GSTR1, CreditCase, S
 from accounts_intelligence.tests.test_gst_gstr1 import GSTR1TestCase
 from accounts_intelligence.tests.test_gst_jobwork import JobworkCase
 from accounts_intelligence.tests.test_gst_suppliers import SupplierCase
+from accounts_intelligence.tests.test_gst_tdstcs import MAY, OPERATOR, SUPECOM_52, TdsTcsCase, account
 
 OCT, NOV = "102026", "112026"
 
@@ -157,11 +158,42 @@ class TestLedgerBreakup(BreakupCase):
 		self.assertEqual(names[bill.name]["cgst"], 9)
 		self.assertEqual(names[unclaimed.name]["cgst"], -9)  # posted, not claimed: the ledger does not have it yet
 		self.assertIn("not claimed", names[unclaimed.name]["note"])
-		self.assertTrue(result["reconcile"][0]["label"].startswith("Input accounts' balance carried from before 01 Oct 2026"))
+		self.assertTrue(result["reconcile"][0]["label"].startswith("ITC accounts' balance carried from before 01 Oct 2026"))
 		self.assertEqual(result["reconcile"][0]["kind"], "bridge")
 		# the bill's Input GL row and its not-claimed row: one document twice, each with a key of its own
 		keys = sorted(r["key"] for r in result["rows"] if r["name"] == unclaimed.name)
 		self.assertEqual(keys, [f"Purchase Invoice|{unclaimed.name}|gl|1", f"Purchase Invoice|{unclaimed.name}|not-claimed|1"])
+		self.assertTrue(result["adds_up"])
+
+	def test_books_input_with_the_credit_ledger_and_unclaimed_accounts(self):
+		"""P1-4: the books input's documents include the GSTIN's credit ledger and unclaimed accounts: a move from Input
+		into them nets to nil, the set-off from the credit ledger account on the filing day takes the credit out."""
+		from accounts_intelligence.gst import account_roles
+		from accounts_intelligence.tests.test_gst_account_roles import ecl_rows, map_roles
+
+		bill = self.claimed()
+		map_roles(*ecl_rows())
+		self.addCleanup(frappe.db.delete, account_roles.DOCTYPE)
+		ecl = {h: a for a, h in account_roles.itc_accounts(COMPANY_GSTIN).items()}
+		inputs = {h: a for a, h in ledger.accounts(COMPANY, "Input").items()}
+		outputs = {h: a for a, h in ledger.accounts(COMPANY, "Output").items()}
+
+		def journal(day, rows):
+			return frappe.get_doc(
+				{"doctype": "Journal Entry", "company": COMPANY, "company_gstin": COMPANY_GSTIN, "posting_date": day,
+				 "accounts": [{"account": a, "debit_in_account_currency": d, "credit_in_account_currency": c}
+							  for a, d, c in rows]}
+			).submit()  # fmt: skip
+
+		move = journal("2026-10-31", [(ecl["cgst"], 9, 0), (inputs["cgst"], 0, 9)])
+		setoff = journal("2026-11-20", [(outputs["cgst"], 4, 0), (ecl["cgst"], 0, 4)])
+		self.file_3b(OCT, filing_date="2026-11-20")  # filed (and locked) after the entries
+		self.store(filed(oth=(0, 9, 9, 0)), OCT)
+		row = self.ledger_row()
+		self.assertEqual(row["books_input"]["cgst"], 5)
+		result = self.adds_up(open_drill(row["drill"]["books_input"]), row["books_input"])
+		names = {r["name"]: r for r in result["rows"]}
+		self.assertEqual((names[bill.name]["cgst"], names[move.name]["cgst"], names[setoff.name]["cgst"]), (9, 0, -4))
 		self.assertTrue(result["adds_up"])
 
 	def test_closing_is_the_opening_and_each_return(self):
@@ -696,6 +728,93 @@ class TestRule37Breakup(Checks, Rule37Case):
 		self.assertIn(bill.name, [r["name"] for r in whole["rows"]])
 
 
+class TestTdsTcsBreakup(Checks, TdsTcsCase):
+	def test_portal_books_difference_and_operator_figures_add_up(self):
+		self.set_account("TDS", "GST TDS CGST Receivable", "CGST")
+		self.set_account("TDS", "GST TDS SGST Receivable", "SGST")
+		self.set_account("TCS", "GST TCS Receivable")  # no head: compared on the total
+		self.credit()
+		self.credit(kind="TCS", party=OPERATOR, cgst=1, sgst=1)
+		self.log(MAY, "2026-06-20 10:00:00")
+		self.book({"GST TDS CGST Receivable": 100, "GST TDS SGST Receivable": 60, "GST TCS Receivable": 2.5})
+		sale = self.ecom_sale("2026-05-10")
+		rows = api.tdstcs(COMPANY_GSTIN)["rows"]
+		tds = next(r for r in rows if r["kind"] == "TDS" and r["period"] == MAY)
+		self.adds_up(open_drill(tds["drill"]["portal"]), tds["portal"])
+		books = self.adds_up(open_drill(tds["drill"]["books"]), tds["books"])
+		self.assertEqual(books["rows"][0]["doctype"], "Journal Entry")
+		difference = self.adds_up(open_drill(tds["drill"]["difference"]), tds["difference"])
+		self.assertEqual({r["doctype"] for r in difference["rows"]}, {"GST Inward Supply", "Journal Entry"})
+		tcs = next(r for r in rows if r["kind"] == "TCS" and r["period"] == MAY)
+		total = self.adds_up(open_drill(tcs["drill"]["books"]), {"taxable": tcs["total"]["books"]})
+		self.assertEqual(total["total"], {"taxable": 2.5})
+		self.adds_up(open_drill(tcs["drill"]["difference"]), {"taxable": tcs["total"]["difference"]})
+		self.assertEqual(tcs["total"]["difference"], -0.5)
+		[operator] = tcs["operators"]
+		self.adds_up(open_drill(operator["drill"]["sales_value"]), {"taxable": operator["sales_value"]})
+		self.assertEqual(open_drill(operator["drill"]["sales_value"])["rows"][0]["name"], sale.name)
+		credit = self.adds_up(open_drill(operator["drill"]["credit"]))
+		self.assertEqual(flt(sum(credit["total"].values()), 2), operator["credit"])
+		entry = operator["drill"]["credit"]
+		self.assertTrue(breakup.breakup(entry["figure"], entry["gstin"], entry["period"], extra=entry["extra"],
+										shown=operator["credit"])["adds_up"])  # fmt: skip
+		self.assertFalse(breakup.breakup(entry["figure"], entry["gstin"], entry["period"], extra=entry["extra"],
+										 shown=operator["credit"] + 1)["adds_up"])  # fmt: skip
+		self.assertEqual({tds["drill"]["portal"]["extra"], open_drill(tds["drill"]["portal"])["title"]},
+						 {"kind=TDS", "TDS credit on the portal (GSTR-2A)"})  # fmt: skip
+
+	def test_books_net_attributed_and_without_openings_add_up(self):
+		"""The receivable's books are net of its credits, take entries booked with no GSTIN where the data tells it and
+		leave opening entries out (tdstcs.books_rows): the books and difference drawers list exactly those."""
+		self.set_account("TDS", "GST TDS Receivable")
+		self.credit()
+		self.log(MAY, "2026-08-02 10:00:00")
+		self.book({"GST TDS Receivable": 250})
+		cash = frappe.get_cached_value("Company", COMPANY, "default_cash_account")
+		self.book_plain([(cash, 50, 0, {}), (account("GST TDS Receivable"), 0, 50, {})], "2026-05-22",
+						company_gstin=COMPANY_GSTIN)  # fmt: skip
+		self.book_plain([(account("GST TDS Receivable"), 300, 0, {}), ("Temporary Opening - _TIRC", 0, 300, {})],
+						"2026-05-02", is_opening="Yes", company_gstin=COMPANY_GSTIN)  # fmt: skip
+		invoice = self.sale(posting_date="2026-05-10")
+		self.book_plain([(account("GST TDS Receivable"), 2, 0, {}),
+						 (invoice.debit_to, 0, 2, {"party_type": "Customer", "party": invoice.customer,
+												   "reference_type": "Sales Invoice", "reference_name": invoice.name})])  # fmt: skip
+		[row] = [r for r in api.tdstcs(COMPANY_GSTIN, MAY)["rows"] if r["kind"] == "TDS"]
+		self.assertEqual(row["total"], {"portal": 200, "books": 202, "difference": -2})
+		self.adds_up(open_drill(row["drill"]["books"]), {"taxable": 202})
+		self.adds_up(open_drill(row["drill"]["difference"]), {"taxable": -2})
+
+	def test_table_14a_and_gstr_8_figures_add_up(self):
+		"""T3's figures: Table 14(a) in the books (the operator's invoices), as filed (the filed return's line), the
+		operator's GSTR-8 (GSTR-2A TCS rows) and the difference."""
+		from unittest.mock import patch as mock
+
+		from accounts_intelligence.gst.sales import gstr1
+
+		invoice = self.ecom_sale()
+		self.ecom_sale(qty=3)
+		data = copy.deepcopy(gstr1.books_data(COMPANY_GSTIN, MAY, "Monthly"))
+		data[SUPECOM_52][OPERATOR]["total_taxable_value"] = 390
+		self.gstr1_log(period=MAY, data=data, filing_date="2026-06-11")
+		with mock("frappe.enqueue"):
+			gstr1.compute(COMPANY_GSTIN, MAY, today="2026-12-12")
+		self.credit("TCS", party=OPERATOR, cgst=2, sgst=2, taxable=400)
+		self.log(MAY, "2026-08-02 10:00:00")
+		[row] = api.tdstcs(COMPANY_GSTIN, MAY)["rows"]
+		[operator] = row["operators"]
+		self.assertEqual(set(operator["drill"]), {"sales_value", "credit", "books_14a", "filed_14a", "reported", "difference"})
+		books = self.adds_up(open_drill(operator["drill"]["books_14a"]), {"taxable": 400})
+		self.assertEqual(({r["doctype"] for r in books["rows"]}, len(books["rows"])), ({"Sales Invoice"}, 2))
+		self.assertIn(invoice.name, [r["name"] for r in books["rows"]])
+		self.adds_up(open_drill(operator["drill"]["filed_14a"]), {"taxable": 390})
+		reported = self.adds_up(open_drill(operator["drill"]["reported"]), {"taxable": 400})
+		self.assertEqual(reported["rows"][0]["doctype"], "GST Inward Supply")
+		self.adds_up(open_drill(operator["drill"]["difference"]), {"taxable": 10})
+		entry = operator["drill"]["filed_14a"]
+		self.assertFalse(breakup.breakup(entry["figure"], entry["gstin"], entry["period"], extra=entry["extra"],
+										 shown={"taxable": 391})["adds_up"])  # fmt: skip
+
+
 class TestSuppliersBreakup(Checks, SupplierCase):
 	def test_claimed_tax_and_bills_open_the_bills(self):
 		claimed = self.bill()
@@ -846,6 +965,52 @@ class TestAnnualBreakup(Checks, CreditCase):
 		self.assertEqual(six["rows"][0]["doctype"], "Accounts Intelligence GST Period")
 		self.assertEqual(six["title"], f"GSTR-9 2026-2027: 6A {next(i for i in result['tables']['6'] if i['key'] == '6A')['label']}")
 		self.assertNotIn("drill", next(i for i in result["tables"]["6"] if i["key"] == "6I"))  # a total of lines
+
+	def test_7e_opens_the_17_5_reversal_journal_entries_and_7h_the_others(self):
+		from accounts_intelligence.tests.test_gst_reversal_register import journal
+
+		self.gstr3b("112026")
+		blocked = journal(amount=2, posting_date="2026-11-30")
+		blocked.user_remark = "Section 17(5): staff welfare"
+		blocked.save()
+		blocked.submit()
+		other = journal(amount=5, posting_date="2026-11-30", submit=True)
+		self.compute()
+		result = api.annual(COMPANY_GSTIN, FY)
+		lines = {i["key"]: i for i in result["tables"]["7"]}
+		for key, entry, missing in (("7E", blocked, other), ("7H", other, blocked)):
+			shown = {c: lines[key][c] for c in ("taxable", "igst", "cgst", "sgst", "cess") if lines[key][c] is not None}
+			found = self.adds_up(open_drill(lines[key]["drill"]["amounts"]), shown)
+			names = {r["name"] for r in found["rows"]}
+			self.assertIn(entry.name, names, key)
+			self.assertNotIn(missing.name, names, key)
+
+	def test_7a1_7a2_7c_7d_open_the_reversal_journal_entries_naming_their_rule(self):
+		"""Fix pass 2026-12-13 (5): a reversal journal entry outside the register is in the line of the rule it names, and
+		that line opens to it; the reversal register's rows stay in their lines with it."""
+		from accounts_intelligence.tests.test_gst_reversal_register import journal
+
+		self.gstr3b("112026")
+		self.booked("Rule 42", 1)
+
+		def reversal(amount, reason, remark=None):
+			doc = journal(amount=amount, posting_date="2026-11-30", reason=reason)
+			doc.user_remark = remark
+			doc.save()
+			doc.submit()
+			return doc
+
+		rules = "As per rules 42 & 43 of CGST Rules"
+		entries = {"7A1": reversal(2, "Others", "Rule 37A reversal"), "7A2": reversal(3, rules, "Rule 38: 50% of ITC"),
+				   "7C": reversal(4, rules), "7D": reversal(5, rules, "rule 43 capital goods")}  # fmt: skip
+		self.compute()
+		result = api.annual(COMPANY_GSTIN, FY)
+		lines = {i["key"]: i for i in result["tables"]["7"]}
+		for key, entry in entries.items():
+			shown = {c: lines[key][c] for c in ("taxable", "igst", "cgst", "sgst", "cess") if lines[key][c] is not None}
+			found = self.adds_up(open_drill(lines[key]["drill"]["amounts"]), shown)
+			self.assertIn(entry.name, {r["name"] for r in found["rows"]}, key)
+		self.assertEqual(lines["7C"]["cgst"], 5)  # the register's rule 42 row and the entry naming neither rule
 
 
 def hsn_row(hsn, uom, taxable, cgst, sgst, igst=0, rate=18):

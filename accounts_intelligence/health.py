@@ -17,7 +17,17 @@ HOURS = 24
 
 @frappe.whitelist(methods=["GET"])
 def sites() -> dict:
-	"""Every allowed site with its state, companies, last sync, daily check, warnings and activity."""
+	"""Return how each connected company site is syncing to this group server, with warnings; writes nothing.
+
+	Every allowed site with its state, companies, last sync, daily check, warnings and activity. On the group
+	server (Server mode); Accounts Intelligence User or Manager, or System Manager.
+
+	Returns {"sync_every" (minutes), "server_time", "sites": [{site_url, enabled, status, fingerprint,
+	last_seen, last_sync_on, last_sync_rows, sync_from, last_check, last_result, ..., "state" ("Healthy" |
+	"Late" (no sync for twice the interval) | "Never synced" | "Disabled" | "Pending" | "Revoked"),
+	"companies": [{pan, name}], "documents", "latest_document", "warnings": [text], "activity" (accepted sync
+	calls in each of the last 24 hours, oldest first), "rejected"}]}.
+	"""
 	roles.check()
 	now = now_datetime()
 	every = SYNC_EVERY.get(frappe.db.get_single_value(SETTINGS, "sync_every"), DEFAULT_SYNC_EVERY)

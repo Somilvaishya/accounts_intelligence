@@ -5,11 +5,13 @@ import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
-import { Message, downloadCsv } from "../../Layout";
+import { Message } from "../../Layout";
 import {
-  HEADS, getRedList, reopenReview, type Heads, type MissingItem, type RedItem, type RedSummary, type SalesIssue,
+  HEADS, downloadExcel, getRedList, reopenReview, type Heads, type MissingItem, type RedItem, type RedSummary, type SalesIssue,
 } from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
+import { FilterMenu, useColumnFilters, type FilterField } from "../../gst/ColumnFilters";
+import { ExportMenu, usePrinting } from "../../gst/Export";
 import {
   AREAS, AREA_LABEL, HEAD_LABEL, HELP, addHeads, amount, byPeriod, codeOrder, codeTitle, count, deskUrl, humanize, isBill, isPeriod, ownPage,
   periodKey, periodLabel, rupees, taxOf, zeroHeads,
@@ -30,11 +32,50 @@ const SHOWS: [Show, string, string][] = [
   ["explained", "Explained", "Items explained: still listed, never cleared"],
 ];
 /** Where an IMS rule's item is worked on: the IMS & matching page's view. */
-const IMS_VIEW: Record<string, string> = { R1: "decide", R2: "decide", R5: "all", R6: "unmatched", R7: "upload", R8: "decide", R11: "all" };
+const IMS_VIEW: Record<string, string> = { R1: "decide", R2: "decide", R5: "all", R6: "unmatched", R7: "upload", R8: "decide", R11: "all", B2: "decide" };
 const PERIOD_RULES = new Set(["R13", "R14"]);
 /** A tie-out gap is explained (and reopened) on its period, which locks it: not here. */
 const EXPLAINED_ON_PERIOD = "R13";
 const PER_GROUP = 10;
+/** Rules whose amounts are not tax: interest and late fee short paid, by head. */
+const NOT_TAX = new Set(["L3", "L4"]);
+/** An issue carries tax when its rule's amounts are tax and it names some (GSTR-9C's turnover gap carries none). */
+const carriesTax = (i: RedItem) =>
+  i.amount_known !== false && !NOT_TAX.has(i.code) && HEADS.some((h) => Math.abs(i.amounts[h] ?? 0) >= 0.005);
+
+/** The tax of the issues shown, each document's tax per head counted once: a bill named by two rules (claimed and in no
+ * GSTR-2B, and the claim differs from GSTR-2B) is one bill's tax, not two. Per document and head the largest amount of
+ * its issues is taken (the tax at stake), plus and minus both counted (gross), as the groups do; net beside it. */
+function taxShown(items: RedItem[]) {
+  const best = new Map<string, number>();
+  let without = 0;
+  for (const i of items) {
+    if (!carriesTax(i)) {
+      without += 1;
+      continue;
+    }
+    // The document: the bill when there is one (as the item shows it), else what the issue names (a record and its
+    // table or line), else the rule's own period of the GSTIN.
+    const bill = i.bill ?? (isBill(i.reference_doctype) ? i.reference_name : null);
+    const doc = bill ? `bill|${bill}`
+      : i.reference_name || i.document ? `ref|${i.reference_doctype ?? ""}|${i.reference_name ?? ""}|${i.document ?? ""}`
+        : `own|${i.code}|${i.gstin}|${i.period ?? ""}`;
+    for (const h of HEADS) {
+      const v = i.amounts[h] ?? 0;
+      if (Math.abs(v) < 0.005) continue;
+      const key = `${doc}|${h}`;
+      const had = best.get(key);
+      if (had === undefined || Math.abs(v) > Math.abs(had)) best.set(key, v);
+    }
+  }
+  let gross = 0;
+  let net = 0;
+  for (const v of best.values()) {
+    gross += Math.abs(v);
+    net += v;
+  }
+  return { gross: Math.round(gross * 100) / 100, net: Math.round(net * 100) / 100, withTax: items.length - without, without };
+}
 
 type Dialog = { kind: "explain"; item: RedItem } | { kind: "reopen"; item: RedItem };
 
@@ -72,7 +113,7 @@ export default function Issues() {
   const text = search.trim().toLowerCase();
   const scoped = (i: { code: string; period?: string | null }) =>
     (!codes.length || codes.includes(i.code)) && (!upto || !isPeriod(i.period) || periodKey(i.period) <= periodKey(upto));
-  const shown = useMemo(() => items.filter((i) => {
+  const listed = useMemo(() => items.filter((i) => {
     if (rule && i.code !== rule) return false;
     if (!scoped(i)) return false;
     if (show === "current" && i.section !== "current") return false;
@@ -83,6 +124,19 @@ export default function Issues() {
     return [i.code, codeTitle(i.code), i.reference_name, i.bill, i.document, i.gstin, humanize(i.message), periodLabel(i.period)]
       .some((v) => v?.toLowerCase().includes(text));
   }), [items, show, rule, text, codes, upto]);
+  // The list's columns, filtered like a table's: rule, state, period, GSTIN, document and tax.
+  const places = shell.boot?.gstins;
+  const fields = useMemo((): FilterField<RedItem>[] => [
+    { key: "rule", label: "Rule", kind: "pick", value: (i) => i.code, text: (i) => `${i.code} · ${codeTitle(i.code) || "rule"}` },
+    { key: "state", label: "State", kind: "pick", value: (i) => (i.explained ? "Explained" : i.severity === "red" ? "Red" : "Amber") },
+    { key: "period", label: "Period", kind: "pick", value: (i) => i.period, text: (i) => (i.period ? periodLabel(i.period) : "") },
+    { key: "gstin", label: "GSTIN", kind: "pick", value: (i) => i.gstin, text: (i) => places?.find((g) => g.gstin === i.gstin)?.state ?? i.gstin },
+    { key: "document", label: "Document", kind: "text", value: (i) => i.reference_name, text: (i) => [i.bill, i.document, humanize(i.message)].filter(Boolean).join(" ") },
+    // Interest, late fee and an issue with no amount are no tax: they never match a tax filter.
+    { key: "tax", label: "Tax", kind: "amount", value: (i) => (carriesTax(i) ? taxOf(i.amounts) : null) },
+  ], [places]);
+  const table = useColumnFilters(listed, fields);
+  const shown = table.shown;
   const shownData = useMemo(() => dataItems.filter((i) => {
     if (rule && i.code !== rule) return false;
     if (!scoped(i)) return false;
@@ -91,6 +145,7 @@ export default function Issues() {
   }), [dataItems, rule, text, codes, upto]);
 
   const inArea = area && area !== "data" ? shown.filter((i) => areaOf(i) === area) : shown;
+  const shownTax = taxShown(inArea);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
   const open = (section: "current" | "earlier") => items.filter((i) => i.section === section && !i.explained && i.severity === "red").length;
@@ -113,14 +168,14 @@ export default function Issues() {
   const showItc = area !== "data";
   const showData = area === "" || area === "data";
   // The server's per-rule totals hold for the whole list; once filtered, the rows on screen are summed instead.
-  const summary = !text && !show && !rule && !codes.length && !upto ? loaded.data?.summary : undefined;
+  const summary = !text && !show && !rule && !codes.length && !upto && !table.active ? loaded.data?.summary : undefined;
   const chip = (active: boolean) =>
     `rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${active ? "bg-accent text-white" : "bg-sunken text-ink-2 hover:text-ink"}`;
 
   return (
     <div className="space-y-5">
       <PageHead title="Issues" every caption={<>Every period from {periodLabel(boot.start_period)} · {count(open("current"))} red in open periods, {count(open("earlier"))} in filed periods, {count(dataItems.length)} missing data</>}
-        shown={loaded.data && (area || show || rule || text || codes.length || upto) ? [(showItc ? inArea.length : 0) + (showData ? shownData.length : 0), items.length + dataItems.length] : null}
+        shown={loaded.data && (area || show || rule || text || codes.length || upto || table.active) ? [(showItc ? inArea.length : 0) + (showData ? shownData.length : 0), items.length + dataItems.length] : null}
         filters={[
           !!area && { key: "area", label: <>Area: {AREA_LABEL[area] ?? area}</>, params: ["area"], title: "Every area" },
           !!show && { key: "show", label: SHOWS.find(([v]) => v === show)?.[1] ?? show, params: ["show"], title: "Every issue of the area" },
@@ -128,6 +183,7 @@ export default function Issues() {
           codes.length > 0 && { key: "codes", label: <>Rules: {codes.join(", ")}</>, params: ["codes"], title: "Every rule" },
           !!upto && { key: "upto", label: <>Periods up to {periodLabel(upto)}</>, params: ["upto"], title: "Every period" },
           !!text && { key: "q", label: <>Search: {search.trim()}</>, params: ["q"], title: "No search" },
+          ...table.chips.map((c) => ({ key: `col-${c.key}`, label: c.label, title: c.title, onClear: c.onClear })),
         ]}>
       </PageHead>
 
@@ -155,11 +211,32 @@ export default function Issues() {
             <Icon name="search" className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-ink-3" />
             <input className="field w-full pl-8" placeholder="Rule, bill, document, period" value={search} onChange={(e) => set("q", e.target.value)} aria-label="Search" />
           </div>
-          <button className="btn ml-auto" disabled={!(showItc && inArea.length) && !(showData && shownData.length)}
-            onClick={() => download(showItc ? inArea : [], showData ? shownData : [])}>
-            <Icon name="download" /> CSV
-          </button>
+          {showItc && <FilterMenu table={table} />}
+          <span className="ml-auto">
+            <ExportMenu name="gst-issues" disabled={!(showItc && inArea.length) && !(showData && shownData.length)}
+              excel={() => download(showItc ? inArea : [], showData ? shownData : [])}
+              json={() => ({ issues: showItc ? inArea : [], missing_data: showData ? shownData : [] })}
+              filters={[area && `Area: ${AREA_LABEL[area] ?? area}`, show, rule && `Rule ${rule}`, codes.length ? `Rules: ${codes.join(", ")}` : "",
+                upto && `Periods up to ${periodLabel(upto)}`, text && `Search: ${search.trim()}`, ...table.chips.map((c) => c.label)].filter((f): f is string => !!f)} />
+          </span>
         </div>
+        {showItc && loaded.data && inArea.length > 0 && (
+          <p className="text-xs tabular-nums text-ink-3" aria-live="polite">
+            {shownTax.withTax > 0 ? (
+              <>
+                Tax of the {count(shownTax.withTax)} {shownTax.withTax === 1 ? "issue" : "issues"} shown that carry tax:{" "}
+                <span className="font-semibold text-ink" title="Plus and minus both counted">{rupees(shownTax.gross)}</span>
+                {Math.abs(shownTax.net - shownTax.gross) >= 0.01 && <> gross, {rupees(shownTax.net)} net</>}
+                {" "}(a document named by two rules counted once per head)
+              </>
+            ) : <>None of the {count(inArea.length)} {inArea.length === 1 ? "issue" : "issues"} shown carries tax</>}
+            {shownTax.without > 0 && shownTax.withTax > 0 && (
+              <span className="text-amber-700 dark:text-amber-400">
+                {" "}· {count(shownTax.without)} {shownTax.without === 1 ? "issue" : "issues"} without tax (interest, late fee, no amount) left out
+              </span>
+            )}
+          </p>
+        )}
       </div>
 
       {showItc && (
@@ -214,6 +291,8 @@ const BLOCK_CAPTION: Record<string, [string, string]> = {
   suppliers: ["Open periods: check these bills before claiming them", "Filed periods: reverse the credit, or explain"],
   jobwork: ["Goods still at a job worker: bring them back before the limit", "Past the limit: a deemed supply on the day sent; or mark ITC-04 filed"],
   isd: ["Open periods: distribute or book the ISD credit", "Filed periods: correct in the next return, or explain"],
+  tdstcs: ["Open periods: book the TDS / TCS credit, or match Table 14(a) with the operator's GSTR-8 before filing GSTR-1",
+    "Filed periods: correct the books, amend Table 14(a) in the next GSTR-1 (Table 14A), ask the operator to amend GSTR-8, or explain"],
   annual: ["The year's annual return: settle these before filing GSTR-9 / 9C", "Filed years: explain, or report the difference"],
   reversal: ["Open periods: book the reversal before filing GSTR-3B",
     "Periods whose GSTR-3B is filed: book the reversal now (with interest), or explain"],
@@ -224,19 +303,32 @@ const BLOCK_CAPTION: Record<string, [string, string]> = {
 /** The page an issue of the other areas is worked on. */
 const OTHER_PAGE: Record<string, [string, string]> = {
   suppliers: ["/gst/suppliers", "Suppliers"], jobwork: ["/gst/jobwork", "Job work"], isd: ["/gst/isd", "ISD"],
+  tdstcs: ["/gst/tdstcs", "TDS / TCS credits"],
   annual: ["/gst/annual", "Annual"],
 };
 
 /** Pages that narrow to the `period` of the link: an issue of these areas opens its own period there (Suppliers
  * only for A1, the bills its periods are of). */
-const PERIOD_AREAS = new Set(["jobwork", "isd"]);
+const PERIOD_AREAS = new Set(["jobwork", "isd", "tdstcs"]);
 const PERIOD_CODES = new Set(["A1"]);
 
 /** The Reversals page's rule filter for a reversal issue. */
 const REVERSAL_RULE: Record<string, string> = { V1: "37", V2: "37", V3: "37A", V4: "42" };
 
-/** Where a liability issue is worked on: the GSTR-3B page's tab, or the credit ledger. */
-const LIABILITY_TAB: Record<string, string> = { L1: "3.1", L2: "3.1", L3: "5.1", L4: "5.1", S3: "3.1" };
+/** Where a liability issue is worked on: the GSTR-3B page's tab (Table 4 row by row, 2B and GSTN's auto-populated
+ * figures, Rule 86B in the payment, the DRC-01B / 01C notice risk), or the credit ledger (LEDGER_CODES). */
+const LIABILITY_TAB: Record<string, string> = {
+  L1: "3.1", L2: "3.1", L3: "5.1", L4: "5.1", S3: "3.1", L7: "6.1", L12: "4rows", L13: "4rows", L14: "4rows", L15: "3.1", L16: "4", N1: "3.1", N2: "4",
+};
+/** The credit ledger against the books (L5, L6) and the GST role accounts against the returns (L8–L11): the Credit
+ * ledger page. */
+const LEDGER_CODES = /^L([5689]|1[01])$/;
+/** Issues whose page is not their area's: [path, label, extra parameters, with the issue's period]. */
+const CODE_PAGE: Record<string, [string, string, Record<string, string>, boolean]> = {
+  R17: ["/gst/portal", "Portal data", {}, true],
+  B3: ["/gst/compare", "Branch transfers", { tab: "transfers" }, true],
+  V5: ["/gst/gstr3b", "GSTR-3B", { tab: "4" }, true],
+};
 
 function Block({ area, section, items, summary, shell, onDialog }: {
   area: string; section: "current" | "earlier"; items: RedItem[]; summary?: RedSummary; shell: GstShell; onDialog: (d: Dialog) => void;
@@ -261,7 +353,9 @@ function Block({ area, section, items, summary, shell, onDialog }: {
 }
 
 function Group({ code, items, gross, shell, onDialog }: { code: string; items: RedItem[]; gross?: Heads; shell: GstShell; onDialog: (d: Dialog) => void }) {
-  const [all, setAll] = useState(false);
+  const [opened, setAll] = useState(false);
+  const printing = usePrinting();
+  const all = opened || printing;
   const net = items.reduce((t, i) => addHeads(t, i.amounts), zeroHeads());
   const grossHeads = gross ?? items.reduce((t, i) => {
     for (const h of HEADS) t[h] = Math.round((t[h] + Math.abs(i.amounts[h] ?? 0)) * 100) / 100;
@@ -291,7 +385,7 @@ function Group({ code, items, gross, shell, onDialog }: { code: string; items: R
         {list.map((item) => <Item key={`${item.code}|${item.reference_doctype}|${item.reference_name ?? item.period ?? item.gstin}|${item.period}`} item={item} shell={shell} onDialog={onDialog} />)}
       </ul>
       {items.length > PER_GROUP && (
-        <button className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken" onClick={() => setAll(!all)}>
+        <button className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken print:hidden" onClick={() => setAll(!all)}>
           {all ? "Show fewer" : `Show all ${count(items.length)}`}
         </button>
       )}
@@ -361,6 +455,7 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
         </div>
         <SalesFacts item={item} />
         <p className="mt-1 break-words"><CodedText text={item.message} /></p>
+        {!!item.documents?.length && <Documents list={item.documents} />}
         <p className="mt-0.5 text-xs text-ink-2"><span className="font-medium">Do:</span> <CodedText text={item.action} /></p>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
           {imsView && (
@@ -375,7 +470,13 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
               Open in {OTHER_PAGE[areaOf(item)][1]} →
             </Link>
           )}
-          {areaOf(item) === "reversal" && (
+          {CODE_PAGE[item.code] && (
+            <Link className="text-xs font-medium text-accent hover:underline"
+              to={shell.link(CODE_PAGE[item.code][0], { gstin: item.gstin, ...CODE_PAGE[item.code][2], period: CODE_PAGE[item.code][3] ? item.period ?? undefined : undefined })}>
+              Open in {CODE_PAGE[item.code][1]} →
+            </Link>
+          )}
+          {areaOf(item) === "reversal" && !CODE_PAGE[item.code] && (
             <Link className="text-xs font-medium text-accent hover:underline"
               to={shell.link("/gst/reversals", {
                 gstin: item.gstin, rule: REVERSAL_RULE[item.code], tab: item.code === "V2" ? "reclaimed" : "due",
@@ -384,9 +485,11 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
               Open in Reversals →
             </Link>
           )}
-          {areaOf(item) === "liability" && (/^L[56]$/.test(item.code) ? (
-            <Link className="text-xs font-medium text-accent hover:underline" to={shell.link("/gst/ledger", { gstin: item.gstin })}>
-              Open the credit ledger →
+          {(areaOf(item) === "liability" || /^N\d/.test(item.code)) && (LEDGER_CODES.test(item.code) ? (
+            // The role accounts (L8–L11) open at the period the issue names: the one to fix.
+            <Link className="text-xs font-medium text-accent hover:underline"
+              to={shell.link("/gst/ledger", { gstin: item.gstin, period: /^L[56]$/.test(item.code) ? undefined : item.period ?? undefined })}>
+              {/^L[56]$/.test(item.code) ? "Open the credit ledger →" : "Open the GST role accounts →"}
             </Link>
           ) : (
             <Link className="text-xs font-medium text-accent hover:underline"
@@ -439,7 +542,9 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
         </div>
       </div>
       <div className="flex shrink-0 flex-col items-end gap-1.5">
-        <span className="font-semibold tabular-nums" title={HEADS.map((h) => `${HEAD_LABEL[h]} ${amount(item.amounts[h])}`).join(" · ")}>{rupees(total)}</span>
+        {item.amount_known === false
+          ? <span className="text-xs text-ink-3" title="The other GSTINs' share of this credit is not known from the books">share not known</span>
+          : <span className="font-semibold tabular-nums" title={HEADS.map((h) => `${HEAD_LABEL[h]} ${amount(item.amounts[h])}`).join(" · ")}>{rupees(total)}</span>}
         {boot.can_explain && item.code !== EXPLAINED_ON_PERIOD && (
           item.explained && item.review
             ? <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "reopen", item })}>Reopen</button>
@@ -456,6 +561,25 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
   );
 }
 
+/** The documents an issue stands for (B1 by the supplier's name: one issue per supplier and period), each opening in
+ *  Desk; the first few, then how many more. */
+function Documents({ list }: { list: NonNullable<RedItem["documents"]> }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? list : list.slice(0, 5);
+  return (
+    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-3">
+      <span className="font-medium text-ink-2">{list.length} document{list.length === 1 ? "" : "s"}:</span>
+      {shown.map((d) => (
+        <a key={`${d.doctype}:${d.name}`} className="hover:text-accent" href={deskUrl(d.doctype, d.name)} target="_blank" rel="noreferrer"
+          title={`${d.doctype}${d.date ? ` · ${d.date}` : ""}${d.amounts ? ` · ITC ${rupees(taxOf(d.amounts))}` : ""}`}>
+          {d.document || d.name}
+        </a>
+      ))}
+      {!all && list.length > 5 && <button className="font-medium text-accent hover:underline" onClick={() => setAll(true)}>{list.length - 5} more</button>}
+    </p>
+  );
+}
+
 /** What a sales issue adds: the document's date, its customer and its total. */
 function SalesFacts({ item }: { item: SalesIssue }) {
   const when = item.posting_date ?? item.document_date;
@@ -469,7 +593,9 @@ const SHOWN_CODES = 6;
 
 /** Missing portal data, grouped by what is missing. A period with missing data cannot show as fine. */
 function MissingBlock({ items, shell }: { items: MissingItem[]; shell: GstShell }) {
-  const [all, setAll] = useState(false);
+  const [opened, setAll] = useState(false);
+  const printing = usePrinting();
+  const all = opened || printing;
   const groups = new Map<string, MissingItem[]>();
   for (const item of items) groups.set(item.code, [...(groups.get(item.code) ?? []), item]);
   const codes = [...groups.keys()].sort(codeOrder);
@@ -517,7 +643,7 @@ function MissingBlock({ items, shell }: { items: MissingItem[]; shell: GstShell 
 }
 
 function download(items: RedItem[], data: MissingItem[]) {
-  downloadCsv("gst-issues.csv", [
+  return downloadExcel("gst-issues", [
     ["Area", "Section", "Rule", "Severity", "Explained", "GSTIN", "Period", "Reference type", "Reference", "Bill", "Supplier document",
       "IGST", "CGST", "SGST", "Cess", "Message", "Action"],
     ...items.map((i) => [

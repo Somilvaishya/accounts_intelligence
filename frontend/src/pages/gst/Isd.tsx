@@ -1,15 +1,18 @@
 // ISD: input service distributor credit. As a distributor, the credit received each period must be distributed the
-// same period. As a recipient, credit an ISD put in GSTR-2B needs its ISD invoice booked.
+// same period. As a recipient, credit an ISD put in GSTR-2B needs its ISD invoice booked. Above them, the company's ISD
+// registrations: each ISD GSTIN and every GSTIN of the PAN that is not counted, with why in plain words; and the setup
+// line when the company has several GSTINs and no ISD (section 20 from 1 April 2025).
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Message } from "../../Layout";
-import { HEADS, getIsd, type DrillRef, type Heads } from "../../gst/api";
+import { HEADS, getIsd, type DrillRef, type GstinSetup, type Heads, type Isd as IsdData } from "../../gst/api";
 import { Figure, drillOf } from "../../gst/Breakup";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { useGstLoad } from "../../gst/fresh";
 import { HEAD_LABEL, addHeads, amount, byPeriod, humanize, periodLabel, taxOf, zeroHeads } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
-import { PageHead, usePeriodFilter, periodChip } from "../../gst/ui";
+import { CodedText } from "../../gst/hints";
+import { Badge, PageHead, usePeriodFilter, periodChip } from "../../gst/ui";
 
 export default function Isd() {
   const shell = useGst();
@@ -35,6 +38,7 @@ export default function Isd() {
       </PageHead>
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
       {!loaded.error && !d && <Message>Loading…</Message>}
+      {d && <Registrations d={d} />}
       {none && <Message>Not applicable: the company neither distributes ISD credit nor received any from an input service distributor.</Message>}
       {d && !none && (
         <>
@@ -81,6 +85,58 @@ export default function Isd() {
         </>
       )}
     </div>
+  );
+}
+
+/** The setup line when the company has several GSTINs and no ISD, why no ISD is known, and each ISD GSTIN or GSTIN
+ * of the PAN not counted with why. Nothing when there is nothing to say. */
+function Registrations({ d }: { d: IsdData }) {
+  const rows = d.registrations ?? [];
+  const todo = d.setup && !d.setup.done ? d.setup : null;
+  if (!todo && !d.note && !rows.length) return null;
+  return (
+    <section className="card overflow-hidden" aria-labelledby="isd-reg-title">
+      <div className="border-b border-line px-4 py-3">
+        <h2 id="isd-reg-title" className="font-semibold tracking-tight">ISD registration</h2>
+        <p className="text-xs text-ink-3">
+          From 1 April 2025, input services received for more than one of the company's GSTINs (audit, legal, IT, advertising,
+          head-office rent) come through an Input Service Distributor, which passes the credit on to each unit.
+        </p>
+      </div>
+      {todo && (
+        <div className="border-b border-amber-200 bg-amber-50/70 px-4 py-2.5 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100" role="note">
+          <p className="font-medium">{todo.title}: not done</p>
+          {todo.detail && <p className="mt-0.5 text-xs"><CodedText text={todo.detail} /></p>}
+        </div>
+      )}
+      {d.note && <p className="border-b border-line px-4 py-2.5 text-sm text-ink-2"><CodedText text={d.note} /></p>}
+      {!!rows.length && (
+        <ul className="divide-y divide-line">
+          {rows.map((r, i) => <RegistrationRow key={`${r.gstin ?? ""}|${r.address ?? ""}|${i}`} r={r} />)}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function RegistrationRow({ r }: { r: GstinSetup }) {
+  const isd = r.isd || r.category === "ISD";
+  const place = [r.location, r.state].filter(Boolean).join(" · ");
+  return (
+    <li className="flex flex-wrap items-start gap-x-3 gap-y-1 px-4 py-2.5 text-sm">
+      <div className="min-w-0 flex-1 basis-56">
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          {/* An address carrying another PAN's GSTIN: the address is named, never that GSTIN. */}
+          <span className="font-medium tabular-nums">{r.gstin ?? `Address ${r.address ?? ""}`}</span>
+          {place && <span className="text-xs text-ink-3">{place}</span>}
+          {isd && <Badge tone="explained">ISD</Badge>}
+        </div>
+        {(r.why || r.note) && <p className="mt-0.5 text-xs text-ink-2"><CodedText text={r.why || r.note} /></p>}
+      </div>
+      <Badge tone={r.counted ? "good" : "warn"} title={r.counted ? "Counted as one of the company's GSTINs" : "Not counted: why is under it"}>
+        {r.counted ? "counted" : "not counted"}
+      </Badge>
+    </li>
   );
 }
 

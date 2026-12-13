@@ -37,7 +37,7 @@ export default function TopBar({ boot, calendar, query, home, user, onHelp, them
   const open = badges(calendar);
 
   return (
-    <header className="sticky top-0 z-30 border-b border-line bg-canvas/85 backdrop-blur-xl">
+    <header className="sticky top-0 z-30 border-b border-line bg-canvas/85 backdrop-blur-xl print:hidden">
       <div className="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-3 px-4 lg:px-6">
         <div className="flex min-w-0 items-center gap-3">
           <Link to={`${IS_SERVER ? "/gst/group" : home}${query}`} className="flex shrink-0 items-center gap-2.5">

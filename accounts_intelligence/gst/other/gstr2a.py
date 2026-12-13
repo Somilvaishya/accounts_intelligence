@@ -1,12 +1,14 @@
-"""GSTR-2A: the suppliers' side as they file it (GSTR-1 / IFF documents, the GSTR-3B flag, cancellation dates). Its TDS /
-TCS credits are not read (owner, 2026-12-12: not GST control's). Downloaded through India Compliance's download_gstr_2a when "Download GSTR-2A" is on
-(spec sections 8 and 11: off by default, each call costs India Compliance API credits; a valid portal session too).
+"""GSTR-2A: the suppliers' side as they file it (GSTR-1 / IFF documents, the GSTR-3B flag, cancellation dates) and the
+TDS / TCS credits received (with each e-commerce operator's net value in GSTR-8). Downloaded through India Compliance's
+download_gstr_2a when "Download GSTR-2A" is on (spec sections 8 and 11: off by default, each call costs India
+Compliance API credits; a valid portal session too).
 
 	complete_on(P)  the 13th of the month after P: every supplier's GSTR-1 / IFF for P is due by then (monthly the
 	                11th, quarterly and IFF the 13th), so P is downloaded after it
-	settled_on(P)   the later of the last day of the second month after P and the 24th of the month after P's quarter
-	                (the latest a supplier's GSTR-3B for P can be due, whatever its frequency and state): a GSTR-2A of P
-	                downloaded after it settles A3 for P
+	settled_on(P)   the later of the last day of the second month after P (an operator's GSTR-8 for P is due the 10th
+	                of the next month; T2 and T3 wait two months) and the 24th of the month after P's quarter (the latest
+	                a supplier's GSTR-3B for P can be due, whatever its frequency and state): a GSTR-2A of P downloaded
+	                after it settles A3, T1, T2 and T3 for P
 	deadline_37a(P) 30 September after P's financial year: Rule 37A's "not filed" counts only from a download after it
 
 A period is downloaded only when every section India Compliance downloads is in (downloads): a section queued or
@@ -64,7 +66,7 @@ def sections() -> frozenset:
 def downloads(gstins) -> dict:
 	"""{(gstin, period): when its GSTR-2A was downloaded}: only once every section is in (a log with no request id:
 	data, or none to be had), and then when the oldest section came in. A section missing or still queued leaves the
-	period not downloaded (A2, A3 and D10 would read a partial GSTR-2A)."""
+	period not downloaded (A2, A3, T1–T3 and D10 would read a partial GSTR-2A)."""
 	if not gstins:
 		return {}
 	wanted = sections()
@@ -132,7 +134,7 @@ def items(gstins, today=None) -> list[dict]:
 			_item(
 				"D10", gstin, periods.period_of(today),
 				f"GSTR-2A checks are off for {gstin}: whether suppliers put bills in their GSTR-1 (A2) and filed GSTR-3B "
-				"(A3, Rule 37A) is not known.",
+				"(A3, Rule 37A), and the TDS / TCS credits received (T1–T3), are not known.",
 				'Turn on "Download GSTR-2A" in Accounts Intelligence Settings (a System Manager or Accounts Intelligence '
 				"Manager; each download uses India Compliance API credits).", severity="amber",
 			)
@@ -142,7 +144,8 @@ def items(gstins, today=None) -> list[dict]:
 	return [
 		_item(
 			"D10", gstin, period,
-			f"GSTR-2A {period} of {gstin} is not downloaded: suppliers' filings of the period cannot be checked.",
+			f"GSTR-2A {period} of {gstin} is not downloaded: suppliers' filings and TDS / TCS credits of the period "
+			"cannot be checked.",
 			"Pull with a valid portal session, or download GSTR-2A in India Compliance.",
 		)
 		for gstin in gstins

@@ -88,6 +88,18 @@ class TestGstinSetup(GSTTestCase):
 		self.assertIn("disabled", row["why"])
 		self.assertNotIn(DELHI_ISD, [g["gstin"] for g in views.boot()["gstins"]])
 
+	def test_a_gstin_typed_with_spaces_or_small_letters_says_so_not_disabled(self):
+		"""The case the reviewer's ISD (U5) could be: an enabled address linked to the company whose GSTIN is stored with a
+		space or in small letters (written past India Compliance's check) is not counted — the why says so, not
+		"disabled"."""
+		name = _address(DELHI_ISD)
+		frappe.db.set_value("Address", name, "gstin", f" {DELHI_ISD.lower()}")
+		row = _row(gstins.setup(), DELHI_ISD)
+		self.assertFalse(row["counted"])
+		self.assertNotIn("disabled", row["why"])
+		self.assertIn(name, row["why"])
+		self.assertIn("capitals", row["why"])
+
 	def test_company_address_not_linked_to_the_company(self):
 		name = _address(DELHI_ISD, links=[])
 		row = _row(gstins.setup(), DELHI_ISD)

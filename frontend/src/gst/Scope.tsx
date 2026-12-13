@@ -12,18 +12,24 @@ import type { Range } from "./ui";
 /** The pages (their path after /gst) that have something for an ISD registration; the others say they have not. */
 export const ISD_PAGES = new Set(["", "home", "isd", "cases", "issues", "jobwork", "suppliers", "reversals", "sales", "overview"]);
 
-/** A panel under a button: Escape, a click elsewhere or a resize closes it. Fixed, so a row that scrolls sideways (the
- * phone's top bar) never clips it. */
-function Popover({ anchor, onClose, children, width, label }: {
+/** A panel under a button (above it when the button is low on the screen): Escape, a click elsewhere or a resize
+ * closes it. Fixed, so a row that scrolls sideways (the phone's top bar) never clips it; never taller than the room
+ * the screen has for it. */
+export function Popover({ anchor, onClose, children, width, label }: {
   anchor: RefObject<HTMLElement>; onClose: () => void; children: ReactNode; width: number; label: string;
 }) {
   const panel = useRef<HTMLDivElement>(null);
-  const [at, setAt] = useState<{ left: number; top: number; width: number } | null>(null);
+  const [at, setAt] = useState<{ left: number; top?: number; bottom?: number; width: number; maxHeight: number } | null>(null);
   useLayoutEffect(() => {
     const r = anchor.current?.getBoundingClientRect();
     if (!r) return;
     const w = Math.min(width, window.innerWidth - 16);
-    setAt({ left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)), top: r.bottom + 6, width: w });
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
+    const below = window.innerHeight - r.bottom - 14;
+    const above = r.top - 14;
+    setAt(below < 280 && above > below
+      ? { left, bottom: window.innerHeight - r.top + 6, width: w, maxHeight: above }
+      : { left, top: r.bottom + 6, width: w, maxHeight: below });
   }, [anchor, width]);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -47,7 +53,8 @@ function Popover({ anchor, onClose, children, width, label }: {
   }, [anchor, onClose]);
   if (!at) return null;
   return createPortal(
-    <div ref={panel} role="dialog" aria-label={label} style={{ position: "fixed", left: at.left, top: at.top, width: at.width }}
+    <div ref={panel} role="dialog" aria-label={label}
+      style={{ position: "fixed", left: at.left, top: at.top, bottom: at.bottom, width: at.width, maxHeight: Math.min(at.maxHeight, 512) }}
       className="z-[70] flex max-h-[min(70vh,32rem)] flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-pop">
       {children}
     </div>,

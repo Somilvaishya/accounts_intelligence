@@ -56,8 +56,21 @@ def _law(gstin=None):
 	return law.issues(gstin)
 
 
+def _notice_risk(gstin=None):
+	from accounts_intelligence.gst import notice_risk
+
+	return notice_risk.issues(gstin)
+
+
+def _gstr2b_summary(gstin=None):
+	from accounts_intelligence.gst import gstr2b_summary
+
+	return gstr2b_summary.issues(gstin)
+
+
 # Later areas are imported when called: they need India Compliance, which a site may not have.
-SOURCES: list = [red.items, missing.items, _gstr1, _sales_checks, _liability, _reversal, _other, _annual, _law]
+SOURCES: list = [red.items, missing.items, _gstr1, _sales_checks, _liability, _reversal, _other, _annual, _law,
+				 _gstr2b_summary, _notice_risk]
 DEFAULTS = {
 	"severity": "red",
 	"section": "current",

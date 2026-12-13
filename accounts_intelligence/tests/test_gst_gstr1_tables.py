@@ -98,3 +98,121 @@ class TestTables(GSTR1TestCase):
 		gstr1.compute(COMPANY_GSTIN, PERIOD)
 		frappe.db.set_value(gstr1.DOCTYPE, gstr1.name_of(COMPANY_GSTIN, PERIOD), "tables", None)
 		self.assertIsNone(api.gstr1_detail(COMPANY_GSTIN, PERIOD)["tables"])
+
+
+SUPECOM_52, SUPECOM_9_5 = "Liable to collect tax u/s 52(TCS)", "Liable to pay tax u/s 9(5)"
+ECO = "24AAACI1681G1ZY"
+
+
+def ecom(subcategory=SUPECOM_52, taxable=100.0, cgst=9.0, sgst=9.0, etin=ECO):
+	"""A Table 14 line as India Compliance keeps it (one per operator)."""
+	return {"document_type": subcategory, "ecommerce_gstin": etin, "total_taxable_value": taxable,
+			"total_igst_amount": 0.0, "total_cgst_amount": cgst, "total_sgst_amount": sgst, "total_cess_amount": 0.0}  # fmt: skip
+
+
+def ecom_books():
+	books = data()
+	books[SUPECOM_52] = {ECO: ecom()}
+	books[SUPECOM_9_5] = {ECO: ecom(SUPECOM_9_5, 50, 4.5, 4.5)}
+	return books
+
+
+def as_downloaded(books, summary=None):
+	"""A filed GSTR-1 as India Compliance downloads it: every section but SUPECO (Table 14), which it never fetches for
+	a filed return; summary: the return's RETSUM lines ({description: line}) it keeps under "summary"."""
+	filed = copy.deepcopy(books)
+	filed.pop(SUPECOM_52, None)
+	filed.pop(SUPECOM_9_5, None)
+	if summary is not None:
+		filed["summary"] = summary
+	return filed
+
+
+def retsum_line(subcategory, taxable, cgst, sgst, count=1):
+	return {"description": subcategory, "no_of_records": count, "total_taxable_value": taxable,
+			"total_igst_amount": 0.0, "total_cgst_amount": cgst, "total_sgst_amount": sgst, "total_cess_amount": 0.0}  # fmt: skip
+
+
+class TestTable14AsFiled(GSTR1TestCase):
+	"""P1-3 (audit 2026-12-13): India Compliance does not download Table 14 (SUPECO) of a filed GSTR-1. The filed Table 14
+	is then not known (never nil); the return's summary (RETSUM) gives it as a total only; its lines, once downloaded,
+	compare per operator."""
+
+	def entries(self, books, filed=None):
+		return {e["key"]: e for e in tables.compare(COMPANY_GSTIN, books, filed)}
+
+	def test_not_downloaded_is_not_known_never_nil(self):
+		found = self.entries(ecom_books(), as_downloaded(ecom_books()))
+		self.assertEqual(found["4A-intra"]["state"], "ties")  # the rest of the return still compares
+		for key in ("14-52", "14-9-5"):
+			entry = found[key]
+			self.assertEqual((entry["filed"], entry["difference"], entry["state"]), (None, None, "na"))
+			self.assertIsNone(entry["filed_basis"])
+			self.assertIn("not downloaded", entry["note"])
+		self.assertEqual(found["14-52"]["books"]["taxable"], 100)
+		self.assertEqual([(o["etin"], o["filed"]) for o in found["14-52"]["operators"]], [(ECO, None)])
+
+	def test_the_return_summary_gives_a_total_only(self):
+		summary = {SUPECOM_52: retsum_line(SUPECOM_52, 90, 8.1, 8.1)}
+		found = self.entries(ecom_books(), as_downloaded(ecom_books(), summary))
+		entry = found["14-52"]
+		self.assertEqual(entry["filed_basis"], "total")
+		self.assertIn("total only", entry["note"].lower())
+		self.assertEqual(entry["filed"], {"taxable": 90, "igst": 0, "cgst": 8.1, "sgst": 8.1, "cess": 0, "count": 1})
+		self.assertEqual((entry["state"], entry["difference"]["taxable"]), ("differs", -10))
+		self.assertEqual([(o["etin"], o["filed"]) for o in entry["operators"]], [(ECO, None)])  # not per operator
+		self.assertEqual((found["14-9-5"]["filed"], found["14-9-5"]["state"]), (None, "na"))  # the summary has no 14(b)
+
+	def test_a_nil_line_in_the_return_summary_is_known(self):
+		summary = {SUPECOM_52: retsum_line(SUPECOM_52, 0, 0, 0, count=0)}
+		entry = self.entries(ecom_books(), as_downloaded(ecom_books(), summary))["14-52"]
+		self.assertEqual((entry["filed_basis"], entry["state"], entry["filed"]["taxable"]), ("documents", "differs", 0))
+		self.assertEqual([(o["etin"], o["filed"]["taxable"]) for o in entry["operators"]], [(ECO, 0)])
+
+	def test_downloaded_lines_compare_per_operator(self):
+		filed = as_downloaded(ecom_books())
+		filed[SUPECOM_52] = {ECO: ecom(taxable=100)}
+		filed[SUPECOM_9_5] = {}  # downloaded: nothing under 9(5)
+		found = self.entries(ecom_books(), filed)
+		self.assertEqual((found["14-52"]["filed_basis"], found["14-52"]["state"]), ("documents", "ties"))
+		self.assertIsNone(found["14-52"]["note"])
+		self.assertEqual(found["14-52"]["operators"][0]["filed"]["taxable"], 100)
+		self.assertEqual((found["14-9-5"]["state"], found["14-9-5"]["filed"]["taxable"]), ("differs", 0))
+
+	def test_not_filed_has_no_basis(self):
+		entry = self.entries(ecom_books())["14-52"]
+		self.assertEqual((entry["filed"], entry["state"], entry["filed_basis"], entry["note"]), (None, "na", None, None))
+
+	def test_compute_raises_no_difference_from_a_table_14_not_downloaded(self):
+		"""No S1 "Missing in GSTR-1" per operator and no Differs from Table 14 lines that were never downloaded."""
+		from accounts_intelligence.gst import issues
+
+		invoice = self.sale()
+		frappe.db.set_value("Sales Invoice", invoice.name, "ecommerce_gstin", ECO)
+		self.gstr1_log(data=as_downloaded(self.books()))
+		result = gstr1.compute(COMPANY_GSTIN, PERIOD)
+		self.assertEqual((result["status"], result["rows"]["rows"]), ("Ties", []))
+		entry = next(e for e in result["tables"] if e["key"] == "14-52")
+		self.assertEqual((entry["state"], entry["filed"]), ("na", None))
+		self.assertEqual([i for i in issues.items(COMPANY_GSTIN) if i["code"] == "S1"], [])
+
+	def test_compute_compares_the_summary_total_and_says_so(self):
+		invoice = self.sale()
+		frappe.db.set_value("Sales Invoice", invoice.name, "ecommerce_gstin", ECO)
+		books = self.books()
+		self.gstr1_log(data=as_downloaded(books, {SUPECOM_52: retsum_line(SUPECOM_52, 90, 8.1, 8.1)}))
+		result = gstr1.compute(COMPANY_GSTIN, PERIOD)
+		self.assertEqual(result["status"], "Differs")
+		[row] = result["rows"]["rows"]
+		self.assertEqual((row["subcategory"], row["match_status"]), (SUPECOM_52, "Mismatch"))
+		self.assertIn("total only", row["key"])
+		self.assertEqual((row["books"]["taxable"], row["filed"]["taxable"]), (100, 90))
+		[item] = [i for i in gstr1.issues(COMPANY_GSTIN) if i["code"] == "S1"]
+		self.assertIn("total only", item["message"])
+		# the drill of the filed side: the summary's line, adding up
+		entry = next(e for e in api.gstr1_detail(COMPANY_GSTIN, PERIOD)["tables"] if e["key"] == "14-52")
+		drawer = breakup.breakup(entry["drill"]["filed"]["figure"], COMPANY_GSTIN, PERIOD,
+								 extra=entry["drill"]["filed"]["extra"])  # fmt: skip
+		self.assertTrue(drawer["adds_up"], drawer["reconcile"])
+		self.assertEqual(drawer["total"]["taxable"], 90)
+		self.assertIn("total only", drawer["rows"][0]["note"].lower())

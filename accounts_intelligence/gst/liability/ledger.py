@@ -9,16 +9,19 @@ return in period order (a return not filed does not move the ledger):
 An opening not entered is not zero: no closing at all until it is (D12, missing.py). A return whose 4(C) or 6.1
 cannot be read has no in / used, and no closing from it on: never zero.
 
-Books, per head, of the GL entries of India Compliance's Input (credit) and Output (liability) accounts carrying
-the GSTIN (GL Entry company_gstin), up to the period's end; the set-off of a period is often booked after its end,
-on the day its return is filed, so journal entries that set it off (debit an Output account and credit an Input
-account, or pay output tax) dated after the period's end and up to its filing date count as the period's:
-	books input        Input balance (debit - credit), less the ITC of the bills posted by the period's end that no
+Books, per head, of the GL entries carrying the GSTIN (GL Entry company_gstin) up to the period's end, on its ITC
+accounts (itc_accounts: India Compliance's Input accounts with the GSTIN's electronic credit ledger and unclaimed ITC
+accounts of Accounts Intelligence Settings, so a move between them changes nothing, audit P1-4) and India
+Compliance's Output (liability) accounts; the set-off of a period is often booked after its end, on the day its return
+is filed, so journal entries that set it off (debit an Output account, or the GSTIN's tax payable account, and credit
+an ITC account, or pay output tax) dated after the period's end and up to its filing date count as the period's:
+	books input        ITC balance (debit - credit), less the ITC of the bills posted by the period's end that no
 	                   return up to the period claims (unclaimed, or claimed in a later period): the Input account
 	                   takes a bill's ITC when it is posted, the ledger when a return claims it
 	L5                 closing ≠ books input, by the tolerance on a head: red per period when the books record the
-	                   set-off (a journal entry debiting an Output account and crediting an Input account of the
-	                   GSTIN, from the start period); else one amber per GSTIN: the ledger cannot be compared
+	                   set-off (a journal entry debiting an Output or tax payable account and crediting an ITC
+	                   account of the GSTIN, from the start period); else one amber per GSTIN: the ledger cannot be
+	                   compared
 	L6                 Output balance (credit - debit) ≠ 0 at a filed period's end (with its set-off) when a set-off
 	                   entry is in the period: output tax left after the set-off
 A return filed after the end of the next period would take that period's set-off into its own: it is not judged
@@ -57,6 +60,22 @@ def accounts(company: str, account_type: str) -> dict:
 	return {found[field]: head for field, head in ACCOUNT_HEADS.items() if found.get(field)}
 
 
+def itc_accounts(company: str, gstin: str) -> dict:
+	"""{account: head} the GSTIN's books hold its input tax credit in: India Compliance's Input accounts with the GSTIN's
+	electronic credit ledger and unclaimed ITC accounts (account_roles, audit P1-4): moves between them change nothing."""
+	from accounts_intelligence.gst import account_roles
+
+	return {**accounts(company, "Input"), **account_roles.itc_accounts(gstin)}
+
+
+def liability_accounts(company: str, gstin: str) -> dict:
+	"""{account: head} a set-off debits: India Compliance's Output accounts and the GSTIN's tax payable accounts
+	(account_roles): a journal entry debiting one and crediting an ITC account uses credit."""
+	from accounts_intelligence.gst import account_roles
+
+	return {**accounts(company, "Output"), **account_roles.payable_accounts(gstin)}
+
+
 def opening(gstin: str) -> dict | None:
 	"""The credit ledger's opening per head; None when it is not entered (or what is stored is not a figure per
 	head): never zero by default."""
@@ -75,6 +94,22 @@ def parse_opening(value) -> dict | None:
 
 def set_opening(gstin: str, values: dict):
 	"""The credit ledger's balance before the first period under control, per head."""
+	_set_heads(gstin, "ledger_opening", values)
+
+
+def ecrs_opening(gstin: str) -> dict | None:
+	"""The ECRS (Electronic Credit Reversal and Re-claimed Statement) balance before the first period under control, per
+	head: ITC reversed in 4(B)(2) before it and not reclaimed yet. None when it is not entered: never nil by default
+	(the ECRS rebuilt from the returns, gstr3b._ecrs_before, starts from it)."""
+	return parse_opening(frappe.db.get_value(STATUS, gstin, "ecrs_opening"))
+
+
+def set_ecrs_opening(gstin: str, values: dict):
+	"""The ECRS balance before the first period under control, per head (GSTN's ECRS statement of that day)."""
+	_set_heads(gstin, "ecrs_opening", values)
+
+
+def _set_heads(gstin: str, field: str, values: dict):
 	if not isinstance(values, dict):
 		frappe.throw(_("The opening is a figure per head."))
 	heads = {}
@@ -87,11 +122,9 @@ def set_opening(gstin: str, values: dict):
 		except ValueError:
 			frappe.throw(_("{0}: every figure must be a number.").format(head))
 	if frappe.db.exists(STATUS, gstin):
-		frappe.db.set_value(STATUS, gstin, "ledger_opening", json.dumps(heads))
+		frappe.db.set_value(STATUS, gstin, field, json.dumps(heads))
 	else:
-		frappe.get_doc({"doctype": STATUS, "gstin": gstin, "ledger_opening": json.dumps(heads)}).insert(
-			ignore_permissions=True
-		)
+		frappe.get_doc({"doctype": STATUS, "gstin": gstin, field: json.dumps(heads)}).insert(ignore_permissions=True)
 
 
 # ── books ───────────────────────────────────────────────────────────────────
@@ -122,7 +155,8 @@ def _balance(company, gstin, names: dict, until, sign: int, vouchers=None, after
 
 def setoff_entries(company: str, gstin: str, inputs: dict, outputs: dict) -> dict:
 	"""{journal entry: (posting date, sets off with credit)} of the GSTIN's submitted journal entries from the start
-	period that debit an Output account: with credit when they also credit an Input account, else a cash payment."""
+	period that debit an outputs account (Output, or the GSTIN's tax payable: liability_accounts): with credit when they
+	also credit an inputs account (itc_accounts), else a cash payment."""
 	if not outputs:
 		return {}
 	rows = frappe.db.sql(
@@ -188,13 +222,13 @@ def _rows(gstin: str, books: bool | str = True, upto: str | None = None):
 	"""(opening, rows, set-off in books, per-period set-off facts) of the GSTIN's credit ledger. Without books, a row's
 	books_input is read only where it is compared (a closing is known and the return was not filed late): the issues
 	need nothing else. upto: only the returns of that period and before; books "last": books_input of the last row
-	only (Home)."""
+	only (Home); books None: no books_input at all (the role statement, roles.py, reads the closings only)."""
 	company = gst.site_company()
 	filed_periods = [p for p in gstr3b.return_periods(gstin) if periods.is_filed(gstin, p)
 					 and (upto is None or periods.key(p) <= periods.key(upto))]  # fmt: skip
 	last = filed_periods[-1] if filed_periods else None
-	inputs, outputs = accounts(company, "Input"), accounts(company, "Output")
-	entries = setoff_entries(company, gstin, inputs, outputs)
+	inputs, outputs = itc_accounts(company, gstin), accounts(company, "Output")
+	entries = setoff_entries(company, gstin, inputs, liability_accounts(company, gstin))
 	with_credit = {name: day for name, (day, credit) in entries.items() if credit}
 	data = gstr3b._load([gstin])
 	start = opening(gstin)
@@ -266,11 +300,12 @@ def _rows(gstin: str, books: bool | str = True, upto: str | None = None):
 
 def credit_ledger(gstin: str) -> dict:
 	"""{"opening": heads | None, "opening_set": bool, "rows": [{period, itc_in, itc_used, closing, books_input,
-	difference, state, why}], "setoff_in_books": bool}; a figure that cannot be had (no opening, 4C or 6.1
-	unreadable, or after one) is None; why says why a row is not compared."""
+	difference, state, why}], "setoff_in_books": bool, "ecrs_opening": heads | None (ecrs_opening)}; a figure that
+	cannot be had (no opening, 4C or 6.1 unreadable, or after one) is None; why says why a row is not compared."""
 	with periods.cached():
 		start, rows, setoff, _facts, _books = _rows(gstin)
-	return {"opening": start, "opening_set": start is not None, "rows": rows, "setoff_in_books": setoff}
+	return {"opening": start, "opening_set": start is not None, "rows": rows, "setoff_in_books": setoff,
+			"ecrs_opening": ecrs_opening(gstin)}  # fmt: skip
 
 
 def latest_row(gstin: str, period: str) -> dict | None:

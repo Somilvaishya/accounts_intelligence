@@ -2,7 +2,8 @@
 done or not, with what to do. The Dashboard shows the items not done in one card.
 
 Items, each {key, gstin (null: the company as a whole), done, title, detail, action {label, method, args} | null (a
-POST of api.py the page may call), link PageLink | null (a GST page), route | null (a Desk route: settings)}:
+POST of api.py the page may call, or a dotted gst.<module>.<function>), link PageLink | null (a GST page), route | null
+(a Desk route: settings)}:
 
 	otp              a valid GST portal session per GSTIN that files returns (Pull from GST Portal off: one company item)
 	gstr1_filed      filed GSTR-1 figures downloaded (D9) per GSTIN ("Download GSTR-1 filed data" off: one company item)
@@ -13,6 +14,12 @@ POST of api.py the page may call), link PageLink | null (a GST page), route | nu
 	isd              every GSTIN of the company's PAN counted, ISD registrations marked ISD (gstins.setup)
 	supplier_status  every supplier's filing known (the Suppliers page: none "not known")
 	common_credit    Rules 42 / 43 have common credit wherever there is exempt turnover (no V4 "no common credit")
+	account_roles    every account that reads like a GST role account (credit ledger, unclaimed, cash ledger, tax
+	                 payable...) is mapped to a GSTIN in Accounts Intelligence Settings (gst/account_roles.py); the
+	                 action maps every suggestion (apply_suggestion, of account_roles.py); what the names cannot place
+	                 is mapped by hand
+	isd_registration an ISD registration when the company has more than one regular GSTIN (section 20 as substituted
+	                 from 1-4-2025: common input services go through an ISD; gst/other/isd.py setup_item)
 
 An ISD registration files no GSTR-1 / GSTR-3B and has no GSTR-2A (round 3, R7): the per-GSTIN items are of the GSTINs
 that file returns. Nothing here writes; nothing reaches the GST portal.
@@ -193,4 +200,40 @@ def items() -> list[dict]:
 					  "\"Common credit (Rules 42/43)\" on the bills whose credit serves both, or explain that none does.")
 					 if none else f"Common credit is worked out ({rule42.basis()}).",
 					 link=_link("reversals", rule="Rule 42"), route=SETTINGS_ROUTE if none else None))  # fmt: skip
+
+	out.append(roles_item(company))
+	from accounts_intelligence.gst.other import isd
+
+	out.append(isd.setup_item())  # section 20 from 1-4-2025: several regular GSTINs need an ISD registration
 	return out
+
+
+def _names(found, shown=3) -> str:
+	names = sorted({r["account"] for r in found})
+	return ", ".join(names[:shown]) + (f" and {len(names) - shown} more" if len(names) > shown else "")
+
+
+def roles_item(company) -> dict:
+	"""Audit 3.3: the company's GST role accounts mapped (account_roles.propose)."""
+	from accounts_intelligence.gst import account_roles
+
+	found = account_roles.propose(company)
+	mapped = {r.account for r in account_roles.rows()}
+	todo = [r for r in found["rows"] if not r["mapped"] and not r["mapped_as"]]
+	unplaced = [r for r in found["unplaced"] if r["account"] not in mapped]
+	redundant = found["redundant"]
+	parts = []
+	if todo:
+		count = len({r["account"] for r in todo})
+		parts.append(f"{count} account{'' if count == 1 else 's'} read like GST role accounts and are not mapped "
+					 f"({_names(todo)}): map the suggested roles, then check them in Accounts Intelligence Settings.")  # fmt: skip
+	if unplaced:
+		parts.append(f"{len(unplaced)} cannot be placed from their names ({_names(unplaced)}): map them by hand.")
+	if not parts:
+		parts.append(f"{len(mapped)} account{'' if len(mapped) == 1 else 's'} mapped.")
+	if redundant:
+		parts.append(f"{len(redundant)} look redundant or legacy ({_names(redundant)}): move their balances, then disable "
+					 "them (Suggest GST account roles lists why).")  # fmt: skip
+	return _item("account_roles", "GST account roles mapped", not todo and not unplaced, " ".join(parts),
+				 action={"label": "Map the suggested roles", "method": "gst.account_roles.apply_suggestion", "args": {}}
+				 if todo else None, route=SETTINGS_ROUTE)  # fmt: skip

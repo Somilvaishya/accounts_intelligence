@@ -9,12 +9,18 @@ Period record's filed_json) or from the Table 4 typed by hand (round 1).
 	5.1     intr_ltfee.{intr_details, ltfee_details}
 	6.1     tx_pmt: tax payable per kind (tx_py, trans_typ 30002 other than reverse charge, 30003 reverse charge),
 	        paid in cash (pdcash: tax ipd cpd spd cspd, interest i_intrpd c_intrpd s_intrpd cs_intrpd, late fee
-	        c_lfeepd s_lfeepd) and paid with credit (pditc: i_pdi i_pdc i_pds c_pdi c_pdc s_pdi s_pds cs_pdcs)
+	        c_lfeepd s_lfeepd) and paid with credit (pditc: i_pdi i_pdc i_pds c_pdi c_pdc s_pdi s_pds cs_pdcs, each
+	        <head of the tax paid>_pd<credit head used>), read as {credit head: {head of the tax it paid}}
 
 Each section is looked for at any depth of what was received. GSTN's documented keys for 5.1 and 6.1 are not in
 India Compliance's code, so they are read defensively: a table that is not there, or holds anything but numbers
 where numbers belong, is None (unreadable), never zero, and does not stop the other tables being read. A line
-missing inside a section that is there is an empty line (zero), as GSTN leaves empty lines out.
+missing inside a section that is there is an empty line (zero), as GSTN leaves empty lines out. GSTN leaves empty
+sections out too (B4: Delhi's October 2026 return has no eco_dtls and no inward_sup), so 3.1.1, 3.2 and 5 (keys
+India Compliance's own report uses) absent from a return whose 3.1 (sup_details) is there are nil. 3.1 itself is in
+every GSTR-3B filed on the portal: a payload without it is not the whole return (a partial RETSUM, or a Table 4 typed
+by hand alone), so 3.1 cannot be read and nothing else is taken as nil. A section that is there and holds anything but
+numbers stays unreadable.
 """
 
 import json
@@ -34,15 +40,23 @@ TRANS_TYPES = {"30002": "other", "30003": "rcm"}
 CASH_TAX = {"ipd": "igst", "cpd": "cgst", "spd": "sgst", "cspd": "cess"}
 CASH_INTEREST = {"i_intrpd": "igst", "c_intrpd": "cgst", "s_intrpd": "sgst", "cs_intrpd": "cess"}
 CASH_LATE_FEE = {"c_lfeepd": "cgst", "s_lfeepd": "sgst"}
-# credit used: (credit head, liability head it paid)
+# credit used: GSTN's key is <head of the tax paid>_pd<credit head used> (i_pdc: IGST paid with CGST credit, c_pdi:
+# CGST paid with IGST credit); read as (credit head, head of the tax it paid). The keys follow section 49(5): IGST
+# tax takes any credit, CGST tax IGST or CGST credit, SGST tax IGST or SGST credit, cess only cess credit.
 CREDIT_USED = {
-	"i_pdi": ("igst", "igst"), "i_pdc": ("igst", "cgst"), "i_pds": ("igst", "sgst"),
-	"c_pdi": ("cgst", "igst"), "c_pdc": ("cgst", "cgst"),
-	"s_pdi": ("sgst", "igst"), "s_pds": ("sgst", "sgst"),
+	"i_pdi": ("igst", "igst"), "i_pdc": ("cgst", "igst"), "i_pds": ("sgst", "igst"),
+	"c_pdi": ("igst", "cgst"), "c_pdc": ("cgst", "cgst"),
+	"s_pdi": ("igst", "sgst"), "s_pds": ("sgst", "sgst"),
 	"cs_pdcs": ("cess", "cess"),
 }  # fmt: skip
+CREDIT_CELLS = frozenset(CREDIT_USED.values())  # the (credit head, head of the tax paid) a return can have
 HAND_TABLES = ("5.1", "6.1")
 DEPTH = 6
+# sections of a GSTR-3B RETSUM; those GSTN leaves out when empty are nil when absent beside a 3.1 (B4). 3.1
+# (sup_details) is never left out of a return filed on the portal: absent, it cannot be read (fresh review 2026-12-13)
+SECTIONS = ("sup_details", "eco_dtls", "inter_sup", "itc_elg", "inward_sup", "intr_ltfee", "tx_pmt")
+WHOLE_RETURN = "sup_details"
+NIL_WHEN_ABSENT = frozenset({"eco_dtls", "inter_sup", "inward_sup"})
 
 
 class Unreadable(Exception):
@@ -207,11 +221,20 @@ def _61(payment):
 
 
 def _section(data, key, fn, *args):
-	"""fn(section, *args) when the section is an object (6.1: an object or a list), else None."""
+	"""fn(section, *args) when the section is an object (6.1: an object or a list); a section GSTN leaves out when
+	empty, absent beside a 3.1 (the whole return), is read as an empty one (nil); else None."""
 	section = _find(data, key)
+	if section is None and key in NIL_WHEN_ABSENT and isinstance(_find(data, WHOLE_RETURN), dict):
+		section = {}
 	if not isinstance(section, dict) and not (key == "tx_pmt" and isinstance(section, list)):
 		return None
 	return _table(fn, section, *args)
+
+
+def _readable(data) -> bool:
+	"""The payload holds a GSTR-3B from the portal: one of its known sections other than Table 4 is there (Table 4 alone
+	is a Table 4 typed by hand, tieout.to_gstn; an empty section may be left out by GSTN)."""
+	return any(_find(data, key) is not None for key in SECTIONS if key != "itc_elg")
 
 
 def parse(raw) -> dict:
@@ -223,6 +246,8 @@ def parse(raw) -> dict:
 			raw = None
 	if not isinstance(raw, dict | list):
 		return dict.fromkeys(TABLES)
+	if not _readable(raw):
+		return {**dict.fromkeys(TABLES), "4": tieout.parse_filed(raw)}
 	result = {table: _section(raw, "sup_details", _31, table) for table in ROWS_31}
 	result["3.1.1"] = _section(raw, "eco_dtls", _311)
 	result["3.2"] = _section(raw, "inter_sup", _32)
@@ -253,6 +278,13 @@ def hand_table(table: str, value) -> dict:
 			"itc": {head: hand_heads(itc.get(head)) for head in HEADS},
 		}
 	raise Unreadable
+
+
+def credit_not_allowed(itc: dict) -> list[tuple[str, str]]:
+	"""(credit head, head of the tax paid) of 6.1's credit used that no return can have (section 49(5): CGST credit
+	never pays SGST tax nor SGST credit CGST tax, cess credit only cess), where a figure is typed."""
+	return [(credit, tax) for credit in HEADS for tax in HEADS
+			if (credit, tax) not in CREDIT_CELLS and flt((itc.get(credit) or {}).get(tax))]  # fmt: skip
 
 
 def with_hand(parsed: dict, hand: dict | None) -> dict:

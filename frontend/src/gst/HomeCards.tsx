@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import Icon from "../components/Icon";
+import { RolesDialog } from "./AccountRoles";
 import { getCases, getItcBridge, getSetupChecklist, runHomeAction, type SetupItem } from "./api";
 import { ConfirmDialog, whenBoot } from "./actions";
 import { useGstLoad } from "./fresh";
@@ -16,6 +17,8 @@ import { WalkTable, isNil, lineSign, pickDrill, shownHeads, walkSum, type WalkRo
 
 /** Setup items shown before "+N more". */
 const SETUP_SHOWN = 3;
+/** The checklist item of the GST account roles: its button opens the review of the suggestion (gst/AccountRoles). */
+const ROLES_ITEM = "account_roles";
 
 // Setup checklist --------------------------------------------------------------------------------------------------
 /** "Finish setting up": the items not done (of the GSTIN shown, and the company's own), each with its one action or
@@ -24,6 +27,7 @@ export function SetupCard({ shell }: { shell: GstShell }) {
   const loaded = useGstLoad(() => whenBoot(shell, () => getSetupChecklist()), `${shell.version}|${!!shell.boot}`, { track: false });
   const [ask, setAsk] = useState<SetupItem | null>(null);
   const [otp, setOtp] = useState<string | null>(null);
+  const [roles, setRoles] = useState(false);
   const [all, setAll] = useState(false);
   const items = (Array.isArray(loaded.data) ? loaded.data : [])
     .filter((i) => !i.done && (!shell.gstin || !i.gstin || i.gstin === shell.gstin));
@@ -57,7 +61,12 @@ export function SetupCard({ shell }: { shell: GstShell }) {
                   </span>
                 )}
               </div>
-              {item.action && canAct ? (
+              {item.key === ROLES_ITEM ? (
+                // Mapping the roles is reviewed first: the dialog lists the suggestion and maps it (one action).
+                <button type="button" className="btn h-7 shrink-0 px-2.5 text-xs" onClick={() => setRoles(true)}>
+                  {item.action && (shell.boot?.can_edit_settings ?? canAct) ? "Review & map" : "Review"}
+                </button>
+              ) : item.action && canAct ? (
                 <button type="button" className="btn h-7 shrink-0 px-2.5 text-xs" onClick={() => act(item)}>{item.action.label}</button>
               ) : to && item.link ? (
                 <Link to={to} className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent hover:underline">
@@ -92,6 +101,7 @@ export function SetupCard({ shell }: { shell: GstShell }) {
           )}
         </ConfirmDialog>
       )}
+      {roles && <RolesDialog shell={shell} onClose={() => setRoles(false)} />}
       {otp && <OtpDialog shell={shell} data={{ gstin: otp, state: shell.boot?.gstins.find((g) => g.gstin === otp)?.state ?? "" }} onClose={() => setOtp(null)} />}
     </section>
   );

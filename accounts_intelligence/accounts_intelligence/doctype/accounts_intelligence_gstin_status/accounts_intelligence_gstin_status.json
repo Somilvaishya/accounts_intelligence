@@ -17,7 +17,8 @@
   "regen_period",
   "regen_requested_on",
   "ledger_section",
-  "ledger_opening"
+  "ledger_opening",
+  "ecrs_opening"
  ],
  "fields": [
   {
@@ -100,11 +101,18 @@
    "label": "Credit Ledger Opening",
    "read_only": 1,
    "description": "The electronic credit ledger's balance per head before the first GSTR-3B period under control"
+  },
+  {
+   "fieldname": "ecrs_opening",
+   "fieldtype": "JSON",
+   "label": "ECRS Opening",
+   "read_only": 1,
+   "description": "The Electronic Credit Reversal and Re-claimed Statement's balance per head before the first GSTR-3B period under control (ITC reversed in 4(B)(2) and not reclaimed yet)"
   }
  ],
  "in_create": 1,
  "links": [],
- "modified": "2026-12-12 18:00:00.000000",
+ "modified": "2026-12-13 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence GSTIN Status",

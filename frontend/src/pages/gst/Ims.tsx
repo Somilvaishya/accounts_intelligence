@@ -41,6 +41,8 @@ export default function Ims() {
   const period = ownPeriod || shell.month || "";
   const q = (params.get("q") ?? "").trim();
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // The rows the table shows (its search and column filters): a bulk action acts on the ticked ones among them only.
+  const [shownKeys, setShownKeys] = useState<Set<string> | null>(null);
   const [refused, setRefused] = useState<Record<string, string>>({});
   const [dialog, setDialog] = useState<Dialogs | null>(null);
   const [match, setMatch] = useState<ImsRow | null>(null);
@@ -78,7 +80,10 @@ export default function Ims() {
     return n;
   }, { replace: true });
   const canAct = !!boot.can_act && !!fresh && !loaded.loading;
-  const picked = [...selected].map((n) => byName.get(n)).filter(Boolean) as ImsRow[];
+  // Ticked and shown: what a decision acts on. A row ticked, then hidden by the search or a filter, keeps its tick
+  // (it comes back with the filter cleared) but is left out, and the bar says so.
+  const picked = [...selected].filter((n) => !shownKeys || shownKeys.has(n)).map((n) => byName.get(n)).filter(Boolean) as ImsRow[];
+  const hiddenTicked = selected.size - picked.length;
 
   return (
     <div className="space-y-5">
@@ -107,16 +112,27 @@ export default function Ims() {
             )}
           </p>
 
-          {canAct && picked.length > 0 && (
-            <div className="sticky top-16 z-20 flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-surface px-3 py-2 shadow-pop">
-              <span className="text-sm font-medium">{count(picked.length)} ticked · mark them</span>
+          {canAct && selected.size > 0 && (
+            <div className="sticky top-16 z-20 flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-surface px-3 py-2 shadow-pop" role="status">
+              <span className="text-sm font-medium">
+                {picked.length
+                  ? <>{count(picked.length)} ticked{hiddenTicked ? " and shown" : ""} · mark {picked.length === 1 ? "it" : `these ${count(picked.length)}`}</>
+                  : "No ticked row is shown"}
+              </span>
               {DECISIONS.map(([action, label]) => (
-                <button key={action} className={action === "Rejected" ? "btn border-rose-300 text-rose-700 dark:border-rose-500/40 dark:text-rose-300" : "btn"}
+                <button key={action} disabled={!picked.length}
+                  className={`${action === "Rejected" ? "btn border-rose-300 text-rose-700 dark:border-rose-500/40 dark:text-rose-300" : "btn"} disabled:opacity-50`}
                   onClick={() => setDialog({ kind: "action", action, rows: picked })}>
                   {label}
                 </button>
               ))}
               <button className="ml-auto text-xs text-ink-3 hover:text-ink" onClick={() => setSelected(new Set())}>Clear</button>
+              {hiddenTicked > 0 && (
+                <span className="basis-full text-xs text-amber-700 dark:text-amber-400">
+                  {count(hiddenTicked)} {picked.length ? "more " : ""}ticked {hiddenTicked === 1 ? "row is" : "rows are"} hidden by the search or a filter: left out. Clear
+                  the filter to act on {hiddenTicked === 1 ? "it" : "them"} too.
+                </span>
+              )}
             </div>
           )}
 
@@ -138,6 +154,7 @@ export default function Ims() {
                   </button>
                 )}
                 selection={canAct ? { selected, onChange: setSelected } : undefined}
+                onShown={setShownKeys}
                 rowNote={(r) => <RowNote row={r} refused={refused[r.name]} />}
                 resetKey={`${gstin}|${view}`}
                 empty={{ decide: "Nothing to decide.", upload: "Nothing waits to be uploaded.", unmatched: "Every document has a bill.", all: "No IMS document for this GSTIN." }[view]}

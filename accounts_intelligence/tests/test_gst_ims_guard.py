@@ -152,6 +152,32 @@ class TestIMSGuard(GSTTestCase):
 			reset.assert_not_called()
 			enqueue.assert_not_called()
 
+	def test_a_request_reaches_ic_with_only_what_ic_takes(self):
+		"""Fresh review 2026-12-13: Frappe hands a whitelisted function taking **kwargs the whole form_dict, cmd
+		included; India Compliance's save_invoices, reset_invoices and sync_with_gstn_and_reupload take company_gstin
+		alone, so every click on its IMS page failed with a TypeError. Called the way a request calls them (frappe.call
+		with the form_dict), each reaches India Compliance with company_gstin only."""
+		frappe.db.sql(
+			"update `tabGST Inward Supply` set previous_ims_action = ims_action where company_gstin = %s", COMPANY_GSTIN
+		)
+
+		def as_a_request(method):
+			form = frappe._dict(cmd=f"{IC_IMS}.{method}", company_gstin=COMPANY_GSTIN)
+			kept, frappe.local.form_dict = frappe.local.form_dict, form
+			try:
+				return frappe.call(getattr(ims_guard, method), **frappe.form_dict)
+			finally:
+				frappe.local.form_dict = kept
+
+		for method, inner in (("save_invoices", "save_ims_invoices"), ("reset_invoices", "reset_ims_invoices")):
+			with patch(f"{IC_IMS}.{inner}", return_value=None) as sent:
+				self.assertIsNone(as_a_request(method))
+			sent.assert_called_once_with(COMPANY_GSTIN)
+		with patch(f"{IC_IMS}.TaxpayerBaseAPI") as api, patch(f"{IC_IMS}.frappe.enqueue") as enqueue:
+			as_a_request("sync_with_gstn_and_reupload")
+		api.assert_called_once_with(COMPANY_GSTIN)
+		self.assertEqual(enqueue.call_args.kwargs["company_gstin"], COMPANY_GSTIN)
+
 	def test_whitelisted_overrides_registered(self):
 		overrides = frappe.get_hooks("override_whitelisted_methods")
 		for method in ("save_invoices", "reset_invoices", "sync_with_gstn_and_reupload"):

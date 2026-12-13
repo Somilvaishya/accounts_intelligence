@@ -149,8 +149,14 @@ export const PAGE_HELP: Record<string, HelpEntry> = {
   },
   ledger: {
     title: "Credit ledger",
-    what: "The electronic credit ledger as the filed returns move it, against the books.",
-    steps: ["Enter the opening once.", "Each filed return adds its 4(C) and takes its 6.1 set-off."],
+    what: "The electronic credit ledger as the filed returns move it, against the books; and your GST accounts after each return.",
+    steps: [
+      "Enter the opening once.",
+      "Each filed return adds its 4(C) and takes its 6.1 set-off.",
+      "GST role accounts: the credit ledger, unclaimed ITC, tax payable and suspense accounts mapped to this GSTIN, after each filed return, against what the return or the claim register says they should be. Open a figure for its entries.",
+      "Not mapped yet: review the roles the account names suggest (the button on the card, or Finish setting up on the Dashboard).",
+    ],
+    rule: "Keep one account per GSTIN and head for each ledger the portal keeps (credit, cash, RCM): then each balance can be checked against that registration's returns.",
   },
   reversals: {
     title: "Reversals",
@@ -191,7 +197,25 @@ export const PAGE_HELP: Record<string, HelpEntry> = {
   isd: {
     title: "ISD",
     what: "Credit distributed by an Input Service Distributor (GSTR-6) and received from one.",
-    steps: ["Match each ISD invoice with its credit."],
+    steps: [
+      "ISD registration: each ISD GSTIN, and every GSTIN of your PAN that is not counted, with why (such as its address disabled or not linked to the company). Fix the address to count it.",
+      "Several GSTINs and no ISD: common services (audit, legal, IT, advertising, head-office rent) must come through one from 1 April 2025.",
+      "Match each ISD invoice with its credit.",
+    ],
+    rule: "Section 20 as substituted from 1 April 2025, rule 39: the ISD distributes the credit in the month, pro rata to each unit's turnover of the previous year; GSTR-6 by the 13th.",
+  },
+  tdstcs: {
+    title: "TDS / TCS credits",
+    what: "GST deducted by a government buyer (TDS, GSTR-7) or collected by an e-commerce operator (TCS, GSTR-8), as the portal credits it, against the receivable accounts in the books; and each operator's GSTR-8 against your GSTR-1 Table 14(a).",
+    steps: [
+      "Set the TDS and TCS receivable accounts once in Accounts Intelligence Settings (Desk): until then the books' side is not known.",
+      "Portal more than the books: book the credit to the receivable account in the month the portal shows it.",
+      "Books more than the portal: ask the deductor or the operator to file or correct GSTR-7 / GSTR-8. This is judged only once the month's GSTR-2A has settled.",
+      "Open a TCS row for its operators: Table 14(a) in the books and in the filed GSTR-1 against what the operator reported in GSTR-8.",
+      "Where they differ: correct Table 14(a) in the next GSTR-1 (Table 14A), or ask the operator to amend GSTR-8.",
+      "Accept the credit on the portal (TDS and TCS credit received) so it reaches the cash ledger.",
+    ],
+    rule: "CGST Act sections 51 (TDS) and 52 (TCS); GSTR-1 Table 14(a) for supplies through an operator that collects TCS.",
   },
   jobwork: {
     title: "Job work (ITC-04)",
@@ -242,7 +266,7 @@ export const DUTY_HELP: Record<string, HelpEntry> = {
   },
   "close.others": {
     title: "Other returns",
-    what: "Job work and ISD items of the period.",
+    what: "Job work, ISD and TDS / TCS items of the period.",
     steps: ["Open the area with the most items."],
   },
   "close.filed": {
@@ -336,6 +360,37 @@ export const DUTY_HELP: Record<string, HelpEntry> = {
   },
 };
 
+/** Each GST account role of Accounts Intelligence Settings, in one plain line: what its account holds. */
+export const ROLE_HELP: Record<string, string> = {
+  "Electronic credit ledger": "ITC claimed in a return: goes up when a return claims it (4A), down when it pays tax (6.1) or is reversed (4B). Equals the portal's credit ledger.",
+  "Unclaimed ITC": "ITC booked but held back at the return (not in GSTR-2B, pending in IMS, deferred): moves to the credit ledger when claimed.",
+  "Electronic cash ledger": "Cash deposited on the portal (PMT-06), used when a return or a DRC-03 is paid.",
+  "Tax payable": "The part of each return's tax paid in cash (6.1): credited at filing, cleared from the cash ledger.",
+  "RCM statement": "The portal's reverse charge statement: up when RCM tax is paid (3.1(d)), down when its credit is claimed (4A(2), 4A(3)).",
+  "Negative liability": "Credit notes larger than the month's tax, carried to the next return's 6.1.",
+  "ITC reversed, reclaimable": "Reversals that come back (Rules 37, 37A; s.16(2)): the portal's ECRS balance, out in 4B(2), back in 4D(1).",
+  "ITC reversed, permanent": "GST expense: credit that never comes back (section 17(5), Rules 38, 42, 43), reversed in 4B(1).",
+  Interest: "Interest paid on GST: in 5.1, by DRC-03 or on a notice.",
+  "Late fee": "Late fee paid for a return filed late.",
+  Penalty: "Penalty paid on a notice or order.",
+  "Mismatch suspense": "Holds a difference until it is found and moved where it belongs: should be nil.",
+  "Internal non-GST transfer": "Documents within one GSTIN, with no GST. Never between two GSTINs: that is a supply that needs GST.",
+};
+
+/** The forms of the notices register with a line of help (the doctype keeps the list; these are the ones a reader
+ * may not know). */
+export const FORM_HELP: Record<string, string> = {
+  "ASMT-10": "Scrutiny of returns: explain the discrepancies within 30 days (s.61)",
+  "DRC-01": "Show cause notice with the demand (s.73 / 74 / 74A)",
+  "DRC-01A": "Intimation of tax before a show cause notice: pay or object",
+  "DRC-01B": "GSTR-1 tax above GSTR-3B tax (Rule 88C): pay the difference or explain within 7 days",
+  "DRC-01C": "GSTR-3B ITC above GSTR-2B (Rule 88D): pay back or explain within 7 days",
+  "DRC-07": "Demand order: pay, or appeal within three months",
+  "GSTR-3A": "Return not filed: file it within 15 days, or the tax is assessed (s.62)",
+  "REG-17": "Show cause notice to cancel the registration: reply within 7 working days",
+  "REG-31": "Registration suspended (Rule 21A): reply within 30 days",
+};
+
 /** The year by cycle, for the help drawer. */
 export const CALENDAR_HELP: { cycle: string; lines: string[] }[] = [
   {
@@ -393,8 +448,13 @@ export const GLOSSARY: [string, string][] = [
   ["QRMP", "Quarterly returns with monthly payment, for turnover up to ₹5 crore."],
   ["PMT-06", "The challan that pays tax; quarterly filers pay months 1 and 2 by it (proviso to s.39(7))."],
   ["ITC-04", "The return of goods sent to and back from job workers."],
+  ["GSTR-7 / GSTR-8", "Returns of a government buyer deducting GST (TDS) and of an e-commerce operator collecting it (TCS): what they file reaches you as credit."],
+  ["Table 14(a)", "GSTR-1's table of supplies made through an e-commerce operator that collects TCS, by operator; it should agree with the operator's GSTR-8."],
   ["GSTR-9 / 9C", "The annual return, and its reconciliation with the audited books above ₹5 crore."],
-  ["DRC-01C", "A portal notice when GSTR-3B claims more ITC than GSTR-2B shows."],
+  ["DRC-01B", "A portal notice when GSTR-1 shows more tax than GSTR-3B paid (Rule 88C): reply or pay within 7 days."],
+  ["DRC-01C", "A portal notice when GSTR-3B claims more ITC than GSTR-2B shows (Rule 88D): reply or pay within 7 days."],
+  ["GSTR-3A", "A notice for a return not filed: file it within 15 days, or the tax is assessed for you (s.62)."],
+  ["REG-31", "A notice that the registration is suspended (Rule 21A): reply within 30 days."],
   ["Tie-out", "The filed return checked table by table against the books."],
   ["Autopilot", "The routine work the system does itself, every action logged and undoable."],
 ];

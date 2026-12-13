@@ -7,7 +7,7 @@ import frappe
 from accounts_intelligence.gst.liability import ledger
 from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN
 from accounts_intelligence.tests.test_gst_gstr3b import LiabilityCase
-from accounts_intelligence.tests.test_gst_retsum import heads
+from accounts_intelligence.tests.test_gst_retsum import fixture, heads
 from accounts_intelligence.tests.test_gst_tieout import retsum
 
 
@@ -51,7 +51,7 @@ class TestLedger(LiabilityCase):
 		ledger.set_opening(COMPANY_GSTIN, {"igst": 1, "cgst": 2, "sgst": "3", "cess": 0})
 		self.two_periods()
 		result = ledger.credit_ledger(COMPANY_GSTIN)
-		self.assertEqual(set(result), {"opening", "opening_set", "rows", "setoff_in_books"})
+		self.assertEqual(set(result), {"opening", "opening_set", "rows", "setoff_in_books", "ecrs_opening"})
 		self.assertEqual((result["opening"], result["opening_set"]), (heads(1, 2, 3), True))
 		october, november = result["rows"]
 		self.assertEqual(
@@ -66,6 +66,17 @@ class TestLedger(LiabilityCase):
 		self.assertFalse(result["setoff_in_books"])
 		with self.assertRaises(frappe.ValidationError):
 			ledger.set_opening(COMPANY_GSTIN, {"cgst": "ten"})
+
+	def test_credit_used_per_credit_head_as_gstn_files_it(self):
+		"""The owner's Delhi GSTR-3B of October 2026: IGST credit used 18,16,727 (IGST) + 4,24,639 (CGST), CGST credit
+		4,81,774, SGST credit 9,06,413 — what its 4(C) brought in, so the ledger closes at nil per head."""
+		ledger.set_opening(COMPANY_GSTIN, heads(0, 0, 0))
+		self.file_3b("102026", filing_date="2026-11-20")
+		self.store(fixture("delhi_oct_2026.json"), "102026")
+		[october] = ledger.credit_ledger(COMPANY_GSTIN)["rows"]
+		self.assertEqual(october["itc_in"], heads(2241366, 481774, 906413))
+		self.assertEqual(october["itc_used"], heads(2241366, 481774, 906413))
+		self.assertEqual(october["closing"], heads(0, 0, 0))
 
 	def test_unreadable_6_1_stops_the_closing_never_zero(self):
 		self.file_3b("102026", filing_date="2026-11-20")
@@ -132,6 +143,53 @@ class TestLedger(LiabilityCase):
 			self.assertEqual({k: found[k] for k in ("period", "books_input", "closing", "state")},
 							 {k: row[k] for k in ("period", "books_input", "closing", "state")}, period)  # fmt: skip
 		self.assertIsNone(ledger.latest_row(COMPANY_GSTIN, "092026"))
+
+	def roles(self, *extra):
+		"""The GSTIN's Electronic Credit Ledger and Unclaimed CGST accounts (GGIL / K.G. Overseas naming) mapped."""
+		from accounts_intelligence.gst import account_roles
+		from accounts_intelligence.tests.test_gst_account_roles import ecl_rows, map_roles, role_row
+
+		map_roles(*ecl_rows(), role_row(COMPANY_GSTIN, account_roles.UNCLAIMED, "CGST", "Unclaimed CGST-Gujarat"),
+				  *extra)  # fmt: skip
+		self.addCleanup(frappe.db.delete, account_roles.DOCTYPE)
+		found = {}
+		for name, head in account_roles.itc_accounts(COMPANY_GSTIN).items():
+			found[("ecl" if "Credit Ledger" in name else "unclaimed", head)] = name
+		return found
+
+	def test_a_move_into_the_credit_ledger_and_unclaimed_accounts_changes_nothing(self):
+		"""P1-4 (GGIL ACC-JV-2026-05663 / 05664 / 05666, 31-03-2026): Input Tax moved into the GSTIN's "Electronic Credit
+		Ledger-<head>-<state>" and "Unclaimed" accounts is still the books' ITC: the books input and L5 are unchanged."""
+		self.two_periods()
+		self.setoff("2026-10-31")
+		before = ledger.credit_ledger(COMPANY_GSTIN)["rows"]
+		before_issues = [(i["code"], i["period"], i["amounts"]) for i in ledger.issues(COMPANY_GSTIN)]
+		mapped = self.roles()
+		inputs = self.accounts("Input")
+		self.journal("2026-10-31", [(mapped[("ecl", "cgst")], 40, 0), (mapped[("ecl", "sgst")], 40, 0),
+									(mapped[("unclaimed", "cgst")], 3, 0),
+									(inputs["cgst"], 0, 43), (inputs["sgst"], 0, 40)])  # fmt: skip
+		after = ledger.credit_ledger(COMPANY_GSTIN)["rows"]
+		self.assertEqual([r["books_input"] for r in after], [r["books_input"] for r in before])
+		self.assertEqual([(i["code"], i["period"], i["amounts"]) for i in ledger.issues(COMPANY_GSTIN)], before_issues)
+
+	def test_set_off_from_the_credit_ledger_account_or_through_tax_payable(self):
+		"""P1-4: the set-off of the owner's chart credits the Electronic Credit Ledger account (Dr Output / Cr ECL), or
+		takes the credit through a tax payable account (GGIL: Dr <head> Payable / Cr Input): both are credit used, on the
+		filing day too."""
+		from accounts_intelligence.gst import account_roles
+		from accounts_intelligence.tests.test_gst_account_roles import role_row
+
+		self.two_periods()
+		before = ledger.credit_ledger(COMPANY_GSTIN)["rows"][1]["books_input"]
+		payable = role_row(COMPANY_GSTIN, account_roles.TAX_PAYABLE, "CGST", "C Gst Payable - Gujarat",
+						   "Duties and Taxes - _TIRC")  # fmt: skip
+		mapped = self.roles(payable)
+		self.journal("2026-12-15", [(self.accounts("Output")["cgst"], 7, 0), (mapped[("ecl", "cgst")], 0, 7)])
+		self.journal("2026-12-15", [(payable["account"], 2, 0), (self.accounts("Input")["cgst"], 0, 2)])
+		result = ledger.credit_ledger(COMPANY_GSTIN)
+		self.assertTrue(result["setoff_in_books"])
+		self.assertEqual(round(before["cgst"] - result["rows"][1]["books_input"]["cgst"], 2), 9)
 
 	def test_set_off_booked_on_the_filing_day_counts_for_the_period(self):
 		self.two_periods()

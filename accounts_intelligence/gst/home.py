@@ -12,6 +12,11 @@ a side should be here and is not, never 0):
 	gstr3b     6.1 tax payable, books | filed (the GSTR-3B page's table 6.1)
 	ledger     the credit ledger's books input | closing rebuilt from the filed returns, after the latest return filed
 	           up to the period (the Credit ledger page's row)
+	tdstcs     (only when the company has GST TDS / TCS in the return's months) the receivable accounts' entries, net
+	           (tdstcs.entries) | the GSTR-2A credit (the TDS / TCS page's rows: books per head, or the total when one
+	           account holds every head); unknown while an account is not set, the books are not known (an entry with
+	           no GSTIN that can be told) or GSTR-2A is not downloaded, and while a gap is one T1 still waits for (the
+	           month not complete, or not settled for the books ahead): "gap" only when T1 raises it
 	reversals  the Reversals page's due rows (Rules 37, 37A, 42 / 43; drafts of Rules 42 / 43 included, as it shows them)
 	           due up to the period (Compare's scope)
 Each compare row's note is short (at most NOTE_MAX characters); note_detail has the whole text (per GSTIN for the
@@ -284,6 +289,65 @@ def reversals(gstin: str | None, due_rows: list, period: str) -> dict:
 			"link": _link("compare", kind="reversals", gstin=gstin, period=period, view="all", status="due,draft")}  # fmt: skip
 
 
+def tdstcs(gstin: str, period: str, found: list) -> dict | None:
+	"""The TDS / TCS compare row of one GSTIN (found: its tdstcs rows): the months of the return, both kinds; None when
+	it has none."""
+	from accounts_intelligence.gst.other import tdstcs as credits
+
+	months = tieout.months(gstin, period)
+	mine = [r for r in found if r["gstin"] == gstin and r["period"] in months]
+	if not mine:
+		return None
+	books = [(sum(r["books"].values()) if r["books"] is not None else r["total"]["books"]) for r in mine]
+	erp = None if None in books else flt(sum(books), 2)
+	portal = None if any(r["portal"] is None for r in mine) else flt(sum(r["total"]["portal"] for r in mine), 2)
+	notes, unknown = [], []
+	if portal is None:
+		unknown.append("portal")
+		late = sorted({r["period"] for r in mine if r["portal"] is None}, key=periods.key)
+		from accounts_intelligence.gst.other import gstr2a
+
+		notes.append("GSTR-2A is off" if not gstr2a.switched_on()
+					 else f"GSTR-2A {', '.join(compare._month(p) for p in late)} not downloaded")  # fmt: skip
+	if erp is None:
+		unknown.append("erp")
+		unset = sorted({r["kind"] for r in mine if not r["accounts_set"]})
+		if unset:
+			notes.append("No receivable account set for " + " / ".join(unset))
+		notes += sorted({r["books_note"] for r in mine if r.get("books_note")})
+	# T1's own rule (tdstcs.issues): the portal ahead counts from a GSTR-2A downloaded after the month was complete, the
+	# books ahead only after it settled (a deductor may file late). A gap T1 still waits for is not known yet (amber),
+	# never a red gap; a gap T1 raises is one.
+	state = "unknown" if unknown else None
+	if not unknown:
+		tolerance = gst.tolerance()
+		raised, waiting, early = False, set(), set()
+		for r in mine:
+			judged = credits._t1(r, tolerance)
+			if not judged or not any(judged):
+				continue
+			if (judged[0] and r.get("complete")) or (judged[1] and r["settled"]):
+				raised = True
+			else:
+				(early if judged[0] else waiting).add(r["period"])
+		if raised:
+			state = "gap"
+		elif waiting or early:
+			state = "unknown"
+			for found, text in ((early, "downloaded before the month was complete: compared once a later download is in"),
+								(waiting, "not settled: compared once it settles (a late GSTR-7 / GSTR-8 can still come)")):
+				if found:
+					months = ", ".join(compare._month(p) for p in sorted(found, key=periods.key))
+					notes.append(f"GSTR-2A {months} {text}")
+	drill = {}
+	if erp is not None:
+		drill["erp"] = _drill("home.compare", gstin, period, row="tdstcs", side="erp")
+	if portal is not None:
+		drill["portal"] = _drill("home.compare", gstin, period, row="tdstcs", side="portal")
+	return _part("TDS / TCS credit", erp, portal, None, state,
+				 " · ".join(notes) or None, drill, _link("tdstcs", gstin=gstin, period=period), unknown=unknown)  # fmt: skip
+
+
 def _public(part: dict) -> dict:
 	return {k: v for k, v in part.items() if not k.startswith("_")}
 
@@ -313,8 +377,8 @@ def _combine(key: str, parts: dict, gstin: str | None, period: str) -> dict:
 	details = [f"{g}: {p.get('note_detail') or p['note']}" for g, p in parts.items() if p.get("note")]
 	out["note_detail"] = "\n".join(details) or None
 	drill = {}
-	if key == "purchases":
-		drill = {side: _drill("home.compare", "", period, row="purchases", side=side) for side in ("erp", "portal", "ims")
+	if key in ("purchases", "tdstcs"):
+		drill = {side: _drill("home.compare", "", period, row=key, side=side) for side in ("erp", "portal", "ims")
 				 if out[side] is not None}  # fmt: skip
 	out["drill"] = drill
 	link = dict(next(iter(parts.values()))["link"] or {})
@@ -581,12 +645,20 @@ def alerts(rgs, period, parts, found) -> list[dict]:
 	for i in stale:
 		out.append({"key": "gstr2b_stale", "tone": AMBER, "text": i["message"], "gstin": i["gstin"], "period": i["period"],
 					"amounts": None, "link": _link("portal", gstin=i["gstin"])})  # fmt: skip
+	from accounts_intelligence.gst import notice_risk
+
 	for g, p in (parts.get("purchases") or {}).items():
 		if p["portal"] is not None and flt(p["erp"] - p["portal"]) >= gst.tolerance():
 			rp = periods.return_period(g, period)
-			out.append({"key": "itc_over_2b", "tone": RED, "gstin": g, "period": rp,
+			# P2-6: a DRC-01C notice risk only near or past the rule 88D threshold (notice_risk.THRESHOLDS)
+			notice = notice_risk.judge(p["erp"] - p["portal"], p["portal"])
+			limit = f"₹{notice_risk.THRESHOLDS['amount'] / 100_000:g} lakh and {notice_risk.THRESHOLDS['percent']}%"
+			risk = {"red": f"DRC-01C notice risk (rule 88D: past {limit}).",
+					"amber": f"near the DRC-01C threshold (rule 88D: {limit}).",
+					None: "ITC beyond GSTR-2B (section 16(2)(aa))."}[notice]  # fmt: skip
+			out.append({"key": "itc_over_2b", "tone": RED, "gstin": g, "period": rp, "notice": notice,
 						"text": f"ITC claimed in GSTR-3B {compare._month(rp)} 4(A)(5) {gst.money(p['erp'])} is more than GSTR-2B "
-								f"{gst.money(p['portal'])} by {gst.money(p['erp'] - p['portal'])}: DRC-01C risk.",
+								f"{gst.money(p['portal'])} by {gst.money(p['erp'] - p['portal'])}: {risk}",
 						"amounts": {"claimed": p["erp"], "gstr2b": p["portal"], "excess": flt(p["erp"] - p["portal"], 2)},
 						"link": _link("compare", kind="purchases", gstin=g, period=rp, status="missing_in_2b")})  # fmt: skip
 	changed = [i for i in found if i["code"] in ("R14", "S2", "R16") and not i["explained"] and i["gstin"] in rgs]
@@ -663,7 +735,15 @@ def home(gstin: str | None = None, period: str | None = None) -> dict:
 				parts.setdefault(key, {})[g] = fn()
 		uploads = pending_uploads(rgs)
 		if rgs:
-			result["compare"] = [_combine(key, parts[key], gstin, period) for key in ("purchases", "sales", "gstr3b", "ledger")]
+			from accounts_intelligence.gst.other import tdstcs as credits
+
+			found_credits = credits.work_out(rgs)
+			for g in rgs:
+				part = tdstcs(g, periods.return_period(g, period), found_credits)
+				if part:
+					parts.setdefault("tdstcs", {})[g] = part
+			keys = ("purchases", "sales", "gstr3b", "ledger", *(("tdstcs",) if parts.get("tdstcs") else ()))
+			result["compare"] = [_combine(key, parts[key], gstin, period) for key in keys]
 			row = reversals(rgs[0] if len(rgs) == 1 else None, page_rows, period)
 			result["compare"].append({"key": "reversals", **row, "gstins": []})
 			result["buckets"] = buckets(grid, gstin, period)
@@ -679,7 +759,7 @@ def home(gstin: str | None = None, period: str | None = None) -> dict:
 def figure(ask) -> dict:
 	"""The documents behind a home compare figure (row, side in extra): purchases erp (the register's 4(A)(5)),
 	portal (GSTR-2B), ims (IMS accepted); sales erp / portal (invoices e-invoicing applies to / with a live IRN);
-	reversals erp (the Reversals page's due rows up to the period)."""
+	reversals erp (the Reversals page's due rows up to the period); tdstcs erp / portal (tdstcs_figure)."""
 	from accounts_intelligence.gst import breakup
 	from accounts_intelligence.gst.reversal import RULES
 	from accounts_intelligence.gst.reversal import view as reversal_view
@@ -699,6 +779,8 @@ def figure(ask) -> dict:
 		return {"total": breakup.total_of(rows, HEADS), "rows": rows, "title": "Reversals due"}
 	if not periods.is_valid(ask.period):
 		frappe.throw(_("{0} is not a period (MMYYYY).").format(ask.period))
+	if row == "tdstcs" and side in ("erp", "portal"):
+		return tdstcs_figure(ask, side)
 	for g in ask.gstins:
 		rp = periods.return_period(g, ask.period)
 		months = tieout.months(g, rp)
@@ -724,3 +806,35 @@ def figure(ask) -> dict:
 	title = {"erp": "books", "portal": "GSTR-2B" if row == "purchases" else "IRN generated", "ims": "IMS accepted"}[side]
 	return {"total": total if row == "purchases" and side == "erp" else breakup.total_of(rows, HEADS), "rows": rows,
 			"title": f"Home: {row}, {title}"}  # fmt: skip
+
+
+def tdstcs_figure(ask, side) -> dict:
+	"""Home's TDS / TCS figures: erp, the receivable accounts' entries of the return's months, net, voucher by voucher
+	(tdstcs.books_rows: the same entries the row sums), both kinds; portal, the GSTR-2A documents. Every amount is in
+	one column (the value column) once a kind is compared on its total (one account holds every head), as the TDS / TCS
+	page's figure is; else per head."""
+	from accounts_intelligence.gst import breakup
+	from accounts_intelligence.gst.other import tdstcs as credits
+
+	rows, by_head = [], True
+	found = credits.work_out(ask.gstins)
+	for g in ask.gstins:
+		months = tieout.months(g, periods.return_period(g, ask.period))
+		for r in found:
+			if r["gstin"] != g or r["period"] not in months:
+				continue
+			if side == "portal":
+				breakup._need(r["portal"], f"{r['kind']} on the portal (GSTR-2A of {r['period']})")
+				rows += breakup.tdstcs_portal_rows(g, r["period"], r["kind"])
+			elif r["accounts_set"]:
+				breakup._need(r["total"]["books"], f"{r['kind']} in the books ({r['period']})")
+				got, heads = credits.books_rows(g, r["period"], r["kind"])
+				rows += got
+				by_head = by_head and heads
+	if not by_head:
+		for r in rows:
+			r["taxable"] = flt(flt(r["taxable"]) + sum(flt(r[h]) for h in HEADS), 2)
+			r.update(dict.fromkeys(HEADS, 0.0))
+	keys = HEADS if by_head else ("taxable",)
+	title = "receivable in the books" if side == "erp" else "credit in GSTR-2A"
+	return {"total": breakup.total_of(rows, keys), "rows": rows, "title": f"Home: TDS / TCS {title}"}

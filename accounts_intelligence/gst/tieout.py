@@ -11,7 +11,9 @@ ways (4A(5) edited to the books figure, or 4A(5) left at the full GSTR-2B and th
 
 The filed return is read from GSTN's GSTR-3B JSON (itc_elg.itc_avl / itc_rev / itc_net / itc_inelg, keys
 iamt / camt / samt / csamt), found at any depth of what the portal sent. What cannot be read is kept as it
-came and marked Unreadable: it is never trusted. Filed figures can also be entered by hand (source Manual).
+came and marked Unreadable: it is never trusted. Filed figures can also be entered by hand (source Manual): 4A
+and 4B, and 4D when typed; a 4D not typed is not known (None), never nil (GSTN leaves an empty section out of what
+the portal sends, so there an absent 4D is nil).
 
 Ties within the tolerance on every head lock the period: no claim moves into or out of it. An explained gap
 also locks it. After a lock, any change to the books figure (a back-dated reversal, a cancelled claimed
@@ -84,8 +86,15 @@ def _rows(items, allowed) -> dict | None:
 	return result
 
 
+def typed_by_hand(data) -> bool:
+	"""What is stored is a Table 4 typed by hand (to_gstn: Table 4 alone), not a return the portal sent (which has its
+	other sections too: retsum._readable)."""
+	return isinstance(data, dict) and set(data) == {"itc_elg"}
+
+
 def parse_filed(data) -> dict | None:
-	"""Table 4 of a GSTR-3B in GSTN's JSON shape, or None when it cannot be read."""
+	"""Table 4 of a GSTR-3B in GSTN's JSON shape, or None when it cannot be read. "4D" is None when Table 4 was typed by
+	hand without it (not known); a section the portal left out is nil (GSTN leaves empty sections out)."""
 	if isinstance(data, str):
 		try:
 			data = json.loads(data)
@@ -94,12 +103,10 @@ def parse_filed(data) -> dict | None:
 	itc = _find_itc(data)
 	if itc is None:
 		return None
-	avl, rev, inelg = (
-		_rows(itc.get("itc_avl"), ROWS_4A),
-		_rows(itc.get("itc_rev"), ROWS_4B),
-		_rows(itc.get("itc_inelg"), ROWS_4B),
-	)
-	if avl is None or rev is None or inelg is None:
+	avl, rev = _rows(itc.get("itc_avl"), ROWS_4A), _rows(itc.get("itc_rev"), ROWS_4B)
+	untyped = typed_by_hand(data) and itc.get("itc_inelg") is None
+	inelg = None if untyped else _rows(itc.get("itc_inelg"), ROWS_4B)
+	if avl is None or rev is None or (inelg is None and not untyped):
 		return None
 	if isinstance(itc.get("itc_net"), dict):
 		net = _gstn_heads(itc["itc_net"])
@@ -113,7 +120,8 @@ def parse_filed(data) -> dict | None:
 
 
 def to_gstn(figures: dict) -> dict:
-	"""Hand-entered Table 4 ({"4A": {row: heads}, "4B": {row: heads}, "4C"?: heads}) in GSTN's JSON shape."""
+	"""Hand-entered Table 4 ({"4A": {row: heads}, "4B": {row: heads}, "4C"?: heads, "4D"?: {RUL, OTH: heads}}) in GSTN's
+	JSON shape. 4D is written only when typed: left out, it is not known (parse_filed), never nil."""
 	back = {ours: theirs for theirs, ours in GSTN_HEADS.items()}
 
 	def heads(values):
@@ -125,6 +133,8 @@ def to_gstn(figures: dict) -> dict:
 	}
 	if figures.get("4C"):
 		itc["itc_net"] = heads(figures["4C"])
+	if isinstance(figures.get("4D"), dict):
+		itc["itc_inelg"] = [{"ty": ty, **heads(figures["4D"].get(ty))} for ty in ROWS_4B]
 	return {"itc_elg": itc}
 
 
