@@ -16,13 +16,18 @@ compliance calendar (cycle "notices"); overdue and due-soon ones are a line in N
 Payments (s.49(4)): only tax may be paid from the electronic credit ledger — interest, penalty, late fee and other
 amounts are refused there. Tax paid is claimable as ITC or an expense: claimable is refused when any of the tax was
 paid from the credit ledger (credit used once is not claimed again) or the demand is under section 74 (fraud,
-wilful misstatement or suppression: s.17(5)(i)); chosen on a section 73 demand it is warned of, not refused.
+wilful misstatement or suppression: s.17(5)(i)), or under section 129 / 130 and paid before 1-11-2024 (the clause as it
+stood until the Finance (No. 2) Act, 2024); chosen on a section 73 demand it is warned of, not refused. Whether the
+books took such tax as ITC anyway is the 17(5) watch's (law.py, B1).
+
+A notice whose reply window the law sets (REPLY_DAYS: GSTR-3A, REG-31, ASMT-10, DRC-01B, DRC-01C) is due that many days
+from the date issued when no due date is typed, so it reaches the calendar and Needs you like any dated case.
 Nothing here works anything out of the books: a case is what the accountant recorded.
 """
 
 import frappe
 from frappe import _
-from frappe.utils import add_months, flt, getdate
+from frappe.utils import add_days, add_months, flt, getdate
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import periods
@@ -36,7 +41,16 @@ STATUSES = ("Pending", "Replied", "Hearing", "Order received", "Closed", "Appeal
 CLOSED, PENDING, ORDER_RECEIVED = "Closed", "Pending", "Order received"
 BY_NEXT_DATE = ("Replied", "Hearing", "Appeal")  # due by the next hearing / reply / compliance date
 APPEAL_MONTHS = 3  # s.107(1): an appeal within three months of the order's communication
-SECTIONS = ("73", "74", "76", "122-125", "Other")
+SECTIONS = ("73", "74", "74A", "76", "122-125", "129", "130", "Other")
+# Section 17(5)(i): tax paid under section 74 is not claimable as ITC; under sections 129 and 130 only when paid before
+# 1-11-2024, from when the Finance (No. 2) Act, 2024 names section 74 alone (for periods up to FY 2023-24; section 74A
+# covers FY 2024-25 on and is not in the clause).
+BLOCKED_SECTIONS = ("74",)
+BLOCKED_UNTIL = {"129": "2024-11-01", "130": "2024-11-01"}
+# The reply window the law gives a notice, from the date it is issued: a case of the form with no due date typed is due
+# by it. GSTR-3A (s.46 and rule 68: the return within 15 days), REG-31 (rule 21A(2A): explain within 30 days), ASMT-10
+# (rule 99(2): ASMT-11 within 30 days), DRC-01B and DRC-01C (rules 88C(2) / 88D(2): Part B within 7 days).
+REPLY_DAYS = {"GSTR-3A": 15, "REG-31": 30, "ASMT-10": 30, "DRC-01B": 7, "DRC-01C": 7}
 CLAIMABLE = "Claimable as ITC"
 CREDIT_LEDGER = "Credit ledger"
 OUTCOMES = ("In favour", "Against", "Partly")
@@ -86,6 +100,8 @@ def validate(doc):
 		doc.period_from = doc.period_to
 	if doc.period_from and periods.key(doc.period_from) > periods.key(doc.period_to):
 		frappe.throw(_("Period From {0} is after Period To {1}.").format(doc.period_from, doc.period_to))
+	if not doc.due_date and doc.issued_on and doc.form in REPLY_DAYS:
+		doc.due_date = add_days(getdate(doc.issued_on), REPLY_DAYS[doc.form])
 	for field in ("demand_tax", "demand_interest", "demand_penalty", "demand_late_fee", "amount_applied", "amount_granted"):
 		if flt(doc.get(field)) < 0:
 			frappe.throw(_("{0} cannot be negative.").format(doc.meta.get_label(field)))
@@ -121,12 +137,19 @@ def validate(doc):
 					"ITC again. Choose Expense, or record the tax paid in cash on a case of its own."
 				).format(gst.money(from_credit))
 			)
-		if doc.section == "74":
+		if blocked_tax(doc.section, doc.get("payments") or []):
+			if doc.section in BLOCKED_SECTIONS:
+				frappe.throw(
+					_(
+						"Tax paid on a demand under section 74 (fraud, wilful misstatement or suppression) cannot be "
+						"claimed as ITC: section 17(5)(i). Choose Expense."
+					)
+				)
 			frappe.throw(
 				_(
-					"Tax paid on a demand under section 74 (fraud, wilful misstatement or suppression) cannot be claimed "
-					"as ITC: section 17(5)(i). Choose Expense."
-				)
+					"Tax paid under section {0} before 1 November 2024 cannot be claimed as ITC: section 17(5)(i) as it "
+					"stood then. Choose Expense, or record the later payments on a case of their own."
+				).format(doc.section)
 			)
 		if doc.section == "73" and (doc.is_new() or doc.has_value_changed("tax_treatment")
 									or doc.has_value_changed("section")):  # fmt: skip
@@ -142,6 +165,18 @@ def validate(doc):
 	if doc.status == CLOSED and not doc.closed_on:
 		doc.closed_on = getdate()
 	doc.title = " ".join(p for p in (doc.form, doc.kind.lower() if doc.kind else None, doc.reference_no) if p)
+
+
+def blocked_tax(section, payments) -> list:
+	"""The tax payments (rows of head Tax) that section 17(5)(i) keeps from being claimed as ITC: every one under section
+	74; under 129 / 130 those paid before 1-11-2024 (BLOCKED_UNTIL); none under another section."""
+	taxes = [p for p in payments if p.get("head") == "Tax"]
+	if section in BLOCKED_SECTIONS:
+		return taxes
+	until = BLOCKED_UNTIL.get(section)
+	if not until:
+		return []
+	return [p for p in taxes if not p.get("paid_on") or getdate(p.get("paid_on")) < getdate(until)]
 
 
 # ── the list ────────────────────────────────────────────────────────────────

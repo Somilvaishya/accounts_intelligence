@@ -71,7 +71,7 @@
    "fieldname": "form",
    "fieldtype": "Select",
    "label": "Form",
-   "options": "ASMT-10\nADT-01\nADT-02\nDRC-01\nDRC-01A\nDRC-01B\nDRC-01C\nDRC-07\nREG-03\nREG-17\nREG-14\nREG-21\nRFD-01\nRFD-08\nLUT\nAPL-01\nAPL-04\nOther",
+   "options": "ASMT-10\nADT-01\nADT-02\nDRC-01\nDRC-01A\nDRC-01B\nDRC-01C\nDRC-07\nGSTR-3A\nREG-03\nREG-17\nREG-14\nREG-21\nREG-31\nRFD-01\nRFD-08\nLUT\nAPL-01\nAPL-04\nOther",
    "reqd": 1,
    "in_list_view": 1,
    "in_standard_filter": 1
@@ -80,8 +80,8 @@
    "fieldname": "section",
    "fieldtype": "Select",
    "label": "Section",
-   "options": "\n73\n74\n76\n122-125\nOther",
-   "description": "The CGST Act section of the demand: tax paid under section 74 cannot be claimed as ITC (s.17(5)(i)).",
+   "options": "\n73\n74\n74A\n76\n122-125\n129\n130\nOther",
+   "description": "The CGST Act section of the demand: tax paid under section 74 (and under 129 / 130 before 1-11-2024) cannot be claimed as ITC (s.17(5)(i)).",
    "in_standard_filter": 1
   },
   {
@@ -120,7 +120,7 @@
    "fieldname": "due_date",
    "fieldtype": "Date",
    "label": "Due Date",
-   "description": "Reply or payment due: a Pending case (or an order, while unpaid or open to appeal) is due by it.",
+   "description": "Reply or payment due: a Pending case (or an order, while unpaid or open to appeal) is due by it. Left blank, GSTR-3A, REG-31, ASMT-10, DRC-01B and DRC-01C take the reply window of the law from the date issued.",
    "in_list_view": 1,
    "in_standard_filter": 1
   },
@@ -325,7 +325,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-13 20:00:00.000000",
+ "modified": "2026-12-13 23:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence GST Case",

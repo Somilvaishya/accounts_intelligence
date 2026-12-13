@@ -200,6 +200,25 @@ class TestDue(CaseTest):
 		self.assertEqual((item["state"], item["due_date"], item["link"]["page"]), ("overdue", str(add_days(self.today, -1)), "cases"))
 		self.assertIn("C1", item["title"])
 
+	def test_notices_with_a_reply_window_in_the_law_are_due_by_it_when_no_date_is_typed(self):
+		"""GSTR-3A (s.46: the return within 15 days), REG-31 (rule 21A(2A): explain within 30 days), ASMT-10 (rule 99(2):
+		ASMT-11 within 30 days), DRC-01B and DRC-01C (rules 88C(2) / 88D(2): Part B within 7 days): due that many days
+		from the date issued when no due date is typed; a typed one wins; other forms are not dated."""
+		self.assertTrue({"GSTR-3A", "REG-31", "DRC-01B", "DRC-01C", "ASMT-10"} <= set(cases.options()["form"]))
+		issued = add_days(self.today, -3)
+		for form, days in (("GSTR-3A", 15), ("REG-31", 30), ("ASMT-10", 30), ("DRC-01B", 7), ("DRC-01C", 7)):
+			doc = case(reference_no=f"W-{form}", form=form, issued_on=issued)
+			self.assertEqual(getdate(doc.due_date), getdate(add_days(issued, days)), form)
+		typed = case(reference_no="W-typed", form="GSTR-3A", issued_on=issued, due_date=add_days(self.today, 40))
+		self.assertEqual(getdate(typed.due_date), getdate(add_days(self.today, 40)))
+		self.assertIsNone(case(reference_no="W-other", form="DRC-07", issued_on=issued).due_date)
+		self.assertIsNone(case(reference_no="W-undated", form="REG-31", issued_on=None).due_date)
+		with patch.object(calendar, "_monthly", return_value=[]), patch.object(calendar, "_quarterly", return_value=[]), \
+			patch.object(calendar, "_itc04", return_value=NA_ITEM), patch.object(calendar, "_yearly", return_value=[]):  # fmt: skip
+			found = {i["title"] for i in calendar.calendar(COMPANY_GSTIN)["items"] if i["cycle"] == "notices"}
+		self.assertTrue(any("GSTR-3A" in t and "W-GSTR-3A" in t for t in found))
+		self.assertTrue(any("REG-31" in t for t in found))
+
 	def test_needs_you_and_verdict_say_what_is_due(self):
 		self.assertFalse([n for n in home.home(COMPANY_GSTIN)["needs_you"] if n["key"] == "cases"])
 		case(reference_no="D1", due_date=add_days(self.today, 4), demand_tax=700)
@@ -300,6 +319,21 @@ class TestPaymentsAndTreatment(CaseTest):
 			case(section="74", tax_treatment="Claimable as ITC", payments=[self.pay("Tax")])
 		self.assertIn("17(5)(i)", str(caught.exception))
 		self.assertEqual(case(reference_no="S74", section="74", tax_treatment="Expense", payments=[self.pay("Tax")]).section, "74")
+
+	def test_sections_129_and_130_block_tax_paid_before_1_november_2024(self):
+		"""Section 17(5)(i) named sections 74, 129 and 130 until the Finance (No. 2) Act, 2024 kept only section 74 (up
+		to FY 2023-24) from 1-11-2024: tax paid under 129 / 130 before then is not claimable, after it is; 74A is a
+		section of its own (FY 2024-25 on)."""
+		for section in ("74A", "129", "130"):
+			self.assertIn(section, cases.options()["section"])
+		before = {**self.pay("Tax"), "paid_on": "2024-10-31"}
+		for section in ("129", "130"):
+			with self.subTest(section), self.assertRaises(frappe.ValidationError) as caught:
+				case(reference_no=f"S{section}", section=section, tax_treatment="Claimable as ITC", payments=[before])
+			self.assertIn("17(5)(i)", str(caught.exception))
+			after = {**self.pay("Tax"), "paid_on": "2024-11-01"}
+			doc = case(reference_no=f"S{section}-late", section=section, tax_treatment="Claimable as ITC", payments=[after])
+			self.assertEqual(doc.tax_treatment, "Claimable as ITC")
 
 	def test_claimable_under_section_73_is_warned_not_blocked(self):
 		frappe.clear_messages()
