@@ -322,7 +322,13 @@ function ExplainPeriodDialog({ shell, period, onClose }: { shell: GstShell; peri
   );
 }
 
-type Grid = { "4A": Record<Row4A, Record<string, string>>; "4B": Record<Row4B, Record<string, string>> };
+type Grid = { "4A": Record<Row4A, Record<string, string>>; "4B": Record<Row4B, Record<string, string>>; "4D": Record<Row4B, Record<string, string>> };
+
+/** 4(D): RUL reclaimed (judged against the ECRS), OTH ineligible by place of supply (against GSTR-2B). */
+const LABEL_4D: Record<Row4B, string> = {
+  RUL: "4(D)(1) ITC reclaimed (reversed earlier)",
+  OTH: "4(D)(2) Ineligible ITC (place of supply)",
+};
 
 /** Table 4 typed from the filed GSTR-3B, when it cannot be pulled from the portal. */
 function EnterFiledDialog({ shell, period, filed, onClose }: { shell: GstShell; period: FiledPeriod; filed: FiledTable | null; onClose: () => void }) {
@@ -330,12 +336,15 @@ function EnterFiledDialog({ shell, period, filed, onClose }: { shell: GstShell; 
   const [grid, setGrid] = useState<Grid>(() => ({
     "4A": Object.fromEntries(ROWS_4A.map((r) => [r, start(filed?.["4A"]?.[r])])) as Grid["4A"],
     "4B": Object.fromEntries(ROWS_4B.map((r) => [r, start(filed?.["4B"]?.[r])])) as Grid["4B"],
+    "4D": Object.fromEntries(ROWS_4B.map((r) => [r, start(filed?.["4D"]?.[r] ?? undefined)])) as Grid["4D"],
   }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   const valueOf = (text: string) => (text.trim() === "" ? 0 : Number(text.replace(/,/g, "")));
-  const cells = [...ROWS_4A.map((r) => grid["4A"][r]), ...ROWS_4B.map((r) => grid["4B"][r])];
+  const cells = [...ROWS_4A.map((r) => grid["4A"][r]), ...ROWS_4B.map((r) => grid["4B"][r]), ...ROWS_4B.map((r) => grid["4D"][r])];
+  // 4(D) left wholly empty is not known (no check judges it), never taken as 0; any figure typed makes both rows known.
+  const typed4D = ROWS_4B.some((r) => HEADS.some((h) => grid["4D"][r][h].trim() !== ""));
   const invalid = cells.some((row) => HEADS.some((h) => Number.isNaN(valueOf(row[h]))));
   const headsOf = (row: Record<string, string>) => Object.fromEntries(HEADS.map((h) => [h, valueOf(row[h])])) as Heads;
   const net = zeroHeads();
@@ -344,7 +353,7 @@ function EnterFiledDialog({ shell, period, filed, onClose }: { shell: GstShell; 
     for (const r of ROWS_4B) addHeads(net, headsOf(grid["4B"][r]), -1);
   }
 
-  const set = (part: "4A" | "4B", row: string, head: string, value: string) =>
+  const set = (part: "4A" | "4B" | "4D", row: string, head: string, value: string) =>
     setGrid((g) => ({ ...g, [part]: { ...g[part], [row]: { ...(g[part] as Record<string, Record<string, string>>)[row], [head]: value } } }));
 
   const save = async () => {
@@ -354,6 +363,7 @@ function EnterFiledDialog({ shell, period, filed, onClose }: { shell: GstShell; 
       const figures = {
         "4A": Object.fromEntries(ROWS_4A.map((r) => [r, headsOf(grid["4A"][r])])) as Record<Row4A, Heads>,
         "4B": Object.fromEntries(ROWS_4B.map((r) => [r, headsOf(grid["4B"][r])])) as Record<Row4B, Heads>,
+        ...(typed4D ? { "4D": Object.fromEntries(ROWS_4B.map((r) => [r, headsOf(grid["4D"][r])])) as Record<Row4B, Heads> } : {}),
       };
       const status = await setFiledFigures(period.gstin, period.period, figures);
       shell.notify({ tone: status === "Gap" ? "bad" : "good", text: `Filed Table 4 of ${periodLabel(period.period)} saved: the period is now ${status}.` });
@@ -369,6 +379,7 @@ function EnterFiledDialog({ shell, period, filed, onClose }: { shell: GstShell; 
     ...ROWS_4A.map((r) => ["4A", r, LABEL_4A[r]] as ["4A", string, string]),
     ...ROWS_4B.map((r) => ["4B", r, LABEL_4B[r]] as ["4B", string, string]),
   ];
+  const rows4D: ["4D", string, string][] = ROWS_4B.map((r) => ["4D", r, LABEL_4D[r]]);
   return (
     <Dialog wide title={`Filed Table 4 · ${periodLabel(period.period)} · ${period.gstin}`} onClose={onClose} busy={busy} footer={
       <>
@@ -376,7 +387,7 @@ function EnterFiledDialog({ shell, period, filed, onClose }: { shell: GstShell; 
         <button className="btn-primary" onClick={save} disabled={busy || invalid}>{busy ? "Saving…" : "Save and tie out"}</button>
       </>
     }>
-      <p className="mb-3 text-ink-2">Type the figures exactly as filed in GSTR-3B Table 4, in rupees. Empty means zero.</p>
+      <p className="mb-3 text-ink-2">Type the figures exactly as filed in GSTR-3B Table 4, in rupees. Empty means zero, except 4(D): left wholly empty it is not known and not checked.</p>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[620px] text-sm">
           <thead>
@@ -407,6 +418,22 @@ function EnterFiledDialog({ shell, period, filed, onClose }: { shell: GstShell; 
               <td className="py-2 pr-2 text-xs">4C Net ITC (4A − 4B)</td>
               {HEADS.map((h) => <td key={h} className="px-2 py-2 text-right tabular-nums">{invalid ? "—" : amount(net[h])}</td>)}
             </tr>
+            <tr><td colSpan={HEADS.length + 1} className="pt-3 text-xs text-ink-3">4(D), outside net ITC{typed4D ? "" : ": not known until typed"}</td></tr>
+            {rows4D.map(([part, row, label]) => (
+              <tr key={`${part}-${row}`}>
+                <td className="py-1 pr-2 text-xs text-ink-2">{label}</td>
+                {HEADS.map((h) => {
+                  const value = grid["4D"][row as Row4B][h];
+                  const bad = Number.isNaN(valueOf(value));
+                  return (
+                    <td key={h} className="px-1 py-1">
+                      <input className={`field h-8 w-full text-right tabular-nums ${bad ? "border-rose-400" : ""}`} inputMode="decimal"
+                        aria-label={`${label} ${HEAD_LABEL[h]}`} value={value} onChange={(e) => set(part, row, h, e.target.value)} />
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
           </tfoot>
         </table>
       </div>

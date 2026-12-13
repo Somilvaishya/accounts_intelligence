@@ -8,7 +8,7 @@ import { Link } from "react-router-dom";
 import { date } from "../../format";
 import { Message } from "../../Layout";
 import {
-  HEADS, downloadExcel, getCreditLedger, getRoleStatement, setLedgerOpening, type CreditLedger, type Heads, type LedgerRow,
+  HEADS, downloadExcel, getCreditLedger, getRoleStatement, setEcrsOpening, setLedgerOpening, type CreditLedger, type Heads, type LedgerRow,
   type RoleLine, type RoleStatement,
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
@@ -31,7 +31,8 @@ export default function Ledger() {
   const boot = readyBoot(shell);
   const gstin = boot ? oneGstin(boot, shell.gstin) : "";
   const [show, setShow] = useState<Show>("total");
-  const [editing, setEditing] = useState(false);
+  // Which opening the dialog edits: the credit ledger's, or the ECRS statement's (reversed in 4(B)(2), not reclaimed).
+  const [editing, setEditing] = useState<false | Opening>(false);
   const only = usePeriodFilter();
   const loaded = useGstLoad(
     () => (gstin ? whenBoot(shell, () => getCreditLedger(gstin)) : new Promise<CreditLedger>(() => {})),
@@ -81,7 +82,7 @@ export default function Ledger() {
                   ))}
                 </dl>
               </div>
-              {boot.can_explain && <button className="btn" onClick={() => setEditing(true)}>Edit opening…</button>}
+              {boot.can_explain && <button className="btn" onClick={() => setEditing("ledger")}>Edit opening…</button>}
             </section>
           ) : (
             <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/30 bg-accent-soft/50 p-4">
@@ -93,10 +94,12 @@ export default function Ledger() {
                 </p>
               </div>
               {boot.can_explain
-                ? <button className="btn-primary" onClick={() => setEditing(true)}>Enter the opening…</button>
+                ? <button className="btn-primary" onClick={() => setEditing("ledger")}>Enter the opening…</button>
                 : <span className="text-xs text-ink-3">Someone allowed to explain GST items enters it.</span>}
             </section>
           )}
+
+          <EcrsOpening opening={data.ecrs_opening} canEdit={!!boot.can_explain} onEdit={() => setEditing("ecrs")} />
 
           <section className="card overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
@@ -137,7 +140,7 @@ export default function Ledger() {
         </div>
       )}
 
-      {editing && data && <OpeningDialog shell={shell} gstin={gstin} onClose={() => setEditing(false)} />}
+      {editing && data && <OpeningDialog kind={editing} shell={shell} gstin={gstin} onClose={() => setEditing(false)} />}
     </div>
   );
 }
@@ -173,11 +176,43 @@ function Row({ row: r, pick, judged, shell, gstin }: { row: LedgerRow; pick: (h:
   );
 }
 
+type Opening = "ledger" | "ecrs";
+
+const OPENING = {
+  ledger: {
+    title: "Opening credit", save: "Save the opening",
+    text: "The electronic credit ledger's balance on the portal at the start of the first period under control. Every closing balance after it changes with it.",
+    done: (gstin: string, total: string) => `The credit ledger's opening of ${gstin} is ${total}: every closing balance follows it.`,
+  },
+  ecrs: {
+    title: "ECRS opening", save: "Save the ECRS opening",
+    text: "ITC reversed in GSTR-3B 4(B)(2) before the first period under control and not reclaimed yet, as the portal's Electronic Credit Reversal and Re-claimed Statement (ECRS) shows it. A 4(D)(1) reclaim is judged against it.",
+    done: (gstin: string, total: string) => `The ECRS opening of ${gstin} is ${total}: 4(D)(1) reclaims are judged against it.`,
+  },
+} as const;
+
+/** The ECRS opening, one quiet line: until it is entered a 4(D)(1) reclaim is not judged (L14). */
+function EcrsOpening({ opening, canEdit, onEdit }: { opening: Heads | null | undefined; canEdit: boolean; onEdit: () => void }) {
+  if (opening === undefined) return null; // an older server: no ECRS opening
+  return (
+    <section className="card flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+      <div className="min-w-0">
+        <span className="font-semibold">ECRS opening</span>{" "}
+        {opening
+          ? <span className="tabular-nums text-ink-2">{HEADS.map((h) => `${HEAD_LABEL[h]} ${amount(opening[h] ?? 0)}`).join(" · ")}</span>
+          : <span className="text-ink-3">not entered: a 4(D)(1) reclaim is not judged until it is (the portal's ECRS statement gives it).</span>}
+      </div>
+      {canEdit && <button className="btn" onClick={onEdit}>{opening ? "Edit…" : "Enter…"}</button>}
+    </section>
+  );
+}
+
 /** The opening as saved now (live=1, not the page's cached answer): the form starts from it. */
-function OpeningDialog({ shell, gstin, onClose }: { shell: GstShell; gstin: string; onClose: () => void }) {
+function OpeningDialog({ kind, shell, gstin, onClose }: { kind: Opening; shell: GstShell; gstin: string; onClose: () => void }) {
   const live = useGstLoad(() => getCreditLedger(gstin, true), `${gstin}|live`, { track: false });
   const [values, setValues] = useState<Record<string, string> | null>(null);
-  const opening: Heads | null | undefined = live.data?.opening;
+  const text = OPENING[kind];
+  const opening: Heads | null | undefined = kind === "ecrs" ? live.data?.ecrs_opening : live.data?.opening;
   useEffect(() => {
     if (live.data && !values) setValues(Object.fromEntries(HEADS.map((h) => [h, opening?.[h] ? String(opening[h]) : ""])));
   }, [live.data]);
@@ -186,22 +221,19 @@ function OpeningDialog({ shell, gstin, onClose }: { shell: GstShell; gstin: stri
   const heads = Object.fromEntries(HEADS.map((h) => [h, valueOf(values?.[h])])) as Heads;
   if (!values) {
     return (
-      <ConfirmDialog title={`Opening credit · ${gstin}`} confirm="Save the opening" disabled onClose={onClose} run={async () => {}}>
+      <ConfirmDialog title={`${text.title} · ${gstin}`} confirm={text.save} disabled onClose={onClose} run={async () => {}}>
         <p className={live.error ? "text-rose-700 dark:text-rose-400" : "text-ink-3"}>{live.error ? humanize(live.error) : "Reading the opening saved now…"}</p>
       </ConfirmDialog>
     );
   }
   return (
-    <ConfirmDialog title={`Opening credit · ${gstin}`} confirm="Save the opening" disabled={invalid} onClose={onClose}
+    <ConfirmDialog title={`${text.title} · ${gstin}`} confirm={text.save} disabled={invalid} onClose={onClose}
       run={async () => {
-        await setLedgerOpening(gstin, heads);
-        shell.notify({ tone: "good", text: `The credit ledger's opening of ${gstin} is ${rupees(taxOf(heads))}: every closing balance follows it.` });
+        await (kind === "ecrs" ? setEcrsOpening : setLedgerOpening)(gstin, heads);
+        shell.notify({ tone: "good", text: text.done(gstin, rupees(taxOf(heads))) });
         shell.refresh();
       }}>
-      <p className="text-ink-2">
-        The electronic credit ledger's balance on the portal at the start of the first period under control. Every
-        closing balance after it changes with it.
-      </p>
+      <p className="text-ink-2">{text.text}</p>
       <div className="mt-3 grid grid-cols-2 gap-3">
         {HEADS.map((h) => (
           <label key={h} className="block space-y-1">

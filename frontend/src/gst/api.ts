@@ -240,6 +240,8 @@ export interface FiledTable {
   "4A": Record<Row4A, Heads>;
   "4B": Record<Row4B, Heads>;
   "4C": Heads;
+  /** RUL 4(D)(1) reclaimed, OTH 4(D)(2) ineligible; absent when typed by hand without it (not known, never 0). */
+  "4D"?: Record<Row4B, Heads> | null;
 }
 
 export interface RedItem {
@@ -577,7 +579,10 @@ export interface SalesChecks {
 
 // GSTR-3B every table, interest and late fee, credit ledger ------------------------------------------------------
 export const GSTR3B_TABLES = ["3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "4C", "5", "5.1", "6.1"] as const;
-export type Gstr3bTable = (typeof GSTR3B_TABLES)[number];
+/** Table 4 row by row (P2-2): judged on their own (L12); 4(A)(1), 4(A)(4) and 4(D)(2) also against GSTR-2B (L13);
+ *  4(D)(2) is shown against the books for information only (state "na"), GSTR-2B being its one reference. */
+export const TABLE4_ROWS = ["4A1", "4A2", "4A3", "4A4", "4B1", "4D1", "4D2"] as const;
+export type Gstr3bTable = (typeof GSTR3B_TABLES)[number] | (typeof TABLE4_ROWS)[number];
 export type TableState = "ties" | "differs" | "unreadable" | "na";
 
 /** One table of a period: books, filed and their difference, and whether they tie. */
@@ -586,6 +591,10 @@ export interface Gstr3bTableRow {
   filed: TaxableHeads | null;
   difference: (Heads & { taxable?: number }) | null;
   state: TableState;
+  /** 4(A)(1), 4(A)(4), 4(D)(2): GSTR-2B's own figure, filed − GSTR-2B and its state (null while GSTR-2B is missing). */
+  gstr2b?: Heads | null;
+  gstr2b_difference?: Heads | null;
+  gstr2b_state?: TableState;
   /** books, filed: the documents behind each side. */
   drill?: Drill;
 }
@@ -665,6 +674,25 @@ export interface Gstr3bPrepare {
   warnings?: Warning[];
   /** Keyed by the line's path: 3.1.a, 3.1.1.ii, 3.2.unreg.<pos>, 4.A.OTH, 4.C, 4.D.RUL, 5.gst, 6.1.itc_use.igst… */
   drill?: Drill;
+  /** GSTN's auto-populated GSTR-3B (from GSTR-1 / 1A and GSTR-2B, as fetched) against these figures; null until fetched. */
+  gstn?: GstnComparison | null;
+}
+
+/** One table of GSTN's auto-populated GSTR-3B against the books: GSTN − books; a side not readable is null. */
+export interface GstnTable {
+  books: Partial<TaxableHeads> | null;
+  gstn: Partial<TaxableHeads> | null;
+  difference: Partial<TaxableHeads> | null;
+  state: "ties" | "differs" | "unreadable";
+}
+
+export interface GstnComparison {
+  received: string | null;
+  note: string;
+  tables: Record<string, GstnTable>;
+  /** The liability tables (3.1–3.2) and the ITC tables (4A) as a whole. */
+  liability: "ties" | "differs" | "unreadable";
+  itc: "ties" | "differs" | "unreadable";
 }
 
 /** A period of the credit ledger. A figure that cannot be read from the filed return is null, never zero. */
@@ -690,6 +718,9 @@ export interface CreditLedger {
   rows: LedgerRow[];
   /** The books record the GST set-off (output against input): only then is the ledger judged against them. */
   setoff_in_books: boolean;
+  /** The ECRS opening (reversed in 4(B)(2) before the start period, not reclaimed yet); null until entered: until then a
+   *  4(D)(1) reclaim is not judged (L14). */
+  ecrs_opening?: Heads | null;
 }
 
 /** 5.1 and 6.1 typed from the filed GSTR-3B when the portal's summary could not be read. */
@@ -1202,7 +1233,7 @@ export const explainPeriod = (gstin: string, period: string, note: string) =>
 export const reopenPeriod = (gstin: string, period: string) => call<null>(m("reopen_period"), { gstin, period }, true);
 /** Tie a reopened period out again with its stored filed figures; it locks if it ties. Returns its status. */
 export const lockPeriod = (gstin: string, period: string) => call<string>(m("lock_period"), { gstin, period }, true);
-export const setFiledFigures = (gstin: string, period: string, figures: { "4A": Record<Row4A, Heads>; "4B": Record<Row4B, Heads> }) =>
+export const setFiledFigures = (gstin: string, period: string, figures: { "4A": Record<Row4A, Heads>; "4B": Record<Row4B, Heads>; "4D"?: Record<Row4B, Heads> }) =>
   call<string>(m("set_filed_figures"), { gstin, period, figures: JSON.stringify(figures) }, true);
 
 /** Claim bills missed in a filed return late, each in the first open period after its filed one, with the reason
@@ -1224,6 +1255,9 @@ export const getGstr3bPrepare = (gstin: string, period: string) => call<Gstr3bPr
 export const getCreditLedger = (gstin: string, live = false) => call<CreditLedger>(m("credit_ledger"), { gstin, live: liveArg(live) });
 export const setLedgerOpening = (gstin: string, values: Heads) =>
   call<{ ok: boolean }>(m("set_ledger_opening"), { gstin, values: JSON.stringify(values) }, true);
+/** The ECRS opening: ITC reversed in 4(B)(2) before the start period and not reclaimed yet (the portal's ECRS). */
+export const setEcrsOpening = (gstin: string, values: Heads) =>
+  call<{ ok: boolean }>(m("set_ecrs_opening"), { gstin, values: JSON.stringify(values) }, true);
 /** A notified extension: the due date the period is judged by (days late, interest, late fee). Empty clears it. */
 export const setDueDate = (gstin: string, returnType: string, period: string, dueDate: string) =>
   call<Gstr3bPeriod | null>(m("set_due_date"), { gstin, return_type: returnType, period, due_date: dueDate || undefined }, true);

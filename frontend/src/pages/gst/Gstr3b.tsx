@@ -8,7 +8,7 @@ import Icon from "../../components/Icon";
 import { ago, date } from "../../format";
 import { Message } from "../../Layout";
 import {
-  GSTR3B_STATUSES, GSTR3B_TABLES, HEADS, ROWS_4A, STATUS_UNKNOWN, ROWS_4B, getFiledPeriods, getGstr3bPeriods, getGstr3bPrepare, setDueDate,
+  GSTR3B_STATUSES, GSTR3B_TABLES, TABLE4_ROWS, HEADS, type GstnComparison, ROWS_4A, STATUS_UNKNOWN, ROWS_4B, getFiledPeriods, getGstr3bPeriods, getGstr3bPrepare, setDueDate,
   setFiledTables, type DueVsPaid, type FiledPeriod, type Gstr3bPeriod, type Gstr3bPrepare, type Gstr3bTable, type HandTables,
   type Drill, type Heads, type PosRow, type Shown, type TaxableHeads, type Warning,
 } from "../../gst/api";
@@ -25,9 +25,10 @@ import TieOut from "../../gst/TieOut";
 import { Figure, drillOf } from "../../gst/Breakup";
 import { Badge, Dialog, ErrorText, PageHead, Tabs, inRange } from "../../gst/ui";
 
-type DetailTab = "4" | "3.1" | "5" | "5.1" | "6.1";
+type DetailTab = "4" | "4rows" | "3.1" | "5" | "5.1" | "6.1";
 const DETAIL_TABS: [DetailTab, string, Gstr3bTable[]][] = [
   ["4", "Table 4 (ITC)", ["4C"]],
+  ["4rows", "Table 4 row by row", [...TABLE4_ROWS]],
   ["3.1", "Outward & RCM (3.1, 3.1.1, 3.2)", ["3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2"]],
   ["5", "Exempt (5)", ["5"]],
   ["5.1", "Interest & late fee (5.1)", ["5.1"]],
@@ -231,10 +232,14 @@ function PeriodRow({ period: p, open, onToggle, portal }: { period: Gstr3bPeriod
       </td>
       <td className="px-3 py-3">
         <div className="flex flex-wrap gap-1">
-          {GSTR3B_TABLES.map((k) => {
+          {[...GSTR3B_TABLES, ...TABLE4_ROWS].map((k) => {
             const t = p.tables[k];
             if (!t) return null;
-            return <TableChip key={k} label={k} state={t.state} title={`${TABLE_LABEL[k] ?? k}: ${TABLE_STATE_LABEL[t.state] ?? t.state}`} />;
+            // Table 4's rows show only when one is off: 4(C) already says whether the net ties.
+            const row = (TABLE4_ROWS as readonly string[]).includes(k);
+            if (row && t.state !== "differs" && t.state !== "unreadable" && t.gstr2b_state !== "differs") return null;
+            const state = row && t.state !== "differs" && t.gstr2b_state === "differs" ? "differs" : t.state;
+            return <TableChip key={k} label={k} state={state} title={`${TABLE_LABEL[k] ?? k}: ${TABLE_STATE_LABEL[state] ?? state}${t.gstr2b_state === "differs" ? " (against GSTR-2B)" : ""}`} />;
           })}
           {!Object.keys(p.tables).length && (
             <span className="text-xs text-ink-3">
@@ -257,7 +262,8 @@ function Detail({ period: p, tieout, tieoutsLoading, shell, onDialog }: {
   period: Gstr3bPeriod; tieout?: FiledPeriod; tieoutsLoading: boolean; shell: GstShell; onDialog: (d: Dialogs) => void;
 }) {
   const [params, setParams] = useSearchParams();
-  const problems = (keys: Gstr3bTable[]) => keys.filter((k) => p.tables[k]?.state === "differs" || p.tables[k]?.state === "unreadable").length;
+  const problems = (keys: Gstr3bTable[]) =>
+    keys.filter((k) => p.tables[k]?.state === "differs" || p.tables[k]?.state === "unreadable" || p.tables[k]?.gstr2b_state === "differs").length;
   const asked = params.get("tab") as DetailTab | null;
   const first = DETAIL_TABS.find(([, , keys]) => problems(keys) > 0)?.[0] ?? "4";
   const [tab, setTab] = useState<DetailTab>(DETAIL_TABS.some(([k]) => k === asked) ? asked! : first);
@@ -340,6 +346,10 @@ function TablesView({ period: p, keys, canHand, onHand }: { period: Gstr3bPeriod
               );
             }
             const d = diffOf(t.books, t.filed, t.difference);
+            // 4(D)(2): its one reference is GSTR-2B; the books are shown for information, never judged.
+            const info = t.state === "na" && (!!t.books || !!t.filed);
+            const shown = t.state !== "na" || info;
+            const vs2b = t.gstr2b !== undefined;
             // A books or filed line that sums documents opens them from any of its figures.
             const line = (label: string, v: Partial<TaxableHeads> | null, strong = false, why?: string, side?: string) => {
               const d = side ? drillOf(t.drill, side) : undefined;
@@ -363,16 +373,18 @@ function TablesView({ period: p, keys, canHand, onHand }: { period: Gstr3bPeriod
             return (
               <tbody key={k} className="border-t border-line align-top">
                 <tr>
-                  <td rowSpan={t.state === "na" ? 1 : 4} className="w-56 px-3 py-2">
+                  <td rowSpan={!shown ? 1 : 4 + (vs2b ? 2 : 0)} className="w-56 px-3 py-2">
                     <div className="font-medium">{TABLE_LABEL[k] ?? k}</div>
-                    <div className="mt-1"><TableChip label={TABLE_STATE_LABEL[t.state] ?? t.state} state={t.state} /></div>
+                    <div className="mt-1">{info ? <Badge tone="muted" title="Shown against the books for information: GSTR-2B is the figure GSTN expects">for information</Badge>
+                      : <TableChip label={TABLE_STATE_LABEL[t.state] ?? t.state} state={t.state} />}</div>
+                    {vs2b && t.gstr2b_state && <div className="mt-1"><TableChip label={`GSTR-2B: ${TABLE_STATE_LABEL[t.gstr2b_state] ?? t.gstr2b_state}`} state={t.gstr2b_state} /></div>}
                     {t.state === "unreadable" && handable && canHand && !t.filed && p.status !== "Awaiting filed data" && (
                       <button className="btn mt-2 h-7 px-2 text-xs" onClick={() => onHand(k)}>Enter by hand</button>
                     )}
                   </td>
-                  {t.state === "na" && <td colSpan={7} className="px-3 py-2 text-xs text-ink-3">Not applicable to this period.</td>}
+                  {!shown && <td colSpan={7} className="px-3 py-2 text-xs text-ink-3">Not applicable to this period.</td>}
                 </tr>
-                {t.state !== "na" && (
+                {shown && (
                   <>
                     {line("Books", t.books, false, k === "5.1"
                       ? humanize(p.interest?.why) || humanize(p.late_fee?.why) || "Interest and late fee due cannot be worked out yet."
@@ -381,7 +393,9 @@ function TablesView({ period: p, keys, canHand, onHand }: { period: Gstr3bPeriod
                       : p.status === "Awaiting filed data"
                         ? "The filed figures are not here yet: pull them on Portal data (Pull now, with a valid session)."
                         : `The portal's summary of the filed return has this table in a form that could not be read, so it is not compared.${handable ? " Type it from the filed return with “Enter by hand”." : ""}`, "filed")}
-                    {line("Filed − books", d, true, "Nothing to compare.")}
+                    {line("Filed − books", info ? null : d, !info, info ? "For information: not judged against the books." : "Nothing to compare.")}
+                    {vs2b && line("GSTR-2B", t.gstr2b ?? null, false, "GSTR-2B of the period is not downloaded.", "gstr2b")}
+                    {vs2b && line("Filed − GSTR-2B", t.gstr2b_difference ?? null, true, "Nothing to compare.")}
                   </>
                 )}
               </tbody>
@@ -505,12 +519,62 @@ function OpenPeriod({ period: p, shell, onDialog }: { period: Gstr3bPeriod; shel
           ))}
         </div>
       )}
+      {loaded.data?.gstn && <GstnCard gstn={loaded.data.gstn} />}
       {!!loaded.data?.notes?.length && (
         <ul className="list-disc space-y-0.5 pl-5 text-xs text-ink-2">
           {loaded.data.notes.map((n, i) => <li key={i}>{humanize(n)}</li>)}
         </ul>
       )}
     </div>
+  );
+}
+
+const GSTN_LABEL: Record<string, string> = { "4A5": "4(A)(5) All other ITC" };
+
+/** GSTN's auto-populated GSTR-3B against the figures to file: a liability gap is corrected through GSTR-1A before
+ *  filing (L15), an ITC gap is GSTR-2B against the books (L16). */
+function GstnCard({ gstn }: { gstn: GstnComparison }) {
+  const rows = Object.entries(gstn.tables);
+  const tax = (h: Partial<TaxableHeads> | null) => (h ? taxOf(h as Partial<Heads>) : null);
+  return (
+    <section className="card overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2">
+        <h4 className="text-sm font-semibold">Against GSTN's auto-populated GSTR-3B</h4>
+        <div className="flex gap-1">
+          <TableChip label={`Liability: ${TABLE_STATE_LABEL[gstn.liability] ?? gstn.liability}`} state={gstn.liability} />
+          <TableChip label={`ITC: ${TABLE_STATE_LABEL[gstn.itc] ?? gstn.itc}`} state={gstn.itc} />
+        </div>
+      </div>
+      <p className="px-3 pt-2 text-xs text-ink-3">
+        {humanize(gstn.note)}{gstn.received ? ` Fetched ${date(gstn.received)}.` : ""} A liability difference is corrected
+        through GSTR-1A before filing; an ITC difference is GSTR-2B against the books.
+      </p>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[560px] text-sm">
+          <thead className="bg-sunken/60">
+            <tr className="caps">
+              <th className="px-3 py-2 text-left font-semibold">Table</th>
+              {["Books", "GSTN", "GSTN − books"].map((c) => <th key={c} className="px-3 py-2 text-right font-semibold">{c}</th>)}
+              <th className="px-3 py-2 text-left font-semibold">State</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {rows.map(([k, t]) => {
+              const d = tax(t.difference);
+              return (
+                <tr key={k}>
+                  <td className="px-3 py-1.5 text-xs text-ink-2">{TABLE_LABEL[k] ?? GSTN_LABEL[k] ?? k}</td>
+                  <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums">{t.books ? amount(tax(t.books)) : <span className="text-ink-3">not known</span>}</td>
+                  <td className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums">{t.gstn ? amount(tax(t.gstn)) : <span className="text-ink-3">not known</span>}</td>
+                  <td className={`whitespace-nowrap px-3 py-1.5 text-right tabular-nums ${d != null && Math.abs(d) >= 1 ? "font-semibold text-rose-700 dark:text-rose-400" : "text-ink-3"}`}>{d == null ? "—" : amount(d)}</td>
+                  <td className="px-3 py-1.5"><TableChip label={TABLE_STATE_LABEL[t.state] ?? t.state} state={t.state} /></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }
 

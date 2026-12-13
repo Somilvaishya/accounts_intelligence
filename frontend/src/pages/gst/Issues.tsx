@@ -317,7 +317,7 @@ const REVERSAL_RULE: Record<string, string> = { V1: "37", V2: "37", V3: "37A", V
 /** Where a liability issue is worked on: the GSTR-3B page's tab (Table 4 row by row, 2B and GSTN's auto-populated
  * figures, Rule 86B in the payment, the DRC-01B / 01C notice risk), or the credit ledger (LEDGER_CODES). */
 const LIABILITY_TAB: Record<string, string> = {
-  L1: "3.1", L2: "3.1", L3: "5.1", L4: "5.1", S3: "3.1", L7: "6.1", L12: "4", L13: "4", L14: "4", L15: "3.1", L16: "4", N1: "3.1", N2: "4",
+  L1: "3.1", L2: "3.1", L3: "5.1", L4: "5.1", S3: "3.1", L7: "6.1", L12: "4rows", L13: "4rows", L14: "4rows", L15: "3.1", L16: "4", N1: "3.1", N2: "4",
 };
 /** The credit ledger against the books (L5, L6) and the GST role accounts against the returns (L8–L11): the Credit
  * ledger page. */
