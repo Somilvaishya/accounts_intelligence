@@ -60,6 +60,10 @@ export function SetupCard({ shell }: { shell: GstShell }) {
                 <Link to={to} className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent hover:underline">
                   {PAGE_LABEL[item.link.page] ?? "Open"} <Icon name="arrowRight" className="h-3 w-3" />
                 </Link>
+              ) : item.route && /^\/app\//.test(item.route) ? (
+                <a href={item.route} target="_blank" rel="noreferrer" className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent hover:underline">
+                  {/settings/.test(item.route) ? "Settings" : "Open in Desk"} <Icon name="external" className="h-3 w-3" />
+                </a>
               ) : null}
             </li>
           );
@@ -80,6 +84,9 @@ export function SetupCard({ shell }: { shell: GstShell }) {
           }}>
           <p className="font-medium"><CodedText text={ask.title} /></p>
           {ask.detail && <p className="mt-1 text-ink-2"><CodedText text={ask.detail} /></p>}
+          {/(pull_now|ims_upload|ims_download|regenerate_2b)$/.test(ask.action.method) && (
+            <p className="mt-2 text-ink-3">This reaches the GST portal now, with the GSTIN's saved session.</p>
+          )}
         </ConfirmDialog>
       )}
       {otp && <OtpDialog shell={shell} data={{ gstin: otp, state: shell.boot?.gstins.find((g) => g.gstin === otp)?.state ?? "" }} onClose={() => setOtp(null)} />}

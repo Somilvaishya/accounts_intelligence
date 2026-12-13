@@ -1648,7 +1648,9 @@ export const supplierFollowup = (gstin: string, supplierGstin: string, period: s
 
 /** A Needs-you action: only the app's GST methods are called; the arguments go as the server gave them. */
 export function runHomeAction(action: HomeAction) {
-  const method = action.method.replace(/^accounts_intelligence\./, "");
+  // A bare name ("pull_now", from the setup checklist) is one of api.py's.
+  const named = action.method.replace(/^accounts_intelligence\./, "");
+  const method = /^[a-z_]+$/.test(named) ? `gst.api.${named}` : named;
   if (!/^gst\.[a-z_.]+$/.test(method)) return Promise.reject(new Error(`Not an action this page can run: ${action.method}`));
   const args: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(action.args ?? {})) {
@@ -1796,8 +1798,12 @@ export interface SetupItem {
   done: boolean;
   title: string;
   detail: string | null;
+  /** A POST of api.py ("pull_now", "request_otp"…), confirmed first. */
   action: HomeAction | null;
+  /** A GST page. */
   link: PageLink | null;
+  /** A Desk route, such as Accounts Intelligence Settings. */
+  route?: string | null;
 }
 
 export const getSetupChecklist = () => call<SetupItem[]>(m("setup_checklist"), {});

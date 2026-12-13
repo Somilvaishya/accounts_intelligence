@@ -91,7 +91,7 @@ export default function Cases() {
         )}
       </PageHead>
 
-      {t && (
+      {t && all.length > 0 && (
         <section className="card flex flex-wrap items-center gap-x-6 gap-y-1.5 px-4 py-2.5 text-sm" aria-label="Where the cases stand">
           <Stat label="Open" value={count(t.pending)} />
           <Stat label="Overdue" value={count(t.overdue)} tone={t.overdue ? "text-rose-700 dark:text-rose-400" : "text-ink-3"} />
@@ -102,11 +102,13 @@ export default function Cases() {
         </section>
       )}
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <CountChips label="Status" chips={statusChips} value={status} onChange={(s) => set({ status: s })} />
-        <span className="hidden h-5 w-px bg-line sm:block" aria-hidden="true" />
-        <CountChips label="Kind" chips={kindChips} value={kind} onChange={(k) => set({ kind: k })} />
-      </div>
+      {all.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <CountChips label="Status" chips={statusChips} value={status} onChange={(s) => set({ status: s })} />
+          <span className="hidden h-5 w-px bg-line sm:block" aria-hidden="true" />
+          <CountChips label="Kind" chips={kindChips} value={kind} onChange={(k) => set({ kind: k })} />
+        </div>
+      )}
 
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
       {!loaded.error && !loaded.data && <Message>Loading…</Message>}
