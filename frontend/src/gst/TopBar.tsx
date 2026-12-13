@@ -4,10 +4,11 @@
 // reads (Scope.tsx).
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation, useSearchParams } from "react-router-dom";
+import { AskAIButton } from "../components/AskAI";
 import Icon from "../components/Icon";
 import { acronym } from "../format";
 import type { Boot, ComplianceCalendar } from "./api";
-import { count, pullsOn, settingsRoute } from "./format";
+import { count, periodLabel, pullsOn, settingsRoute } from "./format";
 import { NAV, counts, isAt, type NavTab } from "./nav";
 import SectionSwitch, { BOTH_SECTIONS, IS_SERVER } from "./SectionSwitch";
 
@@ -35,6 +36,11 @@ export default function TopBar({ boot, calendar, query, home, user, onHelp, them
   const companyPages = !IS_SERVER || !!boot?.gstins.length;
   const tabs = NAV.filter((t) => (t.serverOnly ? IS_SERVER : t.companyOnly ? companyPages : true));
   const open = badges(calendar);
+  // The assistant's chat is titled with what the page shows: the GSTIN and the period chosen in the top bar.
+  const [params] = useSearchParams();
+  const gstin = params.get("gstin");
+  const to = params.get("to");
+  const chatTitle = ["GST", gstin || "All GSTINs", to ? periodLabel(to) : null].filter(Boolean).join(" · ");
 
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-canvas/85 backdrop-blur-xl print:hidden">
@@ -52,6 +58,7 @@ export default function TopBar({ boot, calendar, query, home, user, onHelp, them
           {scope && <div className="hidden min-w-0 items-center gap-2 md:flex" role="group" aria-label="GSTIN and period">{scope}</div>}
         </div>
         <div className="flex items-center gap-1.5">
+          <AskAIButton kind="gst" title={chatTitle} className="btn h-8 px-2.5" />
           <button type="button" className="btn h-8 px-2.5" onClick={onHelp} title="The GST year, each duty explained, and a glossary">
             <Icon name="book" className="h-4 w-4" /> <span className="hidden sm:inline">Help</span>
           </button>

@@ -2,8 +2,8 @@
 // Scope.tsx), the help guide (a "What to do here" strip on
 // every page and the Help drawer), the boot data, the GSTIN and period in the address (kept on
 // every link to another page), the bill and breakup drawers, the action notices, and the freshness of each page's
-// data (fresh.tsx). It never loads the inter-company dashboard (a company site cannot answer it) and has no
-// assistant panel. The period in the address is the top bar's: `from` – `to`; a link's (or an opened address's)
+// data (fresh.tsx). It never loads the inter-company dashboard (a company site cannot answer it); the AI assistant is
+// Frappe Flow's panel, opened by the top bar's Ask AI (components/AskAI.tsx). The period in the address is the top bar's: `from` – `to`; a link's (or an opened address's)
 // `period=MMYYYY` (with `quarter=1`, its quarter) becomes that `from` – `to`, so a link opens on its month. A page's
 // own state never goes under `period` (Claims's "ready for" aside, never taken: ownPeriodPage): what GSTR-3B opens is
 // its `month`, so Back, Forward and a reload never take it for a link and move the top bar.

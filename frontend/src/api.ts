@@ -232,25 +232,6 @@ export interface Period {
   to_date?: string;
 }
 
-/** A line the assistant found, with its pair and a readable status. */
-export interface FoundLine extends Line {
-  pair: { a: Company; b: Company };
-  status_label: string;
-}
-
-export interface Draft {
-  subject: string;
-  body: string;
-}
-
-export interface Answer {
-  ok: boolean;
-  answer: string;
-  tool?: string;
-  lines?: FoundLine[];
-  draft?: Draft;
-}
-
 /** The event `call` sends with the messages Frappe adds to a successful answer (msgprint), for a page to show. */
 export const SERVER_MESSAGE = "ai-server-message";
 
@@ -412,9 +393,6 @@ export const getInternalTransfers = () =>
   call<{ companies: InternalCompany[]; items: Transfer[] }>("internal_transfers.transfers", {});
 
 export const getRpt =(period: Period, company?: string) => call<RptReport>("rpt.report", { ...period, company });
-export const getAssistantStatus =() => call<{ available: boolean; reason: string | null }>("assistant.status", {});
-export const ask = (question: string, history: { question: string; answer: string }[]) =>
-  call<Answer>("assistant.ask", { question, history: JSON.stringify(history) }, true);
 
 /** Load data whenever `key` changes, dropping the answer to a request that has been superseded. */
 export function useLoad<T>(load: () => Promise<T>, key: string) {

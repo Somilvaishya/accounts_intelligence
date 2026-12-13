@@ -1,7 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useOutletContext, useSearchParams } from "react-router-dom";
 import { getDashboard, useLoad, type Dashboard, type Period } from "./api";
-import Chat from "./components/Chat";
+import { AskAIButton, askAI } from "./components/AskAI";
 import Icon from "./components/Icon";
 import { acronym, ago, gapTone, knowCompanies, transfersToLook } from "./format";
 import SectionSwitch, { BOTH_SECTIONS } from "./gst/SectionSwitch";
@@ -17,11 +17,10 @@ export interface Shell {
 export const useShell = () => useOutletContext<Shell>();
 
 const USER = document.getElementById("root")?.dataset.user || "";
-const ASK = "ai-ask";
 
-/** Open the assistant and ask it `question`, from anywhere on the page. */
+/** Ask the inter-company assistant (a Frappe Flow agent) `question`, from anywhere on the page. */
 export function askAssistant(question: string) {
-  window.dispatchEvent(new CustomEvent(ASK, { detail: question }));
+  void askAI("intercompany", "Inter-company reconciliation", question);
 }
 
 export default function Layout() {
@@ -33,21 +32,7 @@ export default function Layout() {
     knowCompanies((dashboard.data.internal ?? []).map((c) => c.company.name));
   }
   const [menu, setMenu] = useState(false);
-  const [chatColumn, setChatColumn] = useState(true);
-  const [chatDrawer, setChatDrawer] = useState(false);
   const [dark, setDark] = useState(() => document.documentElement.classList.contains("dark"));
-  const [pending, setPending] = useState<string | null>(null);
-
-  useEffect(() => {
-    const onAsk = (e: Event) => {
-      setPending((e as CustomEvent<string>).detail);
-      if (matchMedia("(min-width: 1280px)").matches) setChatColumn(true);
-      else setChatDrawer(true);
-    };
-    window.addEventListener(ASK, onAsk);
-    return () => window.removeEventListener(ASK, onAsk);
-  }, []);
-  const chatProps = { pending, onPendingSent: () => setPending(null) };
 
   const toggleTheme = () => {
     const next = !dark;
@@ -58,10 +43,6 @@ export default function Layout() {
       // The choice simply is not remembered.
     }
     setDark(next);
-  };
-  const toggleChat = () => {
-    if (matchMedia("(min-width: 1280px)").matches) setChatColumn((open) => !open);
-    else setChatDrawer(true);
   };
 
   return (
@@ -78,10 +59,7 @@ export default function Layout() {
             title={dark ? "Light theme" : "Dark theme"}>
             <Icon name={dark ? "sun" : "moon"} />
           </button>
-          <button className="btn" onClick={toggleChat}>
-            <Icon name="sparkles" className="h-4 w-4 text-accent" />
-            <span className="hidden sm:inline">Assistant</span>
-          </button>
+          <AskAIButton kind="intercompany" title="Inter-company reconciliation" />
           {USER && (
             <div className="ml-1 flex items-center gap-2">
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent-soft text-xs font-semibold text-accent">
@@ -93,25 +71,11 @@ export default function Layout() {
         </div>
       </header>
 
-      <div className={`mx-auto grid max-w-[1600px] gap-5 p-4 lg:p-6 ${chatColumn ? "xl:grid-cols-[minmax(0,1fr)_360px]" : ""}`}>
+      <div className="mx-auto max-w-[1600px] p-4 lg:p-6">
         <main className="min-w-0">
           <Outlet context={{ dashboard, period, setPeriod, query } satisfies Shell} />
         </main>
-        {chatColumn && (
-          <div className="sticky top-20 hidden h-[calc(100vh-6.5rem)] xl:block">
-            <Chat onClose={() => setChatColumn(false)} {...chatProps} />
-          </div>
-        )}
       </div>
-
-      {chatDrawer && (
-        <div className="fixed inset-0 z-50 xl:hidden">
-          <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-[2px]" onClick={() => setChatDrawer(false)} />
-          <div className="absolute inset-y-0 right-0 w-full max-w-sm p-3">
-            <Chat onClose={() => setChatDrawer(false)} {...chatProps} />
-          </div>
-        </div>
-      )}
     </div>
   );
 }
