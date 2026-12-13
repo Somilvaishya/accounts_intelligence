@@ -3,16 +3,17 @@
 // every page and the Help drawer), the boot data, the GSTIN and period in the address (kept on
 // every link to another page), the bill and breakup drawers, the action notices, and the freshness of each page's
 // data (fresh.tsx). It never loads the inter-company dashboard (a company site cannot answer it) and has no
-// assistant panel.
+// assistant panel. The period in the address is the top bar's: `from` – `to`; a link's (or an opened address's)
+// `period=MMYYYY` (with `quarter=1`, its quarter) becomes that `from` – `to`, so a link opens on its month.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, Outlet, useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
+import { Link, Outlet, useLocation, useNavigate, useNavigationType, useOutletContext, useSearchParams } from "react-router-dom";
 import { SERVER_MESSAGE, useLoad } from "../api";
 import Icon from "../components/Icon";
 import { getBoot, getCalendar, type Boot, type ComplianceCalendar, type DrillRef, type PageLink, type Row, type Shown } from "./api";
 import BillDrawer from "./BillDrawer";
 import { BreakupContext, BreakupDrawer } from "./Breakup";
 import { FreshContext, FreshRegistry, useRealtime } from "./fresh";
-import { gstinPlace, humanize, isPeriod, knowCodes, pagePath } from "./format";
+import { gstinPlace, humanize, isPeriod, knowCodes, pagePath, quarter } from "./format";
 import { pageHelp, pageHelpKey } from "./help";
 import { HelpDrawer, PageHelp } from "./HelpGuide";
 import { IS_SERVER } from "./SectionSwitch";
@@ -96,9 +97,20 @@ function useCalendar(boot: Boot | undefined, gstin: string, version: number): Ca
 export const useGst = () => useOutletContext<GstShell>();
 
 const USER = document.getElementById("root")?.dataset.user || "";
-/** The filters every page shares: kept on the top bar's links and on every link from one page to another. A page's own
- * `period` (a month close step's, IMS's GSTR-2B period) is not: Month close writes the month it shows there. */
+/** The filters every page shares: kept on the top bar's links and on every link from one page to another. A link's
+ * `period` becomes the top bar's `from` – `to` on arrival; a `period` a page writes in place (the GSTR-3B period it
+ * opens, Month close's quarter) or Claims's "ready for" month is the page's own and is not kept. */
 const KEPT = ["gstin", "from", "to"] as const;
+
+/** Claims's Ready and Missed tabs read `period` as the GSTR-3B month bills are ready for (or claimed late in), over
+ * bills of every posting month: as the top bar's period it would narrow them by posting month instead. There it
+ * stays the tab's own filter, a chip of the page. */
+function ownPeriodPage(page: string, params: URLSearchParams) {
+  if (page !== "claims") return false;
+  const tab = (params.get("tab") ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const group = params.get("group") ?? "";
+  return !tab || tab === "ready" || tab.startsWith("missed") || (tab === "unclaimed" && group !== "stuck" && !group.startsWith("step:"));
+}
 
 export default function GstLayout() {
   const boot = useLoad(getBoot, "boot");
@@ -142,7 +154,32 @@ export default function GstLayout() {
     const value = params.get(key);
     return isPeriod(value) ? value : undefined;
   };
-  const range: Range = { from: period("from"), to: period("to") };
+  // The page's path after /gst: "" for the Dashboard.
+  const pageKey = pathname.replace(/^\/gst\/?/, "").replace(/\/$/, "");
+  // A page opened or a link followed with `period` (and `quarter=1`): that month (or quarter) is the top bar's period,
+  // written as `from` – `to` in place of it. A page writing its own `period` in place (the GSTR-3B period it opens, a
+  // step's quarter on Month close) is not a link: it keeps it, and the top bar does not move.
+  const location = useLocation();
+  const navigation = useNavigationType();
+  const seenPath = useRef<string | null>(null);
+  const own = period("period");
+  const opened = navigation !== "REPLACE" || seenPath.current !== pathname;
+  const linked: Range | null = own && opened && !ownPeriodPage(pageKey, params)
+    ? { from: params.get("quarter") === "1" ? quarter(own).from : own, to: own } : null;
+  const range: Range = linked ?? { from: period("from"), to: period("to") };
+  // After the router listens (a passive effect: the router subscribes in a layout effect, after its children's).
+  useEffect(() => {
+    seenPath.current = pathname;
+    if (!linked) return;
+    setParams((p) => {
+      const next = new URLSearchParams(p);
+      next.delete("period");
+      next.delete("quarter");
+      next.set("from", linked.from!);
+      next.set("to", linked.to!);
+      return next;
+    }, { replace: true });
+  }, [location.key]);
 
   const navigate = useNavigate();
   const update = (values: Record<string, string | undefined>) => {
@@ -185,8 +222,6 @@ export default function GstLayout() {
     return q.toString() ? `${path}?${q}` : path;
   };
 
-  // The page's path after /gst: "" for the Dashboard.
-  const pageKey = pathname.replace(/^\/gst\/?/, "").replace(/\/$/, "");
   const chosen = boot.data?.gstins.find((g) => g.gstin === gstin);
   // An ISD registration picked on a page that has nothing for it: its ISD page opens instead.
   const setGstin = (g: string) => {
@@ -194,7 +229,9 @@ export default function GstLayout() {
     if (isd && !ISD_PAGES.has(pageKey)) navigate(link("/gst/isd", { gstin: g, period: undefined }));
     else update({ gstin: g });
   };
-  const setRange = (r: Range) => update({ from: r.from, to: r.to });
+  // The top bar's period is every page's: a link's own period (such as Claims's "ready for") gives way to it, so the
+  // two never disagree.
+  const setRange = (r: Range) => update({ from: r.from, to: r.to, period: undefined, quarter: undefined });
   const shell: GstShell = {
     boot: boot.data, bootError: boot.error, gstin, setGstin, range, setRange, month: range.to, query, link, to, version, refresh,
     notify: setNotice, openBill: setBill, home, openHelp: (key) => setHelp({ key: key ?? null }), calendar,
