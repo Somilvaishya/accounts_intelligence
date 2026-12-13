@@ -1340,6 +1340,49 @@ def compare_documents(ask):
 	return compare.figure(ask)
 
 
+# ── classification and branch transfers (gst/classify.py) ───────────────────
+
+
+@figure("compare.type", "Compare: by type", BOOKS, gstins="return", company=True)
+def compare_type(ask):
+	"""One type of Compare's "By type" (kind, type, side, supplier in extra): classify.figure."""
+	from accounts_intelligence.gst import classify
+
+	return classify.figure(ask)
+
+
+@figure("branch.sent", "Branch transfers: sent", BOOKS, gstins="any", period="month")
+def branch_sent(ask):
+	"""The sender's sales invoices to the receiver (receiver in extra) of the month."""
+	from accounts_intelligence.gst import classify
+
+	return classify.branch_figure(ask, "sent")
+
+
+@figure("branch.booked", "Branch transfers: booked", BOOKS, gstins="any", period="month")
+def branch_booked(ask):
+	"""The receiver's purchase invoices from the sender (receiver in extra) of the month."""
+	from accounts_intelligence.gst import classify
+
+	return classify.branch_figure(ask, "booked")
+
+
+@figure("branch.difference", "Branch transfers: difference", BOOKS, gstins="any", period="month")
+def branch_difference(ask):
+	"""Sent less booked of the month, by the documents that make it."""
+	from accounts_intelligence.gst import classify
+
+	return classify.branch_figure(ask, "difference")
+
+
+@figure("branch.line", "Branch transfers: a line of the difference", BOOKS, gstins="any", period="month")
+def branch_line(ask):
+	"""One line of the difference (line in extra)."""
+	from accounts_intelligence.gst import classify
+
+	return classify.branch_figure(ask, "line")
+
+
 @figure("recon.line", "Reconciliation statement", BOOKS)
 def recon_line(ask):
 	"""A reconciliation statement's start, end or line (statement, line in extra): recon.figure."""

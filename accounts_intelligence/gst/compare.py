@@ -27,7 +27,8 @@ kind "reversals"  the Reversals page's rows (Rules 37, 37A, 42 / 43, 17(5)) due 
                   37A: 4(B)(2), reclaimable); states warning, due, draft, booked, reclaim_due, reclaimed.
 view "gaps" hides rows whose tone is ok; filters supplier (GSTIN or name contains), status (a status, an IMS status as
 ims_accepted / ims_pending / ims_not_decided, comma-separated), head, min_gap, apply_suggested; presets (PRESETS);
-group_by "supplier" one row per party. Rows are capped at CAP (truncated), counts are of every row.
+group_by "supplier" one row per party; "type" (purchases, sales) the period's books by type (gst/classify.py).
+Rows are capped at CAP (truncated), counts are of every row.
 scope (purchases) "period": the return period's grid (above); "open": what is still open up to the period, from the GST
 start period (Home's one scope: its buckets and Needs you) — a bill not claimed yet, a supplier document with no bill
 not Rejected in IMS, or an IMS document to decide (to_decide). Reversals are always open up to the period (due, draft,
@@ -1037,8 +1038,8 @@ def compare(kind: str, gstin: str | None = None, period: str | None = None, view
 	view = view or "gaps"
 	if view not in VIEWS:
 		frappe.throw(_("{0} is not a view: gaps or all.").format(view))
-	if group_by not in (None, "", "supplier", "party"):
-		frappe.throw(_("{0} is not a grouping: supplier.").format(group_by))
+	if group_by not in (None, "", "supplier", "party", "type"):
+		frappe.throw(_("{0} is not a grouping: supplier or type.").format(group_by))
 	period = period or default_period()
 	if not periods.is_valid(period):
 		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
@@ -1115,6 +1116,10 @@ def _contact_emails(contacts) -> dict[str, str]:
 								  fields=["parent", "email_id"], order_by="is_primary desc, idx asc"):  # fmt: skip
 			if row.email_id and row.parent not in found:
 				found[row.parent] = row.email_id
+	if group_by == "type":  # round 6: the period's books by type (gst/classify.py); the other filters do not apply
+		from accounts_intelligence.gst import classify
+
+		return classify.by_type(kind, gstin, period, supplier)
 	return found
 
 

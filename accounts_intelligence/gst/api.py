@@ -1147,3 +1147,19 @@ def case_save(values: str | dict) -> dict:
 		doc.set("payments", [{k: r.get(k) for k in register.PAYMENT_FIELDS} for r in rows])
 	doc.save()
 	return next(r for r in register.rows_of([doc.gstin]) if r["name"] == doc.name)
+
+
+# ── classification: branch transfers (round 6, gst/classify.py) ─────────────
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def branch_transfers(period: str, gstin: str | None = None) -> dict:
+	"""Per pair of the company's GSTINs, what the sender invoiced the receiver in the month against what the receiver
+	booked: sent, booked, difference and the lines that explain it, each drillable (gst/classify.py)."""
+	require(VIEW_ROLES)
+	_gstin_arg(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst import classify
+
+	return classify.branch_transfers(period, gstin or None)
