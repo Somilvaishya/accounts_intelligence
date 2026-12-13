@@ -1,5 +1,6 @@
 """Tests for portal pulls through India Compliance's functions (all mocked: no GSTN call is ever made)."""
 
+import copy
 from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
@@ -51,6 +52,7 @@ class PullCase(GSTTestCase):
 			"pr_reco": stack.enter_context(patch.object(pull, "_reconcile_2b")),
 			"api3b": stack.enter_context(patch(f"{RETURNS}.GSTR3bAPI")),
 			"api2b": stack.enter_context(patch(f"{RETURNS}.GSTR2bAPI")),
+			"api1": stack.enter_context(patch(f"{RETURNS}.GSTR1API")),
 		}
 		m["api3b"].return_value.get_data.return_value = retsum_data or retsum(oth=(0, 0, 0, 0))
 		return stack, m
@@ -366,11 +368,13 @@ class TestPullGSTR1(PullCase):
 				if period in gone:
 					os.remove(file.get_full_path())
 
-	def run_pull(self, enabled=True, download=None):
+	def run_pull(self, enabled=True, download=None, supeco=None):
+		"""supeco: what GSTN answers to GSTR1API.get_gstr_1_data("SUPECO", …) (recorded / fake responses only)."""
 		from accounts_intelligence.gst.sales import gstr1
 
-		stack, _m = self.mocks()
+		stack, m = self.mocks()
 		download = download or MagicMock()
+		m["api1"].return_value.get_gstr_1_data.return_value = supeco if supeco is not None else frappe._dict()
 		with (
 			stack,
 			patch(DOWNLOAD, download),
@@ -378,6 +382,7 @@ class TestPullGSTR1(PullCase):
 			patch.object(gstr1, "compute") as compute,
 		):
 			result = pull.pull(COMPANY_GSTIN, today="2026-12-20")
+		self.api1 = m["api1"]
 		return result, download, compute
 
 	def test_setting_off_never_downloads(self):
@@ -431,3 +436,100 @@ class TestPullGSTR1(PullCase):
 		from accounts_intelligence.gst.sales import gstr1
 
 		self.assertTrue(frappe.db.get_value(gstr1.DOCTYPE, gstr1.name_of(COMPANY_GSTIN, "092026"), "last_fetch"))
+
+
+class TestPullTable14(PullCase):
+	"""P1-3: India Compliance's download of a filed GSTR-1 never fetches SUPECO (Table 14). The pull asks GSTN for it
+	through India Compliance's GSTR1API (get_gstr_1_data "SUPECO"), maps it with India Compliance's own mapper and adds
+	it to the filed data India Compliance keeps, where the GSTR-1 tables read it. Fake responses only."""
+
+	SUPECO = frappe._dict({"supeco": {"clttx": [{"etin": "24AAACI1681G1ZY", "suppval": 100, "igst": 0, "cgst": 9,
+												 "sgst": 9, "cess": 0}]}})  # fmt: skip
+
+	filed = TestPullGSTR1.filed
+	run_pull = TestPullGSTR1.run_pull
+
+	def setUp(self):
+		super().setUp()
+		frappe.db.set_single_value(gst.SETTINGS, "gst_download_gstr1", 1)
+		self.session()
+
+	def attach(self, log, data):
+		log.update_json_for("filed", data)
+		for name in frappe.get_all("File", filters={"attached_to_name": log.name, "attached_to_field": "filed"}, pluck="name"):
+			self.addCleanup(frappe.delete_doc, "File", name, force=True, ignore_permissions=True)
+
+	def downloaded(self, data):
+		"""India Compliance's download (mocked): attaches data as the filed return."""
+		return MagicMock(side_effect=lambda log: self.attach(log, copy.deepcopy(data)))
+
+	def filed_json(self, period="102026"):
+		from accounts_intelligence.gst.sales import gstr1
+
+		return gstr1.attached_json(gstr1.log_name(COMPANY_GSTIN, period))
+
+	def as_ic_downloads(self, records=1):
+		from accounts_intelligence.tests.test_gst_gstr1_tables import SUPECOM_52, retsum_line
+
+		return {"B2B Regular": {"S-1": {"document_number": "S-1", "total_taxable_value": 10}},
+				"summary": {SUPECOM_52: retsum_line(SUPECOM_52, 100 if records else 0, 9 if records else 0,
+													9 if records else 0, count=records)}}  # fmt: skip
+
+	def test_fetched_with_the_filed_return_and_kept_with_it(self):
+		from accounts_intelligence.gst.sales import tables
+		from accounts_intelligence.tests.test_gst_gstr1_tables import ECO, SUPECOM_9_5, SUPECOM_52
+
+		self.filed("102026")
+		result, _download, compute = self.run_pull(download=self.downloaded(self.as_ic_downloads()), supeco=self.SUPECO)
+		self.api1.return_value.get_gstr_1_data.assert_called_once_with("SUPECO", "102026")
+		data = self.filed_json()
+		self.assertEqual(data["B2B Regular"]["S-1"]["total_taxable_value"], 10)  # the rest as India Compliance keeps it
+		self.assertEqual(data[SUPECOM_52][ECO]["total_taxable_value"], 100)
+		self.assertEqual(data[SUPECOM_52][ECO]["ecommerce_gstin"], ECO)
+		self.assertEqual(data[SUPECOM_9_5], {})  # fetched: nothing under 9(5)
+		self.assertEqual({tables.table14_basis(data, s) for s in tables.TABLE_14.values()}, {tables.DOCUMENTS})
+		self.assertIn("gstr1 102026", result["done"])
+		compute.assert_called_once_with(COMPANY_GSTIN, "102026")
+
+	def test_no_documents_at_gstn_is_a_nil_table_14(self):
+		from accounts_intelligence.gst.sales import tables
+
+		self.filed("102026")
+		self.run_pull(download=self.downloaded(self.as_ic_downloads()), supeco=frappe._dict(error_type="no_docs_found"))
+		data = self.filed_json()
+		self.assertEqual([data.get(s) for s in tables.TABLE_14.values()], [{}, {}])
+
+	def test_queued_at_gstn_is_not_known_and_asked_again_the_next_day(self):
+		from accounts_intelligence.gst.sales import tables
+
+		self.filed("102026")
+		result, *_ = self.run_pull(download=self.downloaded(self.as_ic_downloads()),
+								   supeco=frappe._dict(token="REQ1", est=5))  # fmt: skip
+		self.assertIn("queued", result["errors"]["gstr1 102026"])
+		self.assertEqual(tables.unknown_table14(self.filed_json()), list(tables.TABLE_14.values()))
+
+	def test_a_table_14_already_known_is_not_asked_for(self):
+		data = self.as_ic_downloads(records=0)  # the return's summary: nothing in Table 14(a)
+		data["Liable to pay tax u/s 9(5)"] = {}
+		self.filed("102026")
+		self.run_pull(download=self.downloaded(data), supeco=self.SUPECO)
+		self.api1.return_value.get_gstr_1_data.assert_not_called()
+
+	def test_a_period_downloaded_before_gets_its_table_14_once_a_day(self):
+		"""Every filed GSTR-1 India Compliance downloaded so far has no Table 14: a period whose record has a Table 14
+		line not known per operator is asked for SUPECO alone (not downloaded again), then not for a day."""
+		from accounts_intelligence.gst.sales import gstr1
+		from accounts_intelligence.tests.test_gst_gstr1_tables import ECO, SUPECOM_52
+
+		self.filed("102026")
+		self.attach(frappe.get_doc("GST Return Log", gstr1.log_name(COMPANY_GSTIN, "102026")), self.as_ic_downloads())
+		frappe.get_doc({"doctype": gstr1.DOCTYPE, "gstin": COMPANY_GSTIN, "return_type": gstr1.RETURN_TYPE,
+						"period": "102026", "filed": "{}",
+						"tables": frappe.as_json([{"key": "14-52", "filed_basis": "total"}])}).insert(ignore_permissions=True)  # fmt: skip
+		result, download, compute = self.run_pull(supeco=self.SUPECO)
+		download.assert_not_called()
+		self.assertIn("gstr1 table 14 102026", result["done"])
+		self.assertEqual(self.filed_json()[SUPECOM_52][ECO]["total_taxable_value"], 100)
+		compute.assert_called_once_with(COMPANY_GSTIN, "102026")
+		self.run_pull(supeco=self.SUPECO)
+		self.api1.return_value.get_gstr_1_data.assert_not_called()  # tried in the last day
