@@ -244,6 +244,21 @@ class TestRoleDrill(RoleStatementCase):
 			self.assertEqual(made, value, key)
 		return result
 
+	def test_the_cash_drawer_names_a_negative_liability_set_off(self):
+		"""6.1 paid 10 / 10 in cash on a liability of 50 / 50 with 30 / 30 of credit: the other 10 / 10 is a negative
+		liability of earlier periods set off; the drawer names it as a bridge, never "not explained"."""
+		m = self.map()
+		self.october(cash=(0, 10, 10, 0))
+		self.standard_books(m, cash=10)
+		[row] = roles.build(COMPANY_GSTIN)["rows"]
+		payable = next(line for line in row["lines"] if line["key"] == roles.PAYABLE)
+		result = self.adds_up(payable["drill"]["expected"], payable, "expected")
+		labels = [line["label"] for line in result["reconcile"]]
+		self.assertTrue(any("negative liability" in label.lower() for label in labels), labels)
+		set_off = next(line for line in result["reconcile"] if "negative liability" in line["label"].lower())
+		self.assertEqual((set_off["kind"], set_off["heads"]["cgst"], set_off["heads"]["sgst"]), ("bridge", -10, -10))
+		self.assertNotIn(breakup.UNTRACED, labels)
+
 	def test_every_figure_drills_and_adds_up(self):
 		m = self.map()
 		self.october()

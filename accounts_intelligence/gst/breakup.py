@@ -955,6 +955,12 @@ def role_payable(ask):
 			 f"{NOT_EXPLAINED}", plus(other, books, -1), kind=DIFFERENCE),
 		line(f"Paid with credit (6.1: {_application(payment['itc'])})", by_credit, -1, kind=BRIDGE),
 	]  # fmt: skip
+	# A month that sets a negative liability of earlier periods off against its tax pays less cash than the liability
+	# less the credit used: that part is named, never left "not traced".
+	set_off = {h: flt(flt(other[h]) - flt(by_credit[h]) - flt(total.get(h)), 2) for h in HEADS}
+	if any(abs(v) >= 0.005 for v in set_off.values()):
+		lines.append(line("Negative liability of earlier periods set off in 6.1 (the liability less the credit used, "
+						  "less the tax paid in cash)", set_off, -1, kind=BRIDGE))  # fmt: skip
 	return {"total": total, "rows": docs, "reconcile": lines,
 			"title": f"6.1 tax paid in cash of {ask.gstin}, GSTR-3B {ask.period}"}  # fmt: skip
 
@@ -2215,18 +2221,14 @@ def tdstcs_portal_rows(gstin, period, kind) -> list:
 
 
 def tdstcs_books_rows(gstin, period, kind, sign=1) -> tuple[list, bool]:
-	"""(rows, by head) of the debits in the month to the kind's receivable accounts: per head when every account names
-	its head, else the amount alone (in the value column)."""
+	"""(rows, by head) of the kind's receivable entries of the GSTIN in the month, exactly as its books figure sums them
+	(tdstcs.books_rows: net of credits, entries with no GSTIN attributed where the data tells it, no opening entry):
+	per head when every account names its head, else the amount alone (in the value column)."""
 	from accounts_intelligence.gst.other import tdstcs
 
-	own = tdstcs.accounts().get(kind) or {}
-	if not own:
+	if not tdstcs.accounts().get(kind):
 		frappe.throw(_("No {0} receivable account is set in Accounts Intelligence Settings.").format(kind))
-	by_head = all(own.values())
-	accounts = own if by_head else dict.fromkeys(own)
-	start, end = periods.to_date(period), getdate(get_last_day(periods.to_date(period)))
-	return gl_rows(gst.site_company(), gstin, accounts, start, end, f"{kind} receivable debited", sign=sign,
-				   field="debit"), by_head  # fmt: skip
+	return tdstcs.books_rows(gstin, period, kind, sign)
 
 
 @figure("tdstcs.portal", "TDS / TCS credit on the portal", PORTAL, gstins="any", period="month")

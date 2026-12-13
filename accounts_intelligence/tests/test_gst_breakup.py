@@ -25,7 +25,7 @@ from accounts_intelligence.tests.test_gst_annual import FY, GSTR1, CreditCase, S
 from accounts_intelligence.tests.test_gst_gstr1 import GSTR1TestCase
 from accounts_intelligence.tests.test_gst_jobwork import JobworkCase
 from accounts_intelligence.tests.test_gst_suppliers import SupplierCase
-from accounts_intelligence.tests.test_gst_tdstcs import MAY, OPERATOR, SUPECOM_52, TdsTcsCase
+from accounts_intelligence.tests.test_gst_tdstcs import MAY, OPERATOR, SUPECOM_52, TdsTcsCase, account
 
 OCT, NOV = "102026", "112026"
 
@@ -762,6 +762,27 @@ class TestTdsTcsBreakup(Checks, TdsTcsCase):
 										 shown=operator["credit"] + 1)["adds_up"])  # fmt: skip
 		self.assertEqual({tds["drill"]["portal"]["extra"], open_drill(tds["drill"]["portal"])["title"]},
 						 {"kind=TDS", "TDS credit on the portal (GSTR-2A)"})  # fmt: skip
+
+	def test_books_net_attributed_and_without_openings_add_up(self):
+		"""The receivable's books are net of its credits, take entries booked with no GSTIN where the data tells it and
+		leave opening entries out (tdstcs.books_rows): the books and difference drawers list exactly those."""
+		self.set_account("TDS", "GST TDS Receivable")
+		self.credit()
+		self.log(MAY, "2026-08-02 10:00:00")
+		self.book({"GST TDS Receivable": 250})
+		cash = frappe.get_cached_value("Company", COMPANY, "default_cash_account")
+		self.book_plain([(cash, 50, 0, {}), (account("GST TDS Receivable"), 0, 50, {})], "2026-05-22",
+						company_gstin=COMPANY_GSTIN)  # fmt: skip
+		self.book_plain([(account("GST TDS Receivable"), 300, 0, {}), ("Temporary Opening - _TIRC", 0, 300, {})],
+						"2026-05-02", is_opening="Yes", company_gstin=COMPANY_GSTIN)  # fmt: skip
+		invoice = self.sale(posting_date="2026-05-10")
+		self.book_plain([(account("GST TDS Receivable"), 2, 0, {}),
+						 (invoice.debit_to, 0, 2, {"party_type": "Customer", "party": invoice.customer,
+												   "reference_type": "Sales Invoice", "reference_name": invoice.name})])  # fmt: skip
+		[row] = [r for r in api.tdstcs(COMPANY_GSTIN, MAY)["rows"] if r["kind"] == "TDS"]
+		self.assertEqual(row["total"], {"portal": 200, "books": 202, "difference": -2})
+		self.adds_up(open_drill(row["drill"]["books"]), {"taxable": 202})
+		self.adds_up(open_drill(row["drill"]["difference"]), {"taxable": -2})
 
 	def test_table_14a_and_gstr_8_figures_add_up(self):
 		"""T3's figures: Table 14(a) in the books (the operator's invoices), as filed (the filed return's line), the
