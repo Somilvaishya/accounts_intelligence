@@ -382,6 +382,58 @@ class TestTable14(TdsTcsCase):
 		self.assertEqual((item["period"], item["severity"]), ("062026", "amber"))
 
 
+class TestHomeRow(TdsTcsCase):
+	"""Home's compare row "tdstcs" (books receivable · GSTR-2A credit), only when the company has TDS / TCS in the
+	period; T1–T3 reach Needs you as other issues do."""
+
+	def home(self, period=MAY):
+		from accounts_intelligence.gst import home
+
+		return home.home(COMPANY_GSTIN, period)
+
+	def opened(self, row, side):
+		from accounts_intelligence.gst import breakup
+
+		entry = row["drill"][side]
+		return breakup.breakup(entry["figure"], entry["gstin"], entry["period"], extra=entry.get("extra"), shown=row[side])
+
+	def test_no_row_without_tds_or_tcs(self):
+		self.assertNotIn("tdstcs", [r["key"] for r in self.home()["compare"]])
+
+	def test_books_receivable_against_gstr_2a_credit(self):
+		self.set_account("TDS", "GST TDS CGST Receivable", "CGST")
+		self.set_account("TDS", "GST TDS SGST Receivable", "SGST")
+		self.credit()
+		self.log(MAY, "2026-06-20 10:00:00")
+		self.book({"GST TDS CGST Receivable": 100, "GST TDS SGST Receivable": 60})
+		result = self.home()
+		self.assertEqual([r["key"] for r in result["compare"]], ["purchases", "sales", "gstr3b", "ledger", "tdstcs", "reversals"])
+		row = next(r for r in result["compare"] if r["key"] == "tdstcs")
+		self.assertEqual((row["label"], row["erp"], row["portal"], row["ims"], row["gap"], row["state"]),
+						 ("TDS / TCS credit", 160, 200, None, -40, "gap"))  # fmt: skip
+		self.assertEqual(row["link"], {"page": "tdstcs", "params": {"gstin": COMPANY_GSTIN, "period": MAY}})
+		for side in ("erp", "portal"):
+			drawer = self.opened(row, side)
+			self.assertTrue(drawer["adds_up"], drawer["reconcile"])
+			self.assertEqual(sum(drawer["total"].values()), row[side])
+		[need] = [n for n in result["needs_you"] if n["key"] == "issues"]
+		self.assertIn("T1", need["detail"])
+
+	def test_one_account_for_every_head_and_a_side_not_known(self):
+		self.set_account("TCS", "GST TCS Receivable")
+		self.credit("TCS", party=OPERATOR, cgst=1, sgst=1)
+		self.book({"GST TCS Receivable": 2})
+		row = next(r for r in self.home()["compare"] if r["key"] == "tdstcs")
+		self.assertEqual((row["erp"], row["portal"], row["gap"], row["state"]), (2, None, None, "unknown"))
+		self.assertIn("GSTR-2A", row["note"])
+		self.assertNotIn("portal", row["drill"])
+		drawer = self.opened(row, "erp")
+		self.assertTrue(drawer["adds_up"], drawer["reconcile"])
+		self.log(MAY, "2026-06-20 10:00:00")
+		row = next(r for r in self.home()["compare"] if r["key"] == "tdstcs")
+		self.assertEqual((row["erp"], row["portal"], row["state"]), (2, 2, "ok"))
+
+
 class TestBackInGst(TdsTcsCase):
 	"""2026-12-13: TDS / TCS is back in every registry it left on 2026-12-12 (test_gst_no_tdstcs, gone), and the patch
 	that removed it does nothing now."""
