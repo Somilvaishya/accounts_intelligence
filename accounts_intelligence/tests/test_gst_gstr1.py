@@ -421,15 +421,26 @@ class TestGSTR1Issues(GSTR1TestCase):
 		self.assertEqual(found[0]["period"], PERIOD)
 		self.assertEqual(found[0]["amounts"]["cgst"], 9)
 
+	def _version(self, invoice, docstatus, when):
+		"""Frappe's Version row of the invoice's docstatus change to docstatus (submit 1, cancel 2) made at when, as a
+		site writes it (Frappe writes none while tests run: Document._save ignore_version = frappe.in_test)."""
+		data = {"changed": [["posting_time", "10:00:00", "10:00:01"], ["docstatus", docstatus - 1, docstatus]]}
+		version = frappe.get_doc(
+			{"doctype": "Version", "ref_doctype": "Sales Invoice", "docname": invoice.name,
+			 "data": frappe.as_json(data, indent=None, separators=(",", ":"))}
+		).insert(ignore_permissions=True)  # fmt: skip
+		frappe.db.sql("update `tabVersion` set creation = %s where name = %s", (when, version.name))
+
 	def test_s2_draft_made_before_filing_and_submitted_after(self):
-		"""Final review M7 3: what counts is when the invoice was submitted (its first GL Entry), not when its
-		draft was made."""
+		"""Final review M7 3: what counts is when the invoice was submitted (round 6: its Version row of the submit),
+		not when its draft was made."""
 		from frappe.utils import add_to_date, now_datetime
 
 		self.gstr1_log(data={}, filing_date=add_days(getdate(), -1))
 		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)  # the sales block refuses it while on
 		late = self.sale()  # submitted today, after November's filing date
 		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 1)
+		self._version(late, 1, now_datetime())
 		drafted = add_to_date(now_datetime(), days=-3)  # the draft was made before the filing
 		frappe.db.sql("update `tabSales Invoice` set creation = %s where name = %s", (drafted, late.name))
 		self.assertEqual([i["reference_name"] for i in self.items("S2")], [late.name])
@@ -443,7 +454,43 @@ class TestGSTR1Issues(GSTR1TestCase):
 		with patch("frappe.enqueue"):
 			frappe.get_doc("Sales Invoice", invoice.name).cancel()
 		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 1)
+		# with no Version row of the cancel, its last change says when
 		self.assertEqual([i["reference_name"] for i in self.items("S2")], [invoice.name])
+		from frappe.utils import now_datetime
+
+		self._version(invoice, 2, now_datetime())
+		self.assertEqual([i["reference_name"] for i in self.items("S2")], [invoice.name])
+
+	def test_s2_not_for_entries_reposted_after_filing(self):
+		"""Round 6, G8 noise: a repost (Repost Item Valuation, Repost Accounting Ledger) makes an invoice's GL Entries
+		again; an invoice submitted before the filing is not "made after" it because its ledger was rebuilt later."""
+		from frappe.utils import add_to_date, now_datetime
+
+		self.gstr1_log(data={}, filing_date=add_days(getdate(), -1))
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 0)
+		invoice = self.sale()
+		frappe.db.set_single_value(gst.SETTINGS, "gst_enabled", 1)
+		before = add_to_date(now_datetime(), days=-3)  # made and submitted before the filing
+		frappe.db.sql("update `tabSales Invoice` set creation = %s where name = %s", (before, invoice.name))
+		self._version(invoice, 1, before)
+		# its GL Entries were made today (the repost), after the filing date; its row was touched today too
+		self.assertEqual(self.items("S2"), [])
+
+	def test_s2_not_for_payment_or_other_bumps_after_filing(self):
+		"""Round 6, G8 noise: a cancelled invoice whose row is touched after the filing (payment status, outstanding,
+		a custom field) was not cancelled after it."""
+		from frappe.utils import add_to_date, now_datetime
+
+		invoice = self.sale()
+		with patch("frappe.enqueue"):
+			frappe.get_doc("Sales Invoice", invoice.name).cancel()
+		before = add_to_date(now_datetime(), days=-3)  # made and cancelled before the filing
+		frappe.db.sql("update `tabSales Invoice` set creation = %s where name = %s", (before, invoice.name))
+		self._version(invoice, 1, before)
+		self._version(invoice, 2, before)
+		self.gstr1_log(data={}, filing_date=add_days(getdate(), -1))
+		frappe.db.sql("update `tabSales Invoice` set modified = %s where name = %s", (now_datetime(), invoice.name))
+		self.assertEqual(self.items("S2"), [])
 
 	def test_s4_overdue_and_filed_late(self):
 		returns_checked("2026-12-12 02:00:00")
