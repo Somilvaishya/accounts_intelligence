@@ -138,12 +138,15 @@ def issues(gstin: str | None = None) -> list[dict]:
 					reference,
 				))  # fmt: skip
 		four = (gstr3b.filed_tables(*_filed_inputs(g, period)) or {}).get("4")
-		gstr2b = _gstr2b_itc(g, period) if four is not None else None
-		if gstr2b is None:
+		if four is None:
 			continue
 		availed = zero()
 		for row_3b in ("IMPG", "ISD", "OTH"):
 			add(availed, four["4A"][row_3b])
+		# the excess is never more than what was availed: below the amber line, GSTR-2B need not be read
+		gstr2b = _gstr2b_itc(g, period) if _total(availed) >= THRESHOLDS["amount"] * NEAR else None
+		if gstr2b is None:
+			continue
 		heads = {h: flt(flt(availed[h]) - flt(gstr2b[h]), 2) for h in HEADS}
 		excess, base = _total(heads), _total(gstr2b)
 		tone = judge(excess, base)

@@ -469,8 +469,8 @@ def _ecrs_before(gstin: str, period: str, data: dict) -> tuple[dict | None, str]
 	of those returns cannot be read. An opening balance reported on the portal before the start period is not here."""
 	memo = data.setdefault("ecrs", {})
 	if gstin not in memo:
-		running, found = zero(), {}
-		for p in return_periods(gstin):
+		running, found, wanted = zero(), {}, return_periods(gstin)
+		for p in wanted:
 			found[p] = None if running is None else dict(running)
 			if running is None or not periods.is_filed(gstin, p):
 				continue
@@ -480,11 +480,12 @@ def _ecrs_before(gstin: str, period: str, data: dict) -> tuple[dict | None, str]
 				continue
 			add(running, four["4B"]["OTH"])
 			add(running, four["4D"]["RUL"], -1)
-		memo[gstin] = found
-	start = periods.month_label(return_periods(gstin)[0]) if return_periods(gstin) else ""
-	basis = (f"Rebuilt from the GSTR-3B returns filed from {start}: 4(B)(2) less 4(D)(1). An ECRS opening balance "
-			 "reported on the portal before then is not here (GSTN's ECRS statement is not fetched).")  # fmt: skip
-	return memo[gstin].get(period), basis
+		start = periods.month_label(wanted[0]) if wanted else ""
+		basis = (f"Rebuilt from the GSTR-3B returns filed from {start}: 4(B)(2) less 4(D)(1). An ECRS opening balance "
+				 "reported on the portal before then is not here (GSTN's ECRS statement is not fetched).")  # fmt: skip
+		memo[gstin] = (found, basis)
+	found, basis = memo[gstin]
+	return found.get(period), basis
 
 
 def _fresh(record):
