@@ -26,13 +26,20 @@ def add(target: dict, values: dict | None, sign: int = 1) -> dict:
 
 
 def touches_gst(doc) -> bool:
-	"""The journal entry has a row on any GST account of its company (India Compliance's get_all_gst_accounts): the one
-	test of the lock block (block.py) and of the stale books (gstr3b.mark_stale)."""
+	"""The journal entry has a row on any GST account of its company (India Compliance's get_all_gst_accounts), or on a
+	GSTIN's electronic credit ledger, unclaimed ITC or tax payable account (Accounts Intelligence Settings: the books'
+	ITC and set-off, audit P1-4): the one test of the lock block (block.py) and of the stale books (gstr3b.mark_stale)."""
 	if not doc.get("company"):
 		return False
 	from india_compliance.gst_india.utils import get_all_gst_accounts
 
+	from accounts_intelligence.gst import account_roles
+
 	accounts = set(get_all_gst_accounts(doc.company))
+	accounts |= {
+		r.account for r in account_roles.rows()
+		if r.role in (account_roles.CREDIT_LEDGER, account_roles.UNCLAIMED, account_roles.TAX_PAYABLE)
+	}  # fmt: skip
 	return any(row.get("account") in accounts for row in doc.get("accounts") or [])
 
 

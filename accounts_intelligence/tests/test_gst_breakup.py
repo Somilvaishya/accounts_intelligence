@@ -158,11 +158,42 @@ class TestLedgerBreakup(BreakupCase):
 		self.assertEqual(names[bill.name]["cgst"], 9)
 		self.assertEqual(names[unclaimed.name]["cgst"], -9)  # posted, not claimed: the ledger does not have it yet
 		self.assertIn("not claimed", names[unclaimed.name]["note"])
-		self.assertTrue(result["reconcile"][0]["label"].startswith("Input accounts' balance carried from before 01 Oct 2026"))
+		self.assertTrue(result["reconcile"][0]["label"].startswith("ITC accounts' balance carried from before 01 Oct 2026"))
 		self.assertEqual(result["reconcile"][0]["kind"], "bridge")
 		# the bill's Input GL row and its not-claimed row: one document twice, each with a key of its own
 		keys = sorted(r["key"] for r in result["rows"] if r["name"] == unclaimed.name)
 		self.assertEqual(keys, [f"Purchase Invoice|{unclaimed.name}|gl|1", f"Purchase Invoice|{unclaimed.name}|not-claimed|1"])
+		self.assertTrue(result["adds_up"])
+
+	def test_books_input_with_the_credit_ledger_and_unclaimed_accounts(self):
+		"""P1-4: the books input's documents include the GSTIN's credit ledger and unclaimed accounts: a move from Input
+		into them nets to nil, the set-off from the credit ledger account on the filing day takes the credit out."""
+		from accounts_intelligence.gst import account_roles
+		from accounts_intelligence.tests.test_gst_account_roles import ecl_rows, map_roles
+
+		bill = self.claimed()
+		map_roles(*ecl_rows())
+		self.addCleanup(frappe.db.delete, account_roles.DOCTYPE)
+		ecl = {h: a for a, h in account_roles.itc_accounts(COMPANY_GSTIN).items()}
+		inputs = {h: a for a, h in ledger.accounts(COMPANY, "Input").items()}
+		outputs = {h: a for a, h in ledger.accounts(COMPANY, "Output").items()}
+
+		def journal(day, rows):
+			return frappe.get_doc(
+				{"doctype": "Journal Entry", "company": COMPANY, "company_gstin": COMPANY_GSTIN, "posting_date": day,
+				 "accounts": [{"account": a, "debit_in_account_currency": d, "credit_in_account_currency": c}
+							  for a, d, c in rows]}
+			).submit()  # fmt: skip
+
+		move = journal("2026-10-31", [(ecl["cgst"], 9, 0), (inputs["cgst"], 0, 9)])
+		setoff = journal("2026-11-20", [(outputs["cgst"], 4, 0), (ecl["cgst"], 0, 4)])
+		self.file_3b(OCT, filing_date="2026-11-20")  # filed (and locked) after the entries
+		self.store(filed(oth=(0, 9, 9, 0)), OCT)
+		row = self.ledger_row()
+		self.assertEqual(row["books_input"]["cgst"], 5)
+		result = self.adds_up(open_drill(row["drill"]["books_input"]), row["books_input"])
+		names = {r["name"]: r for r in result["rows"]}
+		self.assertEqual((names[bill.name]["cgst"], names[move.name]["cgst"], names[setoff.name]["cgst"]), (9, 0, -4))
 		self.assertTrue(result["adds_up"])
 
 	def test_closing_is_the_opening_and_each_return(self):

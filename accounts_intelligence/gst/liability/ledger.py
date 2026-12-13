@@ -9,16 +9,19 @@ return in period order (a return not filed does not move the ledger):
 An opening not entered is not zero: no closing at all until it is (D12, missing.py). A return whose 4(C) or 6.1
 cannot be read has no in / used, and no closing from it on: never zero.
 
-Books, per head, of the GL entries of India Compliance's Input (credit) and Output (liability) accounts carrying
-the GSTIN (GL Entry company_gstin), up to the period's end; the set-off of a period is often booked after its end,
-on the day its return is filed, so journal entries that set it off (debit an Output account and credit an Input
-account, or pay output tax) dated after the period's end and up to its filing date count as the period's:
-	books input        Input balance (debit - credit), less the ITC of the bills posted by the period's end that no
+Books, per head, of the GL entries carrying the GSTIN (GL Entry company_gstin) up to the period's end, on its ITC
+accounts (itc_accounts: India Compliance's Input accounts with the GSTIN's electronic credit ledger and unclaimed ITC
+accounts of Accounts Intelligence Settings, so a move between them changes nothing, audit P1-4) and India
+Compliance's Output (liability) accounts; the set-off of a period is often booked after its end, on the day its return
+is filed, so journal entries that set it off (debit an Output account, or the GSTIN's tax payable account, and credit
+an ITC account, or pay output tax) dated after the period's end and up to its filing date count as the period's:
+	books input        ITC balance (debit - credit), less the ITC of the bills posted by the period's end that no
 	                   return up to the period claims (unclaimed, or claimed in a later period): the Input account
 	                   takes a bill's ITC when it is posted, the ledger when a return claims it
 	L5                 closing ≠ books input, by the tolerance on a head: red per period when the books record the
-	                   set-off (a journal entry debiting an Output account and crediting an Input account of the
-	                   GSTIN, from the start period); else one amber per GSTIN: the ledger cannot be compared
+	                   set-off (a journal entry debiting an Output or tax payable account and crediting an ITC
+	                   account of the GSTIN, from the start period); else one amber per GSTIN: the ledger cannot be
+	                   compared
 	L6                 Output balance (credit - debit) ≠ 0 at a filed period's end (with its set-off) when a set-off
 	                   entry is in the period: output tax left after the set-off
 A return filed after the end of the next period would take that period's set-off into its own: it is not judged
@@ -55,6 +58,22 @@ def accounts(company: str, account_type: str) -> dict:
 
 	found = get_gst_accounts_by_type(company, account_type, throw=False) or {}
 	return {found[field]: head for field, head in ACCOUNT_HEADS.items() if found.get(field)}
+
+
+def itc_accounts(company: str, gstin: str) -> dict:
+	"""{account: head} the GSTIN's books hold its input tax credit in: India Compliance's Input accounts with the GSTIN's
+	electronic credit ledger and unclaimed ITC accounts (account_roles, audit P1-4): moves between them change nothing."""
+	from accounts_intelligence.gst import account_roles
+
+	return {**accounts(company, "Input"), **account_roles.itc_accounts(gstin)}
+
+
+def liability_accounts(company: str, gstin: str) -> dict:
+	"""{account: head} a set-off debits: India Compliance's Output accounts and the GSTIN's tax payable accounts
+	(account_roles): a journal entry debiting one and crediting an ITC account uses credit."""
+	from accounts_intelligence.gst import account_roles
+
+	return {**accounts(company, "Output"), **account_roles.payable_accounts(gstin)}
 
 
 def opening(gstin: str) -> dict | None:
@@ -122,7 +141,8 @@ def _balance(company, gstin, names: dict, until, sign: int, vouchers=None, after
 
 def setoff_entries(company: str, gstin: str, inputs: dict, outputs: dict) -> dict:
 	"""{journal entry: (posting date, sets off with credit)} of the GSTIN's submitted journal entries from the start
-	period that debit an Output account: with credit when they also credit an Input account, else a cash payment."""
+	period that debit an outputs account (Output, or the GSTIN's tax payable: liability_accounts): with credit when they
+	also credit an inputs account (itc_accounts), else a cash payment."""
 	if not outputs:
 		return {}
 	rows = frappe.db.sql(
@@ -193,8 +213,8 @@ def _rows(gstin: str, books: bool | str = True, upto: str | None = None):
 	filed_periods = [p for p in gstr3b.return_periods(gstin) if periods.is_filed(gstin, p)
 					 and (upto is None or periods.key(p) <= periods.key(upto))]  # fmt: skip
 	last = filed_periods[-1] if filed_periods else None
-	inputs, outputs = accounts(company, "Input"), accounts(company, "Output")
-	entries = setoff_entries(company, gstin, inputs, outputs)
+	inputs, outputs = itc_accounts(company, gstin), accounts(company, "Output")
+	entries = setoff_entries(company, gstin, inputs, liability_accounts(company, gstin))
 	with_credit = {name: day for name, (day, credit) in entries.items() if credit}
 	data = gstr3b._load([gstin])
 	start = opening(gstin)

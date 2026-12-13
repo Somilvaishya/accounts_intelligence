@@ -760,7 +760,8 @@ def ledger_used(ask):
 
 @figure("ledger.books_input", "Credit ledger: books input", BOOKS)
 def ledger_books_input(ask):
-	"""The Input accounts' balance (GL entries of the GSTIN) at the period's end, with the set-off journal entries booked
+	"""The ITC accounts' balance (GL entries of the GSTIN on India Compliance's Input accounts and the GSTIN's credit
+	ledger and unclaimed ITC accounts: ledger.itc_accounts) at the period's end, with the set-off journal entries booked
 	after it up to the filing date, less the ITC of bills posted by then and not claimed in a return up to the period:
 	the balance carried from before the period is one line, the period's vouchers and those bills are the rows."""
 	from accounts_intelligence.gst.liability import ledger
@@ -768,7 +769,7 @@ def ledger_books_input(ask):
 	_start, _rows, found = _ledger(ask, books=True)
 	total = heads_of(_need(found["books_input"], f"Books input of {ask.period}"))
 	company, gstin, period = gst.site_company(), ask.gstin, ask.period
-	inputs, outputs = ledger.accounts(company, "Input"), ledger.accounts(company, "Output")
+	inputs, outputs = ledger.itc_accounts(company, gstin), ledger.liability_accounts(company, gstin)
 	first, _end = _months(gstin, period)
 	end = getdate(get_last_day(periods.to_date(period)))
 	filed_on = periods.filing_date(gstin, period)
@@ -776,7 +777,7 @@ def ledger_books_input(ask):
 	entries = ledger.setoff_entries(company, gstin, inputs, outputs)
 	later = [n for n, (day, credit) in entries.items() if credit and end < day <= until]
 	carried = ledger._balance(company, gstin, inputs, add_days(first, -1), 1)
-	rows = gl_rows(company, gstin, inputs, first, end, "Input tax (GL)")
+	rows = gl_rows(company, gstin, inputs, first, end, "Input tax, credit ledger and unclaimed ITC accounts (GL)")
 	if later:
 		rows += gl_rows(company, gstin, inputs, add_days(end, 1), until, "Set-off booked after the period, by its filing",
 						vouchers=later, tag="setoff-after")  # fmt: skip
@@ -784,7 +785,7 @@ def ledger_books_input(ask):
 	return {
 		"total": total,
 		"rows": rows,
-		"reconcile": [line(f"Input accounts' balance carried from before {first.strftime('%d %b %Y')}", carried,
+		"reconcile": [line(f"ITC accounts' balance carried from before {first.strftime('%d %b %Y')}", carried,
 						   kind=BRIDGE)],  # fmt: skip
 	}
 

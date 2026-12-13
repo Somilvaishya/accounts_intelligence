@@ -681,6 +681,41 @@ class TestGSTR9C(SalesCreditCase):
 		self.assertEqual(self.values(result, "12", "12D", "gstr9c"), self.heads(None, 0, 6, 6))
 		self.assertEqual(self.values(result, "12", "12F", "gstr9c"), self.heads(None, 0, 1, 1))
 
+	def test_table_12a_a_move_into_the_credit_ledger_accounts_changes_nothing(self):
+		"""P1-4 (GGIL ACC-JV-2026-05663, 31-03-2026: Input Tax IGST / CGST / SGST moved into "Electronic Credit
+		Ledger-<head>-HR"): the GSTIN's credit ledger and unclaimed accounts are books ITC too, the move between them is
+		neutral, and the set-off from the credit ledger account (or through a tax payable account) is credit used."""
+		from india_compliance.gst_india.utils import get_gst_accounts_by_type
+
+		from accounts_intelligence.gst import account_roles
+		from accounts_intelligence.tests.test_gst_account_roles import ecl_rows, map_roles, role_row
+
+		self.gstr3b("112026")
+		self.bill()  # claimed: 9 / 9
+		before = self.values(self.compute(), "12", "12A", "gstr9c")
+		self.assertEqual(before, self.heads(None, 0, 9, 9))
+		payable = role_row(COMPANY_GSTIN, account_roles.TAX_PAYABLE, "SGST", "S Gst Payable - Gujarat",
+						   "Duties and Taxes - _TIRC")  # fmt: skip
+		map_roles(*ecl_rows(), payable)
+		self.addCleanup(frappe.db.delete, account_roles.DOCTYPE)
+		ecl = {h: a for a, h in account_roles.accounts(COMPANY_GSTIN, account_roles.CREDIT_LEDGER).items()}
+		inputs, outputs = get_gst_accounts_by_type(COMPANY, "Input"), get_gst_accounts_by_type(COMPANY, "Output")
+
+		def journal(posting_date, rows):
+			frappe.get_doc(
+				{"doctype": "Journal Entry", "company": COMPANY, "company_gstin": COMPANY_GSTIN,
+				 "posting_date": posting_date,
+				 "accounts": [{"account": a, "debit_in_account_currency": d, "credit_in_account_currency": c}
+							  for a, d, c in rows]}
+			).submit()  # fmt: skip
+
+		journal("2027-03-31", [(ecl["cgst"], 9, 0), (ecl["sgst"], 9, 0), (inputs.cgst_account, 0, 9),
+							   (inputs.sgst_account, 0, 9)])  # fmt: skip
+		self.assertEqual(self.values(self.compute(), "12", "12A", "gstr9c"), before)
+		journal("2027-03-31", [(outputs.cgst_account, 4, 0), (ecl["cgst"], 0, 4)])  # set-off: credit used
+		journal("2027-03-31", [(payable["account"], 3, 0), (ecl["sgst"], 0, 3)])  # set-off through tax payable
+		self.assertEqual(self.values(self.compute(), "12", "12A", "gstr9c"), before)
+
 	def test_lines_typed_by_hand_survive_recompute(self):
 		self.compute()
 		year.set_manual(COMPANY_GSTIN, FY, "8E", {"cgst": 4, "sgst": 4})

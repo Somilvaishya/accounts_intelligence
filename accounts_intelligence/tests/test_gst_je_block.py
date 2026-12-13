@@ -44,6 +44,30 @@ class TestJournalBlock(LiabilityCase):
 		log = frappe.get_last_doc("Accounts Intelligence GST Log")
 		self.assertEqual((log.action, log.result, log.reference_doctype), ("Blocked", "Refused", "Journal Entry"))
 
+	def test_the_gstins_credit_ledger_and_payable_accounts_are_gst_accounts_too(self):
+		"""P1-4: the GSTIN's electronic credit ledger, unclaimed ITC and tax payable accounts (Accounts Intelligence
+		Settings) are books ITC and set-off: a journal entry on one of them alone changes a locked return's books."""
+		from accounts_intelligence.gst import account_roles
+		from accounts_intelligence.tests.test_gst_account_roles import ecl_rows, map_roles, role_row
+
+		abbr = frappe.get_cached_value("Company", COMPANY, "abbr")
+		expense = role_row(COMPANY_GSTIN, account_roles.PENALTY, "All", "GST Penalty", "Indirect Expenses - _TIRC")
+		map_roles(*ecl_rows(), expense)
+		self.addCleanup(frappe.db.delete, account_roles.DOCTYPE)
+		ecl = next(iter(account_roles.itc_accounts(COMPANY_GSTIN)))
+		self.lock()
+
+		def journal(account):
+			return frappe.get_doc(
+				{"doctype": "Journal Entry", "company": COMPANY, "company_gstin": COMPANY_GSTIN, "posting_date": NOV,
+				 "accounts": [{"account": f"GST Expense - {abbr}", "debit_in_account_currency": 5},
+							  {"account": account, "credit_in_account_currency": 5}]}
+			)  # fmt: skip
+
+		with self.assertRaisesRegex(frappe.ValidationError, "touches GST accounts"):
+			journal(ecl).submit()
+		journal(expense["account"]).submit()  # an expense role is not the return's books
+
 	def test_cancel_in_a_locked_period_refused(self):
 		entry = self.journal()
 		self.lock()
