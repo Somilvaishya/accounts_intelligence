@@ -22,6 +22,10 @@ kind "sales"      the Sales Invoices of the period against the filed GSTR-1's do
                   or before it is filed against the e-invoice (IRN): matched, mismatch, missing_in_gstr1,
                   missing_in_books, missing_irn, in_summary (a B2C invoice in the filed summary rows), not_filed (no
                   e-invoice applies, GSTR-1 not filed yet), filed_no_data.
+kind "purchases_2a" (round 6, U7) every GSTR-2A document of the return period (by its supplier's return period:
+                  GSTR-2A is by it) with its linked bill, IMS action and the supplier's filing (supplier_filing: GSTR-1
+                  filed and when, GSTR-3B filed, registration cancelled on), each judged as in "purchases" while it is
+                  in GSTR-2B; one not in GSTR-2B is "2a_only". The note says when GSTR-2A of a month is not downloaded.
 kind "reversals"  the Reversals page's rows (Rules 37, 37A, 42 / 43, 17(5)) due up to the period, and Rule 37 bills
                   whose day 180 is within WARNING_DAYS (warning): permanent (42 / 43, 17(5): 4(B)(1)) or temporary (37,
                   37A: 4(B)(2), reclaimable); states warning, due, draft, booked, reclaim_due, reclaimed.
@@ -61,7 +65,8 @@ from accounts_intelligence.gst import bills, periods, red, tieout, views
 INWARD = "GST Inward Supply"
 LOG = "Accounts Intelligence GST Log"
 HEADS = bills.HEADS
-KINDS = ("purchases", "sales", "reversals")
+KINDS = ("purchases", "sales", "reversals", "purchases_2a")
+PURCHASE_KINDS = ("purchases", "purchases_2a")
 VIEWS = ("gaps", "all")
 CAP = 500
 WARNING_DAYS = 30  # Rule 37: day 180 within this many days (150 to 179 days after the invoice)
@@ -72,7 +77,8 @@ PURCHASE_STATUSES = ("matched", "probable", "mismatch", "missing_in_2b", "2b_not
 SALES_STATUSES = ("matched", "mismatch", "missing_in_gstr1", "missing_in_books", "missing_irn", "in_summary",
 				  "not_filed", "filed_no_data")  # fmt: skip
 REVERSAL_STATUSES = ("warning", "due", "draft", "booked", "reclaim_due", "reclaimed")
-STATUSES = {"purchases": PURCHASE_STATUSES, "sales": SALES_STATUSES, "reversals": REVERSAL_STATUSES}
+STATUSES = {"purchases": PURCHASE_STATUSES, "sales": SALES_STATUSES, "reversals": REVERSAL_STATUSES,
+			"purchases_2a": (*PURCHASE_STATUSES, "2a_only")}  # fmt: skip
 SCOPES = ("period", "open")
 UNDECIDED = ("pending", "not_decided")
 IMS_STATUS = {"Accepted": "accepted", "Rejected": "rejected", "Pending": "pending", "No Action": "not_decided"}
@@ -602,6 +608,72 @@ def _rows(gstin: str, period: str, docs, found: dict) -> list[dict]:
 	return rows
 
 
+# ── purchases: GSTR-2A (round 6, U7) ────────────────────────────────────────
+
+TWO_A_FIELDS = [*FIELDS, "is_downloaded_from_2a", "gstr_1_filing_date", "registration_cancel_date"]
+
+
+def two_a_documents(gstin: str, months) -> list:
+	"""The GSTIN's GSTR-2A documents of the months, by their supplier's return period (GSTR-2A is by it)."""
+	if not months:
+		return []
+	return frappe.db.sql(
+		f"""
+		select {", ".join(TWO_A_FIELDS)} from `tabGST Inward Supply`
+		where company_gstin = %(gstin)s and is_downloaded_from_2a = 1 and sup_return_period in %(months)s
+		order by bill_date, name
+		""",
+		{"gstin": gstin, "months": list(months)},
+		as_dict=True,
+	)
+
+
+def purchase_2a_rows(gstin: str, period: str) -> list[dict]:
+	"""Every GSTR-2A document of the GSTIN's return period on one row with its linked bill (as the purchases grid judges
+	it); a document not in GSTR-2B is 2a_only, whatever its bill."""
+	rp = periods.return_period(gstin, period)
+	months = tieout.months(gstin, rp)
+	docs = two_a_documents(gstin, months)
+	wanted = {}
+	for d in docs:
+		if d.link_doctype in gst.DOCTYPES and d.link_name:
+			wanted.setdefault(d.link_doctype, set()).add(d.link_name)
+	loaded = _load_bills(wanted)
+	tolerance, rows = gst.tolerance(), []
+	state, waiting = gstr2b_state(gstin, months)
+	for d in docs:
+		bill = loaded.get((d.link_doctype, d.link_name)) if d.link_name else None
+		bill = bill if bill and bill.docstatus == 1 else None
+		r = _purchase_row(gstin, rp, bill, d, tolerance=tolerance)
+		r["supplier_filing"] = {
+			"gstr1_filed": bool(d.gstr_1_filled), "gstr1_filed_on": str(d.gstr_1_filing_date) if d.gstr_1_filing_date else None,
+			"gstr3b_filed": bool(d.gstr_3b_filled),
+			"cancelled_on": str(d.registration_cancel_date) if d.registration_cancel_date else None,
+		}  # fmt: skip
+		if not d.is_downloaded_from_2b:
+			why = f"{d.bill_no} is in GSTR-2A of {_month(d.sup_return_period)}, not in GSTR-2B"
+			why += f" yet: {waiting}" if state == "na" and waiting else "."
+			why += f" Its bill: {bill.name}." if bill else " No bill in the books."
+			r.update(status="2a_only", tone="amber", why=why)
+		rows.append(r)
+	return rows
+
+
+def two_a_note(gstins, period: str) -> str | None:
+	"""What the GSTR-2A list cannot show: GSTR-2A of a month not downloaded (or the download switched off)."""
+	from accounts_intelligence.gst.other import gstr2a
+
+	got = gstr2a.downloads(gstins)
+	missing = sorted({m for g in gstins for m in tieout.months(g, periods.return_period(g, period)) if (g, m) not in got},
+					 key=periods.key)  # fmt: skip
+	if not missing:
+		return None
+	note = f"GSTR-2A {', '.join(_month(m) for m in missing)} is not downloaded: its documents are not all listed."
+	if not gstr2a.switched_on():
+		note += ' "Download GSTR-2A" is off in Accounts Intelligence Settings.'
+	return note
+
+
 # ── sales ───────────────────────────────────────────────────────────────────
 
 
@@ -839,7 +911,7 @@ def reversal_rows(gstin: str, period: str, today=None, listed=None, warned=None)
 
 # ── the grid ────────────────────────────────────────────────────────────────
 
-BUILDERS = {"sales": sales_rows, "reversals": reversal_rows}
+BUILDERS = {"sales": sales_rows, "reversals": reversal_rows, "purchases_2a": purchase_2a_rows}
 
 
 def auto_names(gstins, since=None) -> set[str]:
@@ -886,7 +958,7 @@ def rows_of(kind: str, gstins, period: str, scope: str = "period") -> list[dict]
 
 def _statuses(kind, status) -> list[str]:
 	wanted = [s.strip() for s in str(status).split(",") if s.strip()] if status else []
-	allowed = set(STATUSES[kind]) | (set(IMS_FILTERS) if kind == "purchases" else set())
+	allowed = set(STATUSES[kind]) | (set(IMS_FILTERS) if kind in PURCHASE_KINDS else set())
 	for s in wanted:
 		if s not in allowed:
 			frappe.throw(_("{0} is not a status of {1}: {2}.").format(s, kind, ", ".join(sorted(allowed))))
@@ -1018,7 +1090,8 @@ def group(kind, rows, gstin, period, filters) -> list[dict]:
 		party = g["party_gstin"] or g["party"] or ""
 		args = {"kind": kind, "supplier": party, **{k: v for k, v in filters.items() if v not in (None, "")}}
 		extra = ";".join(f"{k}={v}" for k, v in args.items())
-		sides = ("erp", "portal", "ims") if kind == "purchases" else ("erp", "portal") if kind == "sales" else ("erp",)
+		sides = {"purchases": ("erp", "portal", "ims"), "sales": ("erp", "portal"),
+				 "purchases_2a": ("erp", "portal")}.get(kind, ("erp",))  # fmt: skip
 		g["drill"] = {side: {**breakup.drill("compare.documents", gstin or "", period), "extra": f"{extra};side={side}"}
 					  for side in sides}  # fmt: skip
 		g["filter"] = {"kind": kind, "gstin": gstin, "period": period, "supplier": party,
@@ -1050,6 +1123,8 @@ def compare(kind: str, gstin: str | None = None, period: str | None = None, view
 	note = None
 	if gstin and gst.enabled() and gst.is_isd(gstin):
 		note = _("{0} is an input service distributor: it files no GSTR-1 / GSTR-3B (its credit is on the ISD page).").format(gstin)
+	elif kind == "purchases_2a" and gstins:
+		note = two_a_note(gstins, period)
 	rows = filtered(rows_of(kind, gstins, period, scope), kind, supplier, status, head, min_gap, apply_suggested, preset)
 	total = counts(rows)
 	if group_by:
@@ -1090,11 +1165,12 @@ def figure(ask) -> dict:
 			or (side == "ims" and r["ims_status"] == "accepted")
 		):
 			p = r["portal"]
-			doctype = INWARD if kind == "purchases" else ""
+			doctype = INWARD if kind in PURCHASE_KINDS else ""
 			out.append(breakup.row(doctype, p["name"], p["date"], {"taxable": p["taxable"], **p["heads"]},
 								   r["why"] or r["status"], party=r["party"], party_gstin=r["party_gstin"],
 								   document_no=p["bill_no"], keys=HEADS))  # fmt: skip
-	label = {"erp": "books", "portal": "GSTR-2B" if kind == "purchases" else "GSTR-1", "ims": "IMS accepted"}[side]
+	portal = {"purchases": "GSTR-2B", "purchases_2a": "GSTR-2A"}.get(kind, "GSTR-1")
+	label = {"erp": "books", "portal": portal, "ims": "IMS accepted"}[side]
 	return {"total": breakup.total_of(out, HEADS), "rows": out,
 			"title": f"Compare {kind}: {label}" + (f", {a.get('supplier')}" if a.get("supplier") else "")}  # fmt: skip
 
