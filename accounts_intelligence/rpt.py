@@ -27,9 +27,22 @@ COLUMNS = ("sales", "purchases", "received", "paid", "journals", "accounts")
 
 
 @frappe.whitelist(methods=["GET"])
-def report(from_date=None, to_date=None, company=None) -> dict:
-	"""Related-party transactions per group company and party. The period defaults to this financial
-	year (April to March) up to today."""
+def report(from_date: str | None = None, to_date: str | None = None, company: str | None = None) -> dict:
+	"""Return each group company's related-party transactions and balances for a period; writes nothing.
+
+	Related parties: the other group companies and the related-party register's parties (key managerial
+	personnel, their relatives, entities they control, ...). From the synced document headers, in company
+	currency; payroll is not synced, so remuneration is not in it. On the group server (Server mode); Accounts
+	Intelligence User or Manager, or System Manager.
+
+	from_date, to_date: "YYYY-MM-DD"; to_date defaults to today and from_date to the start of that financial
+	year (1 April). company: a group company's PAN, to see only its rows.
+
+	Returns {"from_date", "to_date", "company", "companies": [{pan, name}], "relationships", "register_size",
+	"rows": [{"company": {pan, name}, "party": {pan, name, relationship, ...}, "sales", "purchases",
+	"received", "paid", "journals", "accounts", "documents", "balance" (closing, debit positive: the party
+	owes; null when none)}]}.
+	"""
 	roles.check()
 	from_date, to_date = _period(from_date, to_date)
 	entities = {

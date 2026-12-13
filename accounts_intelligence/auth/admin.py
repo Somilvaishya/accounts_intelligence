@@ -25,7 +25,16 @@ RESET_ROW = {
 
 
 @frappe.whitelist(methods=["POST"])
-def client_connect():
+def client_connect() -> dict:
+	"""Ask the group server to accept this company site, pinning the server's key; Accounts Intelligence Manager or System Manager only.
+
+	The Connect to Server button of the settings form, on a site in Client mode. It reads the server's public
+	identity, keeps its key and fingerprint in the settings, and sends a signed connect request; the server's
+	admin then approves the site (server_approve). Refuses a server whose key changed since the first connect.
+
+	Returns {"ok": true, "status": "Waiting for approval" | "Connected", "own_fingerprint",
+	"server_fingerprint"}, or {"ok": false, "status", "message"} (also kept as the settings' last error).
+	"""
 	settings = _client_settings()
 	try:
 		identity = transport.fetch_identity(settings.server_url)
@@ -63,7 +72,14 @@ def client_connect():
 
 
 @frappe.whitelist(methods=["POST"])
-def client_test():
+def client_test() -> dict:
+	"""Send a signed ping to the group server and record the answer; Accounts Intelligence Manager or System Manager only.
+
+	On a connected Client-mode site. Updates the settings' connection status and last error.
+
+	Returns {"ok": true, "status", "own_fingerprint", "server_fingerprint"} or {"ok": false, "status",
+	"message"}.
+	"""
 	settings = _client_settings()
 	if not settings.server_public_key:
 		frappe.throw(_("Connect to the server first."))
@@ -71,7 +87,14 @@ def client_test():
 
 
 @frappe.whitelist(methods=["POST"])
-def client_sync_now():
+def client_sync_now() -> dict:
+	"""Queue this company site's sync to the group server now, in the background; Accounts Intelligence Manager or System Manager only.
+
+	Only on a Client-mode site that is connected with Send Data to Server ticked. Queues one job (a second
+	press while it waits queues nothing more).
+
+	Returns {"ok": true}.
+	"""
 	settings = _client_settings()
 	if not settings.sync_enabled or settings.connection_status != "Connected":
 		frappe.throw(_("Connect to the server and tick Send Data to Server first."))
@@ -85,7 +108,14 @@ def client_sync_now():
 
 
 @frappe.whitelist(methods=["POST"])
-def client_reset():
+def client_reset() -> dict:
+	"""Forget the group server's key and connection on this company site; Accounts Intelligence Manager or System Manager only.
+
+	Clears the pinned server key, the connection status and any half-finished key rotation. The site must then
+	connect again (client_connect) and be approved again by the server's admin.
+
+	Returns {"ok": true}.
+	"""
 	roles.check_manager()
 	frappe.db.set_single_value(
 		SETTINGS,
@@ -104,8 +134,15 @@ def client_reset():
 
 
 @frappe.whitelist(methods=["POST"])
-def client_rotate_key():
-	"""Replace this client's key while staying approved. Safe to click again after an interruption."""
+def client_rotate_key() -> dict:
+	"""Replace this company site's key pair while it stays approved by the server; Accounts Intelligence Manager or System Manager only.
+
+	Safe to click again after an interruption: it completes a rotation the server already took, or starts a
+	new one. The server checks the new key against this site's published identity before it switches.
+
+	Returns {"ok": true, "status": "Connected", "own_fingerprint", "server_fingerprint"} or {"ok": false,
+	"message"} (the site then keeps its current key unless the message says otherwise).
+	"""
 	settings = _client_settings()
 	if not settings.server_public_key:
 		frappe.throw(_("Connect to the server first."))
@@ -167,8 +204,14 @@ def client_rotate_key():
 
 
 @frappe.whitelist(methods=["POST"])
-def regenerate_key():
-	"""Replace this site's key pair outright, for when the private key may be known to someone else."""
+def regenerate_key() -> dict:
+	"""Replace this site's key pair outright, when the private key may be known to others; Accounts Intelligence Manager or System Manager only.
+
+	On a client the server no longer accepts the site until its row is reset and approved again; on the
+	server every client must reset and connect again.
+
+	Returns {"ok": true, "mode", "fingerprint", "message"} (the message says what must happen next).
+	"""
 	roles.check_manager()
 	settings = frappe.get_single(SETTINGS)
 	if not settings.mode:
@@ -314,25 +357,60 @@ def _client_failed(event, settings, message, status="Error"):
 
 
 @frappe.whitelist(methods=["POST"])
-def server_approve(rows, fingerprints=None):
-	"""Approve waiting sites. `fingerprints` maps each row to the fingerprint the admin compared, so a key
-	that changed after the admin looked is never approved."""
+def server_approve(rows: str | list, fingerprints: str | dict | None = None) -> dict:
+	"""Approve waiting company sites on this group server, so their signed calls are accepted; Accounts Intelligence Manager or System Manager only.
+
+	On a site in Server mode. Only a Pending, enabled site
+	that sent a connect request can be approved.
+
+	rows: names of rows of the settings' Allowed Sites table, a list or its JSON string.
+	fingerprints: {row name: fingerprint} the admin compared with each site's settings page (a dict or its
+	JSON string), so a key that changed after the admin looked is never approved.
+
+	Returns {"ok": true, "sites": [site URL, ...]}.
+	"""
 	return _server_update(rows, "Approve", fingerprints)
 
 
 @frappe.whitelist(methods=["POST"])
-def server_revoke(rows):
+def server_revoke(rows: str | list) -> dict:
+	"""Revoke company sites on this group server: their signed calls are refused at once; Accounts Intelligence Manager or System Manager only.
+
+	On a site in Server mode. To let a site back in, reset it
+	(server_reset) and approve it again.
+
+	rows: names of rows of the settings' Allowed Sites table, a list or its JSON string.
+
+	Returns {"ok": true, "sites": [site URL, ...]}.
+	"""
 	return _server_update(rows, "Revoke")
 
 
 @frappe.whitelist(methods=["POST"])
-def server_reset(rows):
+def server_reset(rows: str | list) -> dict:
+	"""Forget company sites' keys on this group server, so each must connect and be approved again; Accounts Intelligence Manager or System Manager only.
+
+	On a site in Server mode. The row goes back to Pending
+	with no key, fingerprint, approval or last-seen time.
+
+	rows: names of rows of the settings' Allowed Sites table, a list or its JSON string.
+
+	Returns {"ok": true, "sites": [site URL, ...]}.
+	"""
 	return _server_update(rows, "Reset")
 
 
 @frappe.whitelist(methods=["POST"])
-def server_resync(rows):
-	"""Ask connected sites to send all their documents again. Nothing stored here is deleted."""
+def server_resync(rows: str | list) -> dict:
+	"""Ask connected company sites to send all their documents again on their next sync; Accounts Intelligence Manager or System Manager only.
+
+	On a site in Server mode. Only an Active site can resync.
+	Nothing stored here is deleted.
+
+	rows: names of rows of the settings' Allowed Sites table, a list or its JSON string.
+
+	Returns {"ok": true, "sites": [site URL, ...]}.
+	"""
 	return _server_update(rows, "Resync")
 
 

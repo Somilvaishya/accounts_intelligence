@@ -18,8 +18,17 @@ STATUSES = ("Open", "In progress", "Explained")
 
 
 @frappe.whitelist(methods=["GET"])
-def items(from_date=None, to_date=None) -> dict:
-	"""Every open line with its pair, age in days and review, and the people it can be assigned to."""
+def items(from_date: str | None = None, to_date: str | None = None) -> dict:
+	"""Return every open reconciliation line of every company pair, largest difference first; writes nothing.
+
+	Every open line with its pair, age in days and review, and the people it can be assigned to. On the group
+	server (Server mode); Accounts Intelligence User or Manager, or System Manager.
+
+	from_date, to_date: "YYYY-MM-DD", both optional; left out, the whole synced history.
+
+	Returns {"items": [line (as in reconcile.pair) + {"pair": {a, b}, "age": days}], "users": [{name,
+	full_name}]}.
+	"""
 	roles.check()
 	today = getdate()
 	result = []
@@ -34,9 +43,28 @@ def items(from_date=None, to_date=None) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-def review(a, b, key, status="Open", assigned_to=None, reason=None, note=None) -> dict:
-	"""Save the review of one open line. The line is looked up again here, so only a line that really is
-	open can be reviewed, and its description comes from the books, not from the request."""
+def review(
+	a: str,
+	b: str,
+	key: str,
+	status: str = "Open",
+	assigned_to: str | None = None,
+	reason: str | None = None,
+	note: str | None = None,
+) -> dict:
+	"""Save who looks into one open reconciliation line and how it is explained; only on the user's yes.
+
+	The line is looked up again here, so only a line that really is open can be reviewed, and its description
+	comes from the books, not from the request. An explained line still counts as open: the books differ.
+	Accounts Intelligence User or Manager, or System Manager, on the group server.
+
+	a, b: the line's pair (PANs). key: the line's key (from open_items.items or reconcile.pair).
+	status: "Open", "In progress" or "Explained". assigned_to: a user from items()["users"].
+	reason: "Timing difference", "Booked under another party", "Will be booked", "Disputed", "Not an
+	inter-company transaction" or "Other". note: free text, up to 2000 characters.
+
+	Returns the saved review: {"status", "assigned_to", "reason", "note"}.
+	"""
 	roles.check()
 	if status not in STATUSES:
 		frappe.throw(_("{0} is not a status.").format(status))

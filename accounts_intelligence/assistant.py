@@ -33,7 +33,13 @@ SHOWN_LINES = 10
 
 @frappe.whitelist(methods=["GET"])
 def status() -> dict:
-	"""Whether the assistant can answer, and why not if it cannot."""
+	"""Say whether the reconciliation assistant can answer, and why not if it cannot; writes nothing.
+
+	It needs the AI Interface app and a default provider in AI Settings. Accounts Intelligence User or
+	Manager, or System Manager.
+
+	Returns {"available": bool, "reason": text or null}.
+	"""
 	roles.check()
 	reason = _unavailable()
 	return {"available": not reason, "reason": reason}
@@ -41,8 +47,19 @@ def status() -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def ask(question: str, history: str | list | None = None) -> dict:
-	"""Answer a question about the group's reconciliation. `history` is the recent turns the page keeps, as
-	[{"question", "answer"}]."""
+	"""Answer a plain-language question about the group's reconciliation with the app's own AI model call.
+
+	At most two AI calls through AI Interface (its budget, rate limit and call log); nothing else is stored.
+	The model picks one tool (pair summary, open items, related-party transactions, a draft e-mail) and words
+	the answer from that tool's worked-out result. An agent can read the same figures directly
+	(reconcile.pair, open_items.items, rpt.report) without spending AI budget. Accounts Intelligence User or
+	Manager, or System Manager.
+
+	question: up to 1000 characters. history: the recent turns, [{"question", "answer"}] or its JSON string.
+
+	Returns {"ok": true, "answer", "tool", "args", "lines" (up to 10 lines behind it)}, with "draft" for a
+	draft e-mail (never sent); {"ok": false, "answer": why not} when refused or unavailable.
+	"""
 	roles.check()
 	reason = _unavailable()
 	if reason:

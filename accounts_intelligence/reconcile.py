@@ -56,9 +56,22 @@ AGEING = ((30, "0-30 days"), (90, "31-90 days"), (180, "91-180 days"), (None, "O
 
 
 @frappe.whitelist(methods=["GET"])
-def dashboard(from_date=None, to_date=None) -> dict:
-	"""Every pair of group companies with data and how far their books agree, the group's lines per month
-	and open lines by age, and how the company sites are syncing."""
+def dashboard(from_date: str | None = None, to_date: str | None = None) -> dict:
+	"""Return how far each pair of group companies' books agree, with trends and sync health; read-only.
+
+	Every pair of group companies with data and how far their books agree, the group's lines per month and
+	open lines by age, and how the company sites are syncing. On the group server (Server mode); Accounts
+	Intelligence User or Manager, or System Manager.
+
+	from_date, to_date: "YYYY-MM-DD", both optional; left out, the whole synced history (only then is the
+	summary's "unexplained" worked out).
+
+	Returns {"pairs": [{"a", "b" ({pan, name, site_url}), "summary", "loans"}], "months": [{month, matched,
+	differs, missing}], "ageing": [{bucket, count, amount}], "sync": {sites, late, last_sync_on, sync_every},
+	"internal": transfers between a company's own branches}. summary: {"invoice", "money" (counts per status:
+	matched, amount_differs, date_differs, only_a, only_b), "open", "manual", "explained",
+	"balance_difference", "unexplained"}.
+	"""
 	roles.check()
 	result, months, ageing = (
 		[],
@@ -132,8 +145,20 @@ def _sync_health() -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
-def pair(a, b, from_date=None, to_date=None) -> dict:
-	"""Every invoice and money line between companies a and b (PANs), matched or not."""
+def pair(a: str, b: str, from_date: str | None = None, to_date: str | None = None) -> dict:
+	"""Return every invoice and money line between two group companies, matched or not; writes nothing.
+
+	On the group server (Server mode); Accounts Intelligence User or Manager, or System Manager.
+
+	a, b: the PANs of two different group companies (the dashboard's pairs[].a.pan / b.pan).
+	from_date, to_date: "YYYY-MM-DD", both optional; left out, the whole synced history.
+
+	Returns {"a", "b" ({pan, name, site_url}), "from_date", "to_date", "summary" (as in dashboard), "balance"
+	{a, b, difference, as_of}, "trend", "lines", "broken_matches", "loans"}. Each line: {kind: "Invoice" |
+	"Money", status: matched | amount_differs | date_differs | only_a | only_b, date, a, b (the first document
+	on each side: {doctype, name, date, party, amount, ...} or null), a_docs / b_docs and match (a match made
+	by hand), difference, key (names its review), review ({status, assigned_to, reason, note} or null)}.
+	"""
 	roles.check()
 	if not a or not b or a == b or not frappe.db.exists(ENTITY, a) or not frappe.db.exists(ENTITY, b):
 		frappe.throw("Choose two different group companies.")
@@ -404,10 +429,21 @@ def _manual_lines(a, b, matches, invoices, money, period=False) -> tuple[list, l
 
 
 @frappe.whitelist(methods=["POST"])
-def match(a, b, documents, note=None) -> dict:
-	"""Reconcile open documents of companies a and b by hand: entries the automatic matching leaves open,
-	such as the same amount booked on different days. `documents` is a JSON list of {entity, doctype, name},
-	from both companies, all invoices or all payments and journals, whose totals agree within TOLERANCE."""
+def match(a: str, b: str, documents: str | list, note: str | None = None) -> dict:
+	"""Reconcile open documents of two group companies by hand (saves a match); only on the user's yes.
+
+	For entries the automatic matching leaves open, such as the same amount booked on different days. Accounts
+	Intelligence User or Manager, or System Manager, on the group server. The documents are looked up again,
+	so only documents open now (over the whole history) can be matched.
+
+	a, b: the PANs of two different group companies.
+	documents: a list of {entity (PAN), doctype, name}, or its JSON string, at most 50, from both companies:
+	all invoices (one company's sales invoices with the other's purchase invoices) or all payments and
+	journals, whose totals agree within TOLERANCE (1 rupee).
+	note: why they belong together; required, kept with the match for the audit.
+
+	Returns {"name": the match record}.
+	"""
 	roles.check()
 	if not a or not b or a == b or not frappe.db.exists(ENTITY, a) or not frappe.db.exists(ENTITY, b):
 		frappe.throw(_("Choose two different group companies."))
@@ -503,9 +539,16 @@ def match(a, b, documents, note=None) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-def unmatch(name) -> dict:
-	"""Undo a manual match: its documents are matched automatically again, or open. Frappe keeps the
-	deleted record under Deleted Documents."""
+def unmatch(name: str) -> dict:
+	"""Undo a manual match by deleting its record; only on the user's explicit yes.
+
+	Its documents are matched automatically again, or open. Frappe keeps the deleted record under Deleted
+	Documents. Accounts Intelligence User or Manager, or System Manager, on the group server.
+
+	name: the match record (a line's match.name from pair).
+
+	Returns {"name": name}.
+	"""
 	roles.check()
 	if not name or not frappe.db.exists(MATCH, name):
 		frappe.throw(_("This match was already undone. Reload the page."))

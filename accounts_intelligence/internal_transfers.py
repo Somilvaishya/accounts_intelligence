@@ -465,7 +465,18 @@ def overview() -> list:
 
 @frappe.whitelist(methods=["GET"])
 def transfers() -> dict:
-	"""Every company's internal transfer totals and the transfers that need a look."""
+	"""Return each group company's transfers between its own branches that need a look; writes nothing.
+
+	Goods one branch of a company sends to another through Business Needed Solutions (BNS), as of each company
+	site's last sync, whatever the period. On the group server (Server mode); Accounts Intelligence User or
+	Manager, or System Manager.
+
+	Returns {"companies": [{"company": {pan, name, site_url}, "summary": {documents, sent, not_received,
+	amount_differs, check_party, not_dispatched ({count, amount} each), debtor, creditor, gap, explained,
+	unexplained, items, truncated}}], "items": [{entity (PAN), status ("Not received" | "Amount differs" |
+	"Check party" | "Not dispatched"), kind, source_doctype, source_name, posting_date, party, from_gstin,
+	to_gstin, sent, received, difference, receivers, note}]}.
+	"""
 	roles.check()
 	return {
 		"companies": overview(),
