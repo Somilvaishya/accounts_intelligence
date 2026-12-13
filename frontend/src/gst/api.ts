@@ -113,6 +113,8 @@ export type Tab = (typeof TABS)[number];
 export interface Row extends Heads {
   doctype: string;
   name: string;
+  /** The taxable value of the bill's GST items (newer servers). */
+  taxable?: number;
   bill_no: string | null;
   bill_date: string | null;
   posting_date: string | null;

@@ -541,6 +541,21 @@ class TestClaimsAndVerdict(BreakupCase):
 	def shown(self, entry, shown):
 		return breakup.breakup(entry["figure"], entry["gstin"], entry["period"], extra=entry.get("extra"), shown=shown)
 
+	def test_claims_rows_carry_taxable_value_and_a_class_total_opens_its_bills(self):
+		"""Owner 2026-12-13: the Claims tables show the taxable value, and each "Totals by class" amount opens the
+		bills of that class (claims.tile with cls)."""
+		from accounts_intelligence.gst import views
+
+		bill = self.claimed(NOV, posting_date="2026-11-05")
+		row = next(r for r in views.claims("Claimed", COMPANY_GSTIN)["rows"] if r["name"] == bill.name)
+		self.assertEqual(row["taxable"], 100)
+		entry = breakup.drill("claims.tile", COMPANY_GSTIN, "", tile="claimed", cls=row["cls"])
+		found = open_drill(entry)
+		self.assertIn(bill.name, [r["name"] for r in found["rows"]])
+		self.assertTrue(all(r["name"] != "x" for r in found["rows"]))
+		other = open_drill(breakup.drill("claims.tile", COMPANY_GSTIN, "", tile="claimed", cls="Import of goods"))
+		self.assertNotIn(bill.name, [r["name"] for r in other["rows"]])
+
 	def test_verdict_amounts_open_the_issues_behind_them(self):
 		from accounts_intelligence.gst import cache
 
