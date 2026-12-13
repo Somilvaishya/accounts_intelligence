@@ -5,6 +5,7 @@ open return is a reminder), B1 the section 17(5) watch (bills whose HSN / SAC po
 here), B2 supplier credit notes still undecided in IMS (the ITC they reduce); and L3, interest due more than paid,
 surfacing in Needs you."""
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
@@ -82,6 +83,15 @@ class TestRule86B(LawCase):
 		self.assertEqual([i["severity"] for i in self.found("L7", FILED)], ["red"])
 		frappe.db.set_single_value(gst.SETTINGS, "gst_rule_86b", "Exempt")
 		self.assertEqual(self.found("L7", FILED), [])
+
+	def test_the_exemption_is_the_stored_setting_on_a_site_not_migrated_yet(self):
+		# test3 ran this suite before its migrate added the field: the setting is read where it is stored, not via meta
+		unmigrated = SimpleNamespace(has_field=lambda fieldname: fieldname != "gst_rule_86b")
+		for stored, read in (("Not exempt", law.NOT_EXEMPT), ("Exempt", law.EXEMPT), ("", law.NOT_KNOWN),
+							 ("Bananas", law.NOT_KNOWN)):  # fmt: skip
+			frappe.db.set_single_value(gst.SETTINGS, "gst_rule_86b", stored)
+			with patch("frappe.get_meta", return_value=unmigrated):
+				self.assertEqual(law.exemption(), read, stored)
 
 	def test_enough_cash_or_a_small_month_is_fine(self):
 		self.file_3b(FILED, retsum(6000000, 540000, 540000, 5400, 5400))

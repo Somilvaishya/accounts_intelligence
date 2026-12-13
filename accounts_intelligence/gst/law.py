@@ -69,10 +69,14 @@ def issues(gstin: str | None = None) -> list[dict]:
 
 
 def exemption() -> str:
-	meta = frappe.get_meta(gst.SETTINGS)
-	if not meta.has_field("gst_rule_86b"):
-		return NOT_KNOWN
-	return frappe.db.get_single_value(gst.SETTINGS, "gst_rule_86b") or NOT_KNOWN
+	"""The Rule 86B exemption as stored (Accounts Intelligence Settings, gst_rule_86b): read where it is stored, as
+	gst.tolerance reads its setting, so a site whose doctype is not migrated yet still reads it; anything else is not
+	known."""
+	stored = frappe.db.sql(
+		"select value from `tabSingles` where doctype = %s and field = 'gst_rule_86b'", gst.SETTINGS
+	)
+	value = (stored[0][0] or "").strip() if stored else ""
+	return value if value in (EXEMPT, NOT_EXEMPT) else NOT_KNOWN
 
 
 def _filed_figures(tables) -> dict | None:

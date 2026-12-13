@@ -1116,6 +1116,10 @@ def compare(kind: str, gstin: str | None = None, period: str | None = None, view
 	period = period or default_period()
 	if not periods.is_valid(period):
 		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
+	if group_by == "type":  # round 6: the period's books by type (gst/classify.py); the other filters do not apply
+		from accounts_intelligence.gst import classify
+
+		return classify.by_type(kind, gstin, period, supplier)
 	scope = scope or "period"
 	if scope not in SCOPES:
 		frappe.throw(_("{0} is not a scope: period or open.").format(scope))
@@ -1192,10 +1196,6 @@ def _contact_emails(contacts) -> dict[str, str]:
 								  fields=["parent", "email_id"], order_by="is_primary desc, idx asc"):  # fmt: skip
 			if row.email_id and row.parent not in found:
 				found[row.parent] = row.email_id
-	if group_by == "type":  # round 6: the period's books by type (gst/classify.py); the other filters do not apply
-		from accounts_intelligence.gst import classify
-
-		return classify.by_type(kind, gstin, period, supplier)
 	return found
 
 

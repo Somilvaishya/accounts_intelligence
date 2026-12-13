@@ -4,12 +4,15 @@ charge and imports (purchases) or goods, services, branch transfers, exempt, exp
 GSTR-2B / GSTR-1 side where the portal can tell it and a drill that adds up; and the branch-transfer match
 (api.branch_transfers): what one own GSTIN sent another against what the other booked, per pair and month."""
 
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import add_months, flt, getdate
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import api, breakup, classify, compare, periods
-from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN, GSTTestCase, this_period
+from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN, SUPPLIER_GSTIN, GSTTestCase, this_period
+from accounts_intelligence.tests.test_gst_home import HomeCase
 
 BRANCH = "29AAQCA8719H1Z2"  # another registration of the company (Karnataka)
 INWARD = "GST Inward Supply"
@@ -243,3 +246,27 @@ class TestBranchTransfers(ClassifyCase):
 			api.branch_transfers("132026")
 		with self.assertRaises(frappe.ValidationError):
 			api.branch_transfers(self.period, "27AABCR6898M1ZN")
+
+
+class TestCompareKeepsItsOtherPaths(HomeCase):
+	"""Round 6 fix: the "type" grouping is routed at the top of compare(), and nowhere else — the supplier follow-up's
+	recipient lookup (compare._contact_emails) is untouched by it."""
+
+	def test_group_by_type_is_routed_by_compare(self):
+		result = compare.compare("purchases", COMPANY_GSTIN, self.period, view="all", group_by="type")
+		self.assertEqual(result["group_by"], "type")
+		self.assertEqual([r["type"] for r in result["rows"]], list(classify.TYPES["purchases"]))
+
+	def test_supplier_followup_still_resolves_the_recipient(self):
+		self.bill(bill_no="ALONE-1")  # missing in GSTR-2B
+		self.downloaded()
+		contact = self.contact("Accounts Desk", "desk@example.com")
+		# the contact's own email_id blank: the lookup falls back to its Contact Email rows
+		frappe.db.set_value("Contact", contact, "email_id", None)
+		frappe.db.set_value("Supplier", "_Test Registered Supplier", "supplier_primary_contact", contact)
+		self.assertEqual(compare.recipients(["_Test Registered Supplier"])["_Test Registered Supplier"],
+						 ("desk@example.com", contact))  # fmt: skip
+		with patch("frappe.sendmail") as sendmail:
+			result = api.supplier_followup(COMPANY_GSTIN, SUPPLIER_GSTIN, self.period)
+		self.assertEqual((result["sent_to"], result["contact"], result["documents"]), ("desk@example.com", contact, 1))
+		self.assertEqual(sendmail.call_args.kwargs["recipients"], ["desk@example.com"])
