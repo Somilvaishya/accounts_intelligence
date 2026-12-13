@@ -15,7 +15,11 @@ Period record's filed_json) or from the Table 4 typed by hand (round 1).
 Each section is looked for at any depth of what was received. GSTN's documented keys for 5.1 and 6.1 are not in
 India Compliance's code, so they are read defensively: a table that is not there, or holds anything but numbers
 where numbers belong, is None (unreadable), never zero, and does not stop the other tables being read. A line
-missing inside a section that is there is an empty line (zero), as GSTN leaves empty lines out.
+missing inside a section that is there is an empty line (zero), as GSTN leaves empty lines out. GSTN leaves empty
+sections out too (B4: Delhi's October 2026 return has no eco_dtls and no inward_sup), so 3.1, 3.1.1, 3.2 and 5 (keys
+India Compliance's own report uses) absent from a return that is otherwise readable (a known section other than
+Table 4 is there: Table 4 alone is what a Table 4 typed by hand stores) are nil; a section that is there and holds
+anything but numbers stays unreadable.
 """
 
 import json
@@ -47,6 +51,9 @@ CREDIT_USED = {
 CREDIT_CELLS = frozenset(CREDIT_USED.values())  # the (credit head, head of the tax paid) a return can have
 HAND_TABLES = ("5.1", "6.1")
 DEPTH = 6
+# sections of a GSTR-3B RETSUM; those GSTN leaves out when empty are nil when absent from a readable return (B4)
+SECTIONS = ("sup_details", "eco_dtls", "inter_sup", "itc_elg", "inward_sup", "intr_ltfee", "tx_pmt")
+NIL_WHEN_ABSENT = frozenset({"sup_details", "eco_dtls", "inter_sup", "inward_sup"})
 
 
 class Unreadable(Exception):
@@ -211,11 +218,20 @@ def _61(payment):
 
 
 def _section(data, key, fn, *args):
-	"""fn(section, *args) when the section is an object (6.1: an object or a list), else None."""
+	"""fn(section, *args) when the section is an object (6.1: an object or a list); a section GSTN leaves out when
+	empty, absent, is read as an empty one (nil); else None."""
 	section = _find(data, key)
+	if section is None and key in NIL_WHEN_ABSENT:
+		section = {}
 	if not isinstance(section, dict) and not (key == "tx_pmt" and isinstance(section, list)):
 		return None
 	return _table(fn, section, *args)
+
+
+def _readable(data) -> bool:
+	"""The payload holds a GSTR-3B from the portal: one of its known sections other than Table 4 is there (Table 4 alone
+	is a Table 4 typed by hand, tieout.to_gstn; an empty section may be left out by GSTN)."""
+	return any(_find(data, key) is not None for key in SECTIONS if key != "itc_elg")
 
 
 def parse(raw) -> dict:
@@ -227,6 +243,8 @@ def parse(raw) -> dict:
 			raw = None
 	if not isinstance(raw, dict | list):
 		return dict.fromkeys(TABLES)
+	if not _readable(raw):
+		return {**dict.fromkeys(TABLES), "4": tieout.parse_filed(raw)}
 	result = {table: _section(raw, "sup_details", _31, table) for table in ROWS_31}
 	result["3.1.1"] = _section(raw, "eco_dtls", _311)
 	result["3.2"] = _section(raw, "inter_sup", _32)

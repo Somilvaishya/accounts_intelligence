@@ -133,8 +133,40 @@ class TestRetsum(UnitTestCase):
 		parsed = retsum.parse(raw)
 		self.assertEqual(parsed["3.1e"], {"taxable": 0, **heads()})
 		self.assertEqual(parsed["3.2"]["comp"], [])
-		raw["data"].pop("sup_details")
-		self.assertIsNone(retsum.parse(raw)["3.1a"])
+
+	def test_absent_section_of_a_readable_return_is_nil(self):
+		"""B4 / P2-3: GSTN leaves an empty section out of RETSUM, so a section absent from a return that is otherwise
+		readable is nil (Delhi Oct 2026 has no eco_dtls and no inward_sup), never unreadable."""
+		raw = fixture("delhi_oct_2026.json")
+		for section in ("eco_dtls", "inward_sup", "inter_sup", "sup_details"):
+			raw["data"].pop(section)
+		parsed = retsum.parse(raw)
+		self.assertEqual(parsed["3.1.1"], {"i": {"taxable": 0, **heads()}, "ii": {"taxable": 0, **heads()}})
+		self.assertEqual(parsed["5"], {"gst": {"inter": 0, "intra": 0}, "nongst": {"inter": 0, "intra": 0}})
+		self.assertEqual(parsed["3.2"], {"unreg": [], "comp": [], "uin": []})
+		for table in ("3.1a", "3.1b", "3.1c", "3.1d", "3.1e"):
+			self.assertEqual(parsed[table], {"taxable": 0, **heads()}, table)
+		self.assertIsNotNone(parsed["4"])
+		self.assertEqual(parsed["6.1"]["itc"]["igst"], heads(1816727, 424639))
+
+	def test_present_section_holding_non_numbers_stays_unreadable(self):
+		raw = fixture("delhi_oct_2026.json")
+		raw["data"]["eco_dtls"]["eco_sup"]["iamt"] = "n/a"
+		raw["data"]["inward_sup"] = "nil"  # there, and not an object
+		parsed = retsum.parse(raw)
+		self.assertIsNone(parsed["3.1.1"])
+		self.assertIsNone(parsed["5"])
+
+	def test_5_1_and_6_1_absent_stay_unreadable_and_nothing_readable_is_all_none(self):
+		"""5.1 / 6.1 keys are not in India Compliance's code (typed by hand when not read): absent is not nil. A payload
+		with no known section at all is not a return."""
+		raw = fixture("delhi_oct_2026.json")
+		raw["data"].pop("intr_ltfee")
+		raw["data"].pop("tx_pmt")
+		parsed = retsum.parse(raw)
+		self.assertIsNone(parsed["5.1"])
+		self.assertIsNone(parsed["6.1"])
+		self.assertEqual(retsum.parse({"status_cd": "1", "data": {"gstin": "07AAQCA8719H1ZB"}}), dict.fromkeys(TABLES))
 
 	def test_merge_hand_tables(self):
 		parsed = retsum.parse(fixture("no_payment.json"))
@@ -143,3 +175,12 @@ class TestRetsum(UnitTestCase):
 		self.assertEqual(merged["5.1"], {"interest": heads(0, 1, 1), "late_fee": heads()})
 		self.assertIsNone(merged["6.1"])
 		self.assertIsNone(parsed["5.1"])  # not changed in place
+
+	def test_table_4_typed_by_hand_alone_leaves_the_other_tables_unreadable(self):
+		"""What a Table 4 typed by hand stores (tieout.to_gstn: itc_elg alone) is not a return from the portal: its other
+		tables are not nil, they are not had."""
+		parsed = retsum.parse(tieout.to_gstn({"4A": {"OTH": heads(10)}, "4B": {}}))
+		self.assertEqual(parsed["4"]["4A"]["OTH"], heads(10))
+		for table in TABLES:
+			if table != "4":
+				self.assertIsNone(parsed[table], table)
