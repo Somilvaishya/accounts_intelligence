@@ -748,16 +748,30 @@ def apply_fix(gstin: str, period: str, unclaim: str | list, claim: str | list) -
 def lock_period(gstin: str, period: str) -> str:
 	"""Tie a reopened GSTR-3B period out again with its stored filed figures; it locks if it ties. Accounts Manager, Accounts Intelligence Manager or System Manager.
 
-	Only a Reopened period. gstin: one of the company's own GSTINs. period: "MMYYYY". Writes the period
-	record and a GST Log row "Tie-out". Returns its status: "Tied" (locked), "Gap", "Unreadable" or "Awaiting
-	filed data".
+	Only a Reopened period, and only while India Compliance shows its GSTR-3B filed (else refused, nothing
+	written). gstin: one of the company's own GSTINs. period: "MMYYYY". Writes the period record and a GST Log
+	row "Tie-out". Returns its status: "Tied" (locked), "Gap", "Unreadable" or "Awaiting filed data".
 	"""
 	require(EXPLAIN_ROLES)
 	_own_gstin(gstin)
 	_period_arg(period)
 	from accounts_intelligence.gst import tieout
 
+	# tieout.check works a period out only while India Compliance's GST Return Log shows it Filed (relock gives None
+	# otherwise, after setting the record aside): refused here first, so the period stays Reopened
+	status = frappe.db.get_value(
+		"GST Return Log", {"gstin": gstin, "return_type": "GSTR3B", "return_period": period}, "filing_status"
+	)
+	if status != "Filed":
+		frappe.throw(
+			_(
+				"GSTR-3B {0} of {1} is not filed as India Compliance shows it (GST Return Log: {2}): a period is locked "
+				"against its filed return. Check the filing status (Portal data), then lock it again."
+			).format(period, gstin, status or _("none"))
+		)
 	doc = tieout.relock(gstin, period)
+	if doc is None:  # India Compliance stopped showing it filed meanwhile
+		frappe.throw(_("GSTR-3B {0} of {1} is not filed: it cannot be locked.").format(period, gstin))
 	register.log(
 		"Tie-out",
 		"Accounts Intelligence GST Period",

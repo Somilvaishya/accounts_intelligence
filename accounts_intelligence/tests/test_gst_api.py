@@ -168,6 +168,28 @@ class TestAPIArguments(GSTTestCase):
 			with self.subTest(name), self.assertRaisesRegex(frappe.ValidationError, "is not a period"):
 				call(COMPANY_GSTIN, "2026-13")
 
+	def test_lock_period_refuses_a_period_india_compliance_does_not_show_filed(self):
+		"""tieout.relock gives None when India Compliance's GST Return Log does not show the GSTR-3B filed: lock_period
+		refuses in plain words (no AttributeError) and leaves the period Reopened."""
+		from accounts_intelligence.gst import tieout
+		from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN
+
+		period = this_period()
+		frappe.db.delete(tieout.DOCTYPE, {"gstin": COMPANY_GSTIN, "period": period})
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "return_period": period})
+		frappe.get_doc({"doctype": tieout.DOCTYPE, "gstin": COMPANY_GSTIN, "period": period, "status": "Reopened"}).insert(
+			ignore_permissions=True
+		)
+		for status in (None, "Not Filed"):
+			if status:
+				frappe.get_doc({"doctype": "GST Return Log", "return_type": "GSTR3B", "gstin": COMPANY_GSTIN,
+								"company": COMPANY, "return_period": period, "filing_status": status}).insert(
+					ignore_permissions=True
+				)  # fmt: skip
+			with self.subTest(status), self.assertRaisesRegex(frappe.ValidationError, "not filed"):
+				api.lock_period(COMPANY_GSTIN, period)
+			self.assertEqual(frappe.db.get_value(tieout.DOCTYPE, tieout.name_of(COMPANY_GSTIN, period), "status"), "Reopened")
+
 	def test_explain_without_gstin_or_period_still_works(self):
 		doc = TestAPI.unbilled(self)
 		self.assertTrue(api.explain("R6", INWARD, doc.name, "Accepted risk", "freight"))
