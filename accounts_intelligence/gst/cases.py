@@ -196,7 +196,7 @@ def _gstins(gstin=None) -> list[str]:
 def listed(gstin: str | None = None, kind: str | None = None, status: str | None = None, today=None) -> dict:
 	"""api.cases: {"rows", "totals", "options"}."""
 	rows = rows_of(_gstins(gstin), kind, status, today)
-	return {"rows": rows, "totals": totals(rows), "options": options()}
+	return {"rows": rows, "totals": totals(rows), "options": options() if frappe.db.table_exists(DOCTYPE) else {}}
 
 
 def due(gstins, today=None) -> list[dict]:

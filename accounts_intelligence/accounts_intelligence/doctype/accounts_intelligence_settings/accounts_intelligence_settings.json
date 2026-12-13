@@ -48,7 +48,8 @@
   "gst_download_2a",
   "gst_aato_band",
   "gst_reversal_account",
-  "gst_common_credit_basis"
+  "gst_common_credit_basis",
+  "gst_rule_86b"
  ],
  "fields": [
   {
@@ -345,6 +346,14 @@
    "fieldtype": "Select",
    "label": "Common Credit (Rules 42/43)",
    "options": "Non-stock items\nMarked bills only"
+  },
+  {
+   "default": "Not known",
+   "description": "Rule 86B: a month over ₹50 lakh of taxable supplies pays at least 1% of its output tax in cash, unless exempt (income tax over ₹1 lakh in each of the last two years, a refund over ₹1 lakh last year, a government body or PSU). Not known: a short month is amber (check); Not exempt: red; Exempt: no check.",
+   "fieldname": "gst_rule_86b",
+   "fieldtype": "Select",
+   "label": "Rule 86B Exemption",
+   "options": "Not known\nExempt\nNot exempt"
   }
  ],
  "issingle": 1,
