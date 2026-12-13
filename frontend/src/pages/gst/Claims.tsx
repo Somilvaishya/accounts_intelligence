@@ -99,6 +99,9 @@ function inPeriod(row: Row, tab: ClaimTab, period: string) {
   return true;
 }
 
+/** A bill's key in the table and in "Claim all late". */
+const claimKey = (r: Row) => `${r.doctype}|${r.name}`;
+
 export default function Claims() {
   const shell = useGst();
   const { gstin, range } = shell;
@@ -110,6 +113,8 @@ export default function Claims() {
   const deferred = params.get("deferred") === "1" && UNCLAIMED_TABS.includes(asked);
   const serverTab = SERVER_TAB[asked];
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  // The rows the table shows (its search and column filters): "Claim all late" acts on those only.
+  const [shownKeys, setShownKeys] = useState<Set<string> | null>(null);
   const loaded = useGstLoad(
     () => whenBoot(shell, () => getClaims(serverTab, gstin, range.from, range.to).then((data) => ({ serverTab, data }))),
     `${serverTab}|${gstin}|${range.from}|${range.to}|${shell.version}|${!!boot}`,
@@ -186,7 +191,10 @@ export default function Claims() {
             <ReadyPanel boot={boot} rows={rows} canClaim={canAct} onClaim={(g, p) => setDialog({ kind: "ready", gstin: g, period: p })}
               onShow={(p) => set({ period: p })} />
           )}
-          {tab === "missed" && <MissedPanel shell={shell} rows={rows} canClaim={canAct} onLate={(list, p) => setDialog({ kind: "late", rows: list, period: p })} />}
+          {tab === "missed" && (
+            <MissedPanel shell={shell} rows={shownKeys ? rows.filter((r) => shownKeys.has(claimKey(r))) : rows} hidden={shownKeys ? rows.filter((r) => !shownKeys.has(claimKey(r))).length : 0}
+              canClaim={canAct} onLate={(list, p) => setDialog({ kind: "late", rows: list, period: p })} />
+          )}
           {tab === "stuck" && <Groups rows={rows} group={group} onGroup={(g) => set({ group: g === group ? "" : g, step: "" })} />}
           <ByClass rows={rows} portal={tab === "portal_only"} tab={tab} gstin={gstin} range={range} />
           {/* Table 4 follows the period the page shows: the Ready link's period, else the end of the chosen range. */}
@@ -196,7 +204,8 @@ export default function Claims() {
             <DataTable
               rows={shown}
               columns={columns}
-              rowKey={(r) => `${r.doctype}|${r.name}`}
+              rowKey={claimKey}
+              onShown={setShownKeys}
               search={search}
               searchPlaceholder="Bill, supplier, GSTIN, reason"
               csvName={`gst-${tab.replace(/_/g, "-")}${gstin ? `-${gstin}` : ""}.csv`}
@@ -297,7 +306,7 @@ function ClaimReadyDialog({ shell, gstin, period, onClose }: { shell: GstShell; 
       }}>
       <p>
         Claim every bill of {state} <span className="tabular-nums">{gstin}</span> that is ready for GSTR-3B <b>{label}</b>,
-        whatever period is chosen at the top?
+        whatever period is chosen at the top and whatever the table's search or filters show?
       </p>
       <p className="mt-2">
         {table.error ? <span className="text-rose-700 dark:text-rose-400">{table.error}</span>
@@ -421,9 +430,10 @@ function ReadyPanel({ boot, rows, canClaim, onClaim, onShow }: {
 }
 
 /** What a bill missed in a filed return can do: go late into the open return (here), or be recorded in the filed
- * period when the filed return did carry it (GSTR-3B → Table 4 → Fix register). */
-function MissedPanel({ shell, rows, canClaim, onLate }: {
-  shell: GstShell; rows: Row[]; canClaim: boolean; onLate: (rows: Row[], period: string) => void;
+ * period when the filed return did carry it (GSTR-3B → Table 4 → Fix register). `rows`: the bills the table shows;
+ * `hidden`: those its search or column filters hide, left out of "Claim all late". */
+function MissedPanel({ shell, rows, hidden, canClaim, onLate }: {
+  shell: GstShell; rows: Row[]; hidden: number; canClaim: boolean; onLate: (rows: Row[], period: string) => void;
 }) {
   const late = new Map<string, Row[]>();
   for (const r of rows) if (r.late_ok && r.late_period) late.set(r.late_period, [...(late.get(r.late_period) ?? []), r]);
@@ -461,6 +471,12 @@ function MissedPanel({ shell, rows, canClaim, onLate }: {
       {refused > 0 && (
         <p className="text-xs text-amber-700 dark:text-amber-400">
           {bills(refused)} cannot be claimed late yet: each row says why.
+        </p>
+      )}
+      {hidden > 0 && (
+        <p className="text-xs text-amber-700 dark:text-amber-400">
+          {bills(hidden)} of this tab {hidden === 1 ? "is" : "are"} hidden by the table's search or column filters: left out here. Clear them to
+          claim {hidden === 1 ? "it" : "them"} too.
         </p>
       )}
     </section>

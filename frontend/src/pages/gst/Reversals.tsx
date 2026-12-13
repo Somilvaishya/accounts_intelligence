@@ -69,6 +69,8 @@ export default function Reversals() {
   const rule: RuleKey = (RULES.map((r) => r[0]) as string[]).includes(ruleKey(params.get("rule") ?? "") || (params.get("rule") ?? ""))
     ? (ruleKey(params.get("rule") ?? "") || (params.get("rule") as RuleKey)) : "";
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // The rows the table shows (its search and column filters): Book acts on the ticked ones among them only.
+  const [shownKeys, setShownKeys] = useState<Set<string> | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [made, setMade] = useState<{ je: string; what: string } | null>(null);
   // Opened from a month close step: the reversals of that GSTR-3B period only (the period each is due in).
@@ -94,7 +96,10 @@ export default function Reversals() {
       return n;
     }, { replace: true });
   };
-  const ticked = rows.filter((r) => selected.has(rowKey(r)));
+  // Ticked and shown: what Book acts on. A row ticked, then hidden by the search or a filter, keeps its tick but is
+  // left out, and the bar says so.
+  const tickedAll = rows.filter((r) => selected.has(rowKey(r)));
+  const ticked = tickedAll.filter((r) => !shownKeys || shownKeys.has(rowKey(r)));
   // Not bookable: 17(5) (India Compliance books it) and a due row that already has a draft journal entry.
   const bookable = new Set(rows.filter((r) => ruleKey(r.rule) !== "17(5)" && !(r.state === "due" && r.journal_entry)).map(rowKey));
   const selectable = !!boot.can_act && (tab === "due" || tab === "reclaim due");
@@ -155,8 +160,8 @@ export default function Reversals() {
         ? <Totals totals={totalsOf(all)} tab={tab} rule={rule} scope={`Totals of the rows shown (${only.period ? only.label : "the period chosen"})`} />
         : <Totals totals={loaded.data.totals ?? []} tab={tab} rule={rule} scope="Totals for every period" />)}
 
-      {selectable && ticked.length > 0 && (
-        <ActionBar tab={tab} rows={ticked} onClear={() => setSelected(new Set())} onDialog={setDialog} />
+      {selectable && tickedAll.length > 0 && (
+        <ActionBar tab={tab} rows={ticked} hidden={tickedAll.length - ticked.length} onClear={() => setSelected(new Set())} onDialog={setDialog} />
       )}
 
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
@@ -168,6 +173,7 @@ export default function Reversals() {
             resetKey={`${tab}|${rule}|${only.label}`}
             onRowClick={(r) => r.reference_doctype && r.reference_name && isBill(r.reference_doctype) && shell.openBill({ doctype: r.reference_doctype, name: r.reference_name })}
             selection={selectable ? { selected, onChange: (next) => setSelected(new Set([...next].filter((k) => bookable.has(k)))) } : undefined}
+            onShown={setShownKeys}
             empty={`${{ due: "No reversal is due", booked: "No reversal is booked", "reclaim due": "Nothing to reclaim", reclaimed: "Nothing reclaimed", all: "No reversal" }[tab]}${only.period ? ` in ${only.label}` : ""}.`}
             minWidth="1300px" />
         </section>
@@ -346,20 +352,31 @@ function ReclaimDialog({ shell, rows, onClose, onMade }: { shell: GstShell; rows
 }
 
 /** What the ticked rows can become: one reversal per rule and GSTIN, posted in an open period; reclaims together. */
-function ActionBar({ tab, rows, onClear, onDialog }: { tab: Tab; rows: ReversalRow[]; onClear: () => void; onDialog: (d: Dialog) => void }) {
+/** `rows`: ticked and shown, what Book acts on; `hidden`: ticked rows the search or a filter hides, left out. */
+function ActionBar({ tab, rows, hidden, onClear, onDialog }: {
+  tab: Tab; rows: ReversalRow[]; hidden: number; onClear: () => void; onDialog: (d: Dialog) => void;
+}) {
   const groups = new Set(rows.map((r) => `${r.rule}|${r.gstin}`));
   const one = groups.size === 1 ? rows[0] : null;
   const tax = rows.reduce((t, r) => ({ igst: t.igst + r.igst, cgst: t.cgst + r.cgst, sgst: t.sgst + r.sgst, cess: t.cess + r.cess }), { igst: 0, cgst: 0, sgst: 0, cess: 0 });
   return (
-    <div className="sticky top-16 z-20 flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-surface px-3 py-2 shadow-pop">
-      <span className="text-sm font-medium">{count(rows.length)} ticked · {rupees(taxOf(tax))}</span>
-      {tab === "due" && (
+    <div className="sticky top-16 z-20 flex flex-wrap items-center gap-2 rounded-lg border border-accent/30 bg-surface px-3 py-2 shadow-pop" role="status">
+      <span className="text-sm font-medium">
+        {rows.length ? <>{count(rows.length)} ticked{hidden ? " and shown" : ""} · {rupees(taxOf(tax))}</> : "No ticked row is shown"}
+      </span>
+      {tab === "due" && rows.length > 0 && (
         one
           ? <button className="btn-primary" onClick={() => onDialog({ kind: "reverse", rule: one.rule, gstin: one.gstin, rows, tax })}>Book reversal…</button>
           : <span className="text-xs text-amber-700 dark:text-amber-400">Tick rows of one rule and one GSTIN: one journal entry each.</span>
       )}
-      {tab === "reclaim due" && <button className="btn-primary" onClick={() => onDialog({ kind: "reclaim", rows })}>Book reclaim</button>}
+      {tab === "reclaim due" && rows.length > 0 && <button className="btn-primary" onClick={() => onDialog({ kind: "reclaim", rows })}>Book reclaim</button>}
       <button className="ml-auto text-xs text-ink-3 hover:text-ink" onClick={onClear}>Clear</button>
+      {hidden > 0 && (
+        <span className="basis-full text-xs text-amber-700 dark:text-amber-400">
+          {count(hidden)} {rows.length ? "more " : ""}ticked {hidden === 1 ? "row is" : "rows are"} hidden by the search or a filter: left out. Clear the filter to
+          book {hidden === 1 ? "it" : "them"} too.
+        </span>
+      )}
     </div>
   );
 }

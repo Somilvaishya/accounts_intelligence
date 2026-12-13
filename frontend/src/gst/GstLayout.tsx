@@ -4,7 +4,9 @@
 // every link to another page), the bill and breakup drawers, the action notices, and the freshness of each page's
 // data (fresh.tsx). It never loads the inter-company dashboard (a company site cannot answer it) and has no
 // assistant panel. The period in the address is the top bar's: `from` – `to`; a link's (or an opened address's)
-// `period=MMYYYY` (with `quarter=1`, its quarter) becomes that `from` – `to`, so a link opens on its month.
+// `period=MMYYYY` (with `quarter=1`, its quarter) becomes that `from` – `to`, so a link opens on its month. A page's
+// own state never goes under `period` (Claims's "ready for" aside, never taken: ownPeriodPage): what GSTR-3B opens is
+// its `month`, so Back, Forward and a reload never take it for a link and move the top bar.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate, useNavigationType, useOutletContext, useSearchParams } from "react-router-dom";
 import { SERVER_MESSAGE, useLoad } from "../api";
@@ -99,8 +101,8 @@ export const useGst = () => useOutletContext<GstShell>();
 
 const USER = document.getElementById("root")?.dataset.user || "";
 /** The filters every page shares: kept on the top bar's links and on every link from one page to another. A link's
- * `period` becomes the top bar's `from` – `to` on arrival; a `period` a page writes in place (the GSTR-3B period it
- * opens, Month close's quarter) or Claims's "ready for" month is the page's own and is not kept. */
+ * `period` becomes the top bar's `from` – `to` on arrival; a page's own month (GSTR-3B's `month`, the period it
+ * opens) or Claims's "ready for" `period` is the page's own and is not kept. */
 const KEPT = ["gstin", "from", "to"] as const;
 
 /** Claims's Ready and Missed tabs read `period` as the GSTR-3B month bills are ready for (or claimed late in), over
@@ -158,8 +160,10 @@ export default function GstLayout() {
   // The page's path after /gst: "" for the Dashboard.
   const pageKey = pathname.replace(/^\/gst\/?/, "").replace(/\/$/, "");
   // A page opened or a link followed with `period` (and `quarter=1`): that month (or quarter) is the top bar's period,
-  // written as `from` – `to` in place of it. A page writing its own `period` in place (the GSTR-3B period it opens, a
-  // step's quarter on Month close) is not a link: it keeps it, and the top bar does not move.
+  // written as `from` – `to` in place of it. Every page's own state goes under another name (GSTR-3B's `month`), so
+  // an address a page wrote never holds `period`: Back, Forward or a reload to it leaves the top bar where it was.
+  // Only Claims's "ready for" `period` stays the page's (ownPeriodPage); a page writing `period` in place would not
+  // move the top bar at once either (a replace on the same page is no arrival).
   const location = useLocation();
   const navigation = useNavigationType();
   const seenPath = useRef<string | null>(null);
@@ -230,9 +234,9 @@ export default function GstLayout() {
     if (isd && !ISD_PAGES.has(pageKey)) navigate(link("/gst/isd", { gstin: g, period: undefined }));
     else update({ gstin: g });
   };
-  // The top bar's period is every page's: a link's own period (such as Claims's "ready for") gives way to it, so the
-  // two never disagree.
-  const setRange = (r: Range) => update({ from: r.from, to: r.to, period: undefined, quarter: undefined });
+  // The top bar's period is every page's: a link's own period (such as Claims's "ready for") or a page's own month
+  // (GSTR-3B's) gives way to it, so the two never disagree.
+  const setRange = (r: Range) => update({ from: r.from, to: r.to, period: undefined, quarter: undefined, month: undefined });
   const shell: GstShell = {
     boot: boot.data, bootError: boot.error, gstin, setGstin, range, setRange, month: range.to, query, link, to, version, refresh,
     notify: setNotice, openBill: setBill, home, openHelp: (key) => setHelp({ key: key ?? null }), calendar,

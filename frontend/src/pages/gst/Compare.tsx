@@ -374,12 +374,18 @@ function Documents({ shell, boot, tab, source2a = false, result, view, head, lim
   const table = useColumnFilters(all, fields, `${tab}|${source2a}`);
   const rows = table.shown;
   // The bulk action: the suggested IMS action on every row listed (and let through the column filters) that does not
-  // have it yet.
-  const suggested = tab === "purchases" && !source2a ? rows.filter((r) => asDecision(r.suggested_ims) && r.portal && r.ims && r.ims.action !== r.suggested_ims) : [];
+  // have it yet; the ones the column filters hide are left out, and the dialog says how many.
+  const wantsSuggested = (r: CompareRow) => !!asDecision(r.suggested_ims) && !!r.portal && !!r.ims && r.ims.action !== r.suggested_ims;
+  const suggested = tab === "purchases" && !source2a ? rows.filter(wantsSuggested) : [];
+  const suggestedHidden = tab === "purchases" && !source2a ? all.filter(wantsSuggested).length - suggested.length : 0;
   const canAct = !!boot.can_act;
   const showGstin = !shell.gstin && boot.gstins.length > 1;
   const onScreen = printing ? rows : rows.slice(0, limit);
   const totals = { books: sumOf(rows, (r) => headOf(r.erp, head)), portal: sumOf(rows, (r) => headOf(r.portal, head)), delta: sumOf(rows, (r) => deltaOf(r, head)) };
+  // Δ is Books − portal on every row that has one; a row with no difference worked out (a summary row of a filed
+  // GSTR-1, a return not read) is left out of Δ only, and the total says how many.
+  const noDelta = rows.filter((r) => deltaOf(r, head) == null && (headOf(r.erp, head) != null || headOf(r.portal, head) != null)).length;
+  const noDeltaNote = noDelta ? `${count(noDelta)} with no Δ worked out, left out of Δ` : null;
 
   return (
     <>
@@ -435,7 +441,10 @@ function Documents({ shell, boot, tab, source2a = false, result, view, head, lim
                   <td className="px-4 py-2.5">Total of {count(rows.length)} shown</td>
                   <td className="whitespace-nowrap px-3 py-2.5 text-right">{rupees(totals.books)}</td>
                   <td className="whitespace-nowrap px-3 py-2.5 text-right">{rupees(totals.portal)}</td>
-                  <td className="whitespace-nowrap px-3 py-2.5 text-right">{rupees(totals.delta)}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                    {rupees(totals.delta)}
+                    {noDeltaNote && <div className="text-[11px] font-normal text-amber-700 dark:text-amber-400">{noDeltaNote}</div>}
+                  </td>
                   <td colSpan={purchases ? 4 : 2} />
                 </tr>
               </tfoot>
@@ -465,7 +474,7 @@ function Documents({ shell, boot, tab, source2a = false, result, view, head, lim
               </li>
             ))}
           </ul>
-          <TotalsLine n={rows.length} className="md:hidden" items={[["Books", totals.books], [portalWord, totals.portal], ["Δ", totals.delta]]} />
+          <TotalsLine n={rows.length} className="md:hidden" items={[["Books", totals.books], [portalWord, totals.portal], ["Δ", totals.delta]]} note={noDeltaNote} />
           {rows.length > limit && !printing && (
             <button type="button" className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken print:hidden" onClick={() => setLimit(limit + PAGE)}>
               Show {count(Math.min(PAGE, rows.length - limit))} more of {count(rows.length - limit)}
@@ -475,7 +484,7 @@ function Documents({ shell, boot, tab, source2a = false, result, view, head, lim
       )}
 
       {ask && <ImsDialog shell={shell} ask={ask} onClose={() => setAsk(null)} />}
-      {apply && <ApplyDialog shell={shell} rows={suggested} onClose={() => setApply(false)} />}
+      {apply && <ApplyDialog shell={shell} rows={suggested} hidden={suggestedHidden} onClose={() => setApply(false)} />}
     </>
   );
 }
@@ -504,11 +513,12 @@ function Side({ value, taxable, period, missing }: { value: number | null; taxab
   );
 }
 
-/** Books − portal: of one tax head when one is chosen, else the row's gap. */
+/** Books − portal: the row's gap, or with a head chosen, that head's part of it, worked out the way the gap is (and the
+ * server's head filter): a side that is not there counts as nil. So the footer's Books − portal is its Δ, with or
+ * without a head. A row whose gap is not worked out has none for a head either. */
 function deltaOf(r: CompareRow, head: Head | "") {
-  const a = headOf(r.erp, head);
-  const b = headOf(r.portal, head);
-  return head ? (a != null && b != null ? Math.round((a - b) * 100) / 100 : null) : r.gap;
+  if (!head || r.gap == null) return r.gap;
+  return Math.round(((headOf(r.erp, head) ?? 0) - (headOf(r.portal, head) ?? 0)) * 100) / 100;
 }
 
 function Delta({ r, head, plain = false }: { r: CompareRow; head: Head | ""; plain?: boolean }) {
@@ -661,7 +671,9 @@ function ImsDialog({ shell, ask, onClose }: { shell: GstShell; ask: ImsAsk; onCl
   );
 }
 
-function ApplyDialog({ shell, rows, onClose }: { shell: GstShell; rows: CompareRow[]; onClose: () => void }) {
+/** `rows`: the documents listed and let through the column filters; `hidden`: those the column filters hide, left
+ * out. */
+function ApplyDialog({ shell, rows, hidden, onClose }: { shell: GstShell; rows: CompareRow[]; hidden: number; onClose: () => void }) {
   const groups = (["Accepted", "Pending", "Rejected"] as ImsDecision[])
     .map((action) => ({ action, rows: rows.filter((r) => r.suggested_ims === action) }))
     .filter((g) => g.rows.length);
@@ -677,6 +689,12 @@ function ApplyDialog({ shell, rows, onClose }: { shell: GstShell; rows: CompareR
           </li>
         ))}
       </ul>
+      {hidden > 0 && (
+        <p className="mt-2 text-amber-700 dark:text-amber-400">
+          {count(hidden)} more {hidden === 1 ? "document has" : "documents have"} a suggested action but {hidden === 1 ? "is" : "are"} hidden by the
+          column filters: left out.
+        </p>
+      )}
       <p className="mt-2 text-ink-3">
         Each is checked first, as when done by hand. They are saved here; the portal has them only after the next IMS upload, and each row's
         IMS column shows ours against the portal's.
@@ -705,10 +723,10 @@ function Suppliers({ shell, boot, tab, data, view, set }: {
     { key: "erp", label: purchases ? "Books ITC" : "Books tax", kind: "amount", value: (r) => r.erp },
     { key: "portal", label: purchases ? "2B ITC" : "GSTR-1", kind: "amount", value: (r) => r.portal },
     { key: "gap", label: "Difference", kind: "amount", value: (r) => r.gap },
-    { key: "missing_portal", label: purchases ? "Missing in 2B" : "Not in GSTR-1", kind: "amount", value: (r) => r.missing_in_2b },
-    { key: "missing_books", label: "Missing in books", kind: "amount", value: (r) => r.missing_in_books },
+    { key: "missing_portal", label: purchases ? "Missing in 2B" : "Not in GSTR-1", kind: "count", value: (r) => r.missing_in_2b },
+    { key: "missing_books", label: "Missing in books", kind: "count", value: (r) => r.missing_in_books },
     ...(purchases ? [
-      { key: "ims", label: "Open IMS", kind: "amount", value: (r) => r.ims_pending },
+      { key: "ims", label: "Open IMS", kind: "count", value: (r) => r.ims_pending },
       { key: "filed", label: "GSTR-1 / 3B", kind: "pick", value: (r) => `${filedWord(r.gstr1_filed)} / ${filedWord(r.gstr3b_filed)}` },
     ] as FilterField<CompareSupplierRow>[] : []),
   ], [tab, purchases]);

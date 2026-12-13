@@ -10,7 +10,7 @@ import {
   HEADS, downloadExcel, getRedList, reopenReview, type Heads, type MissingItem, type RedItem, type RedSummary, type SalesIssue,
 } from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
-import { FilterMenu, sumOf, useColumnFilters, type FilterField } from "../../gst/ColumnFilters";
+import { FilterMenu, useColumnFilters, type FilterField } from "../../gst/ColumnFilters";
 import { ExportMenu, usePrinting } from "../../gst/Export";
 import {
   AREAS, AREA_LABEL, HEAD_LABEL, HELP, addHeads, amount, byPeriod, codeOrder, codeTitle, count, deskUrl, humanize, isBill, isPeriod, ownPage,
@@ -37,6 +37,44 @@ const PERIOD_RULES = new Set(["R13", "R14"]);
 /** A tie-out gap is explained (and reopened) on its period, which locks it: not here. */
 const EXPLAINED_ON_PERIOD = "R13";
 const PER_GROUP = 10;
+/** Rules whose amounts are not tax: interest and late fee short paid, by head. */
+const NOT_TAX = new Set(["L3", "L4"]);
+/** An issue carries tax when its rule's amounts are tax and it names some (GSTR-9C's turnover gap carries none). */
+const carriesTax = (i: RedItem) => !NOT_TAX.has(i.code) && HEADS.some((h) => Math.abs(i.amounts[h] ?? 0) >= 0.005);
+
+/** The tax of the issues shown, each document's tax per head counted once: a bill named by two rules (claimed and in no
+ * GSTR-2B, and the claim differs from GSTR-2B) is one bill's tax, not two. Per document and head the largest amount of
+ * its issues is taken (the tax at stake), plus and minus both counted (gross), as the groups do; net beside it. */
+function taxShown(items: RedItem[]) {
+  const best = new Map<string, number>();
+  let without = 0;
+  for (const i of items) {
+    if (!carriesTax(i)) {
+      without += 1;
+      continue;
+    }
+    // The document: the bill when there is one (as the item shows it), else what the issue names (a record and its
+    // table or line), else the rule's own period of the GSTIN.
+    const bill = i.bill ?? (isBill(i.reference_doctype) ? i.reference_name : null);
+    const doc = bill ? `bill|${bill}`
+      : i.reference_name || i.document ? `ref|${i.reference_doctype ?? ""}|${i.reference_name ?? ""}|${i.document ?? ""}`
+        : `own|${i.code}|${i.gstin}|${i.period ?? ""}`;
+    for (const h of HEADS) {
+      const v = i.amounts[h] ?? 0;
+      if (Math.abs(v) < 0.005) continue;
+      const key = `${doc}|${h}`;
+      const had = best.get(key);
+      if (had === undefined || Math.abs(v) > Math.abs(had)) best.set(key, v);
+    }
+  }
+  let gross = 0;
+  let net = 0;
+  for (const v of best.values()) {
+    gross += Math.abs(v);
+    net += v;
+  }
+  return { gross: Math.round(gross * 100) / 100, net: Math.round(net * 100) / 100, withTax: items.length - without, without };
+}
 
 type Dialog = { kind: "explain"; item: RedItem } | { kind: "reopen"; item: RedItem };
 
@@ -93,7 +131,8 @@ export default function Issues() {
     { key: "period", label: "Period", kind: "pick", value: (i) => i.period, text: (i) => (i.period ? periodLabel(i.period) : "") },
     { key: "gstin", label: "GSTIN", kind: "pick", value: (i) => i.gstin, text: (i) => places?.find((g) => g.gstin === i.gstin)?.state ?? i.gstin },
     { key: "document", label: "Document", kind: "text", value: (i) => i.reference_name, text: (i) => [i.bill, i.document, humanize(i.message)].filter(Boolean).join(" ") },
-    { key: "tax", label: "Tax", kind: "amount", value: (i) => taxOf(i.amounts) },
+    // Interest, late fee and an issue with no amount are no tax: they never match a tax filter.
+    { key: "tax", label: "Tax", kind: "amount", value: (i) => (carriesTax(i) ? taxOf(i.amounts) : null) },
   ], [places]);
   const table = useColumnFilters(listed, fields);
   const shown = table.shown;
@@ -105,7 +144,7 @@ export default function Issues() {
   }), [dataItems, rule, text, codes, upto]);
 
   const inArea = area && area !== "data" ? shown.filter((i) => areaOf(i) === area) : shown;
-  const shownTax = sumOf(inArea, (i) => taxOf(i.amounts));
+  const shownTax = taxShown(inArea);
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
   const open = (section: "current" | "earlier") => items.filter((i) => i.section === section && !i.explained && i.severity === "red").length;
@@ -182,8 +221,19 @@ export default function Issues() {
         </div>
         {showItc && loaded.data && inArea.length > 0 && (
           <p className="text-xs tabular-nums text-ink-3" aria-live="polite">
-            Total of the {count(inArea.length)} {inArea.length === 1 ? "issue" : "issues"} shown: <span className="font-semibold text-ink">{rupees(shownTax)}</span> tax
-            (each item's net amount, summed)
+            {shownTax.withTax > 0 ? (
+              <>
+                Tax of the {count(shownTax.withTax)} {shownTax.withTax === 1 ? "issue" : "issues"} shown that carry tax:{" "}
+                <span className="font-semibold text-ink" title="Plus and minus both counted">{rupees(shownTax.gross)}</span>
+                {Math.abs(shownTax.net - shownTax.gross) >= 0.01 && <> gross, {rupees(shownTax.net)} net</>}
+                {" "}(a document named by two rules counted once per head)
+              </>
+            ) : <>None of the {count(inArea.length)} {inArea.length === 1 ? "issue" : "issues"} shown carries tax</>}
+            {shownTax.without > 0 && shownTax.withTax > 0 && (
+              <span className="text-amber-700 dark:text-amber-400">
+                {" "}· {count(shownTax.without)} {shownTax.without === 1 ? "issue" : "issues"} without tax (interest, late fee, no amount) left out
+              </span>
+            )}
           </p>
         )}
       </div>

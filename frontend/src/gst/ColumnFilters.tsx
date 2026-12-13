@@ -1,14 +1,19 @@
 // Filters on a list's columns, one set of pieces for every list of the GST section: DataTable, and the tables built by
 // hand (Compare's documents, suppliers and reversals, branch transfers, TDS / TCS, Issues). A small control in a
-// column's head opens its filter: a text column matches "contains", an amount takes ≥ and ≤, a column with a few
-// values (a status, a kind, a period) is picked from them. Nothing is open until asked. Each filter set is a chip
-// with a × (the page's chip style, ClearChip) beside "n of m shown"; the list's totals add up the rows shown.
+// column's head opens its filter: a text column matches "contains", an amount (or a count) takes ≥ and ≤, a column
+// with a few values (a status, a kind, a period) is picked from them. Nothing is open until asked. Each filter set is
+// a chip with a × (the page's chip style, ClearChip) beside "n of m shown"; the list's totals add up the rows shown.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import Icon from "../components/Icon";
 import { count, rupees } from "./format";
 import { Popover } from "./Scope";
 
-export type FilterKind = "text" | "amount" | "pick";
+/** "amount": ≥ / ≤ in rupees; "count": ≥ / ≤ of a count (bills, documents), written with no ₹. A value not known
+ * (null) matches neither. */
+export type FilterKind = "text" | "amount" | "count" | "pick";
+
+/** ≥ / ≤ of a number: an amount or a count. */
+const numeric = (kind: FilterKind | undefined) => kind === "amount" || kind === "count";
 
 export interface FilterField<T> {
   key: string;
@@ -81,12 +86,13 @@ function chipLabel(field: { label: string }, kind: FilterKind, f: FieldFilter) {
     const list = f.pick ?? [];
     return `${field.label}: ${list.slice(0, 2).join(", ")}${list.length > 2 ? ` +${list.length - 2}` : ""}`;
   }
-  if (kind === "amount") {
+  if (numeric(kind)) {
     const lo = readAmount(f.min);
     const hi = readAmount(f.max);
-    if (lo != null && hi != null) return `${field.label} ${rupees(lo)} – ${rupees(hi)}`;
-    if (lo != null) return `${field.label} ≥ ${rupees(lo)}`;
-    return `${field.label} ≤ ${rupees(hi)}`;
+    const say = (n: number | null) => (kind === "count" ? count(n) : rupees(n));
+    if (lo != null && hi != null) return `${field.label} ${say(lo)} – ${say(hi)}`;
+    if (lo != null) return `${field.label} ≥ ${say(lo)}`;
+    return `${field.label} ≤ ${say(hi)}`;
   }
   return `${field.label} contains “${(f.text ?? "").trim()}”`;
 }
@@ -105,7 +111,7 @@ export function useColumnFilters<T>(rows: T[], fields: FilterField<T>[], resetKe
   const values = useMemo(() => {
     const out: Record<string, Map<string, number>> = {};
     for (const field of fields) {
-      if (field.kind === "amount" || field.kind === "text") continue;
+      if (numeric(field.kind) || field.kind === "text") continue;
       const seen = new Map<string, number>();
       for (const row of rows) {
         const w = wordsOf(field, row);
@@ -132,7 +138,7 @@ export function useColumnFilters<T>(rows: T[], fields: FilterField<T>[], resetKe
       const f = filters[field.key];
       if (!isSet(f)) continue;
       const kind = kinds[field.key];
-      if (kind === "amount") {
+      if (numeric(kind)) {
         const lo = readAmount(f.min);
         const hi = readAmount(f.max);
         if ((lo != null && Number.isNaN(lo)) || (hi != null && Number.isNaN(hi))) {
@@ -306,18 +312,18 @@ function FilterPanel<T>({ table, field, onDone, back = false }: { table: ColumnF
           </button>
         )}
         <span className="font-semibold">{field.label}</span>
-        <span className="text-xs text-ink-3">{kind === "amount" ? "between" : kind === "pick" ? "is any of" : "contains"}</span>
+        <span className="text-xs text-ink-3">{numeric(kind) ? "between" : kind === "pick" ? "is any of" : "contains"}</span>
       </div>
       <div className="min-h-0 overflow-y-auto p-3">
         {kind === "text" && (
           <input autoFocus className="field w-full" placeholder="Contains…" value={value.text ?? ""} aria-label={`${field.label} contains`}
             onChange={(e) => set({ text: e.target.value })} onKeyDown={enter} />
         )}
-        {kind === "amount" && (
+        {numeric(kind) && (
           <div className="grid grid-cols-2 gap-2">
             <label className="space-y-1">
               <span className="block text-xs text-ink-3">≥ at least</span>
-              <input autoFocus className="field w-full tabular-nums" inputMode="decimal" placeholder="₹0" value={value.min ?? ""}
+              <input autoFocus className="field w-full tabular-nums" inputMode="decimal" placeholder={kind === "count" ? "0" : "₹0"} value={value.min ?? ""}
                 aria-label={`${field.label} at least`} onChange={(e) => set({ ...value, min: e.target.value })} onKeyDown={enter} />
             </label>
             <label className="space-y-1">
@@ -354,12 +360,14 @@ function FilterPanel<T>({ table, field, onDone, back = false }: { table: ColumnF
   );
 }
 
-/** Totals of the rows shown, for a list of cards (a phone): "Total of 12 shown · Books ₹… · Portal ₹…". */
-export function TotalsLine({ n, items, className = "" }: { n: number; items: [string, number | null][]; className?: string }) {
+/** Totals of the rows shown, for a list of cards (a phone): "Total of 12 shown · Books ₹… · Portal ₹…"; `note` says
+ * what a total leaves out. */
+export function TotalsLine({ n, items, note, className = "" }: { n: number; items: [string, number | null][]; note?: ReactNode; className?: string }) {
   return (
     <p className={`flex flex-wrap gap-x-3 gap-y-0.5 border-t-2 border-line bg-sunken/40 px-4 py-2 text-xs font-semibold tabular-nums ${className}`}>
       <span>Total of {count(n)} shown</span>
       {items.map(([label, value]) => <span key={label}><span className="font-normal text-ink-3">{label} </span>{rupees(value)}</span>)}
+      {note && <span className="basis-full font-normal text-amber-700 dark:text-amber-400">{note}</span>}
     </p>
   );
 }

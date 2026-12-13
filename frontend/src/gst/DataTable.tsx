@@ -27,8 +27,10 @@ export interface Column<T> {
   className?: string;
   /** In the CSV only, not on screen. */
   hidden?: boolean;
-  /** The column's filter: "text" (contains), "amount" (≥ / ≤), "pick" (from its values), false for none. Default: an
-   * amount column's is an amount; another's a pick list when the rows hold a few values, else "contains". */
+  /** The column's filter: "text" (contains), "amount" (≥ / ≤ in rupees), "count" (≥ / ≤ of a count: bills,
+   * documents, no ₹), "pick" (from its values), false for none. Default: an amount column's is an amount; another's a
+   * pick list when the rows hold a few values, else "contains". A figure not known (null) never matches ≥ / ≤ and
+   * sorts last, whichever way. */
   filter?: FilterKind | false;
 }
 
@@ -51,8 +53,12 @@ interface Props<T> {
   resetKey?: string;
   minWidth?: string;
   /** Tick boxes in the first column: the keys ticked, and what a tick changes. The header box ticks every row the
-   * filters let through. */
+   * filters let through. A tick stays on a row the search or a filter then hides: a bulk action acts on the ticked
+   * rows shown only (onShown), and says how many it leaves out. */
   selection?: { selected: Set<string>; onChange: (next: Set<string>) => void };
+  /** The keys of the rows shown (let through the search and the column filters), each time they change: what a bulk
+   * action of the page may act on. */
+  onShown?: (keys: Set<string>) => void;
   /** A line under the row, across every column, such as why an action on it was refused. */
   rowNote?: (row: T) => ReactNode;
   /** The CSV comes from the server (every row, also those not listed): a link instead of the rows on screen. */
@@ -73,7 +79,7 @@ const COLLATOR = new Intl.Collator("en", { numeric: true });
 
 export default function DataTable<T>({
   rows, columns, rowKey, search, searchPlaceholder = "Search", csvName, onRowClick, rowClass, actions, toolbar, empty,
-  resetKey, minWidth = "1100px", selection, rowNote, csvHref, csvLabel, csvTitle, searchParam, print = true,
+  resetKey, minWidth = "1100px", selection, onShown, rowNote, csvHref, csvLabel, csvTitle, searchParam, print = true,
 }: Props<T>) {
   const [params, setParams] = useSearchParams();
   const [own, setOwn] = useState("");
@@ -117,7 +123,13 @@ export default function DataTable<T>({
     return [...list].sort((a, b) => {
       const x = column.value(a);
       const y = column.value(b);
-      if (column.amount) return sign * (Number(x ?? 0) - Number(y ?? 0));
+      if (column.amount) {
+        // A figure not known sorts last, whichever way: it is neither the least nor the most.
+        const xn = x == null || x === "";
+        const yn = y == null || y === "";
+        if (xn || yn) return xn === yn ? 0 : xn ? 1 : -1;
+        return sign * (Number(x) - Number(y));
+      }
       return sign * COLLATOR.compare(String(x ?? ""), String(y ?? ""));
     });
   }, [table.shown, text, sort, columns, search]);
@@ -141,6 +153,11 @@ export default function DataTable<T>({
     ]);
   };
   const shownKeys = useMemo(() => shown.map(rowKey), [shown, rowKey]);
+  // Told to the page only when the rows shown change (a page's inline rowKey makes a new list every render).
+  const shownSig = shownKeys.join("\u0001");
+  useEffect(() => {
+    onShown?.(new Set(shownKeys));
+  }, [shownSig]);
   const tickedShown = selection ? shownKeys.filter((k) => selection.selected.has(k)).length : 0;
   const tickAll = () => {
     if (!selection) return;

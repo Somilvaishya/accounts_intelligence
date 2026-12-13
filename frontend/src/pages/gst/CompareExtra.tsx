@@ -208,9 +208,9 @@ export function BranchTransfersView({ shell, boot, period }: { shell: GstShell; 
                 <tfoot className="border-t-2 border-line bg-sunken/40 font-semibold">
                   <tr className="text-right tabular-nums">
                     <td className="px-4 py-2.5 text-left">Total of {count(pairs.length)} shown</td>
-                    <td className="whitespace-nowrap px-3 py-2.5">{rupees(sumOf(pairs, (r) => taxOfFig(r.sent)))}</td>
-                    <td className="whitespace-nowrap px-3 py-2.5">{rupees(sumOf(pairs, (r) => taxOfFig(r.booked)))}</td>
-                    <td className="whitespace-nowrap px-4 py-2.5">{rupees(sumOf(pairs, (r) => taxOfFig(r.difference)))}</td>
+                    <KnownTotal pairs={pairs} side="sent" />
+                    <KnownTotal pairs={pairs} side="booked" />
+                    <KnownTotal pairs={pairs} side="difference" last />
                   </tr>
                 </tfoot>
               )}
@@ -219,5 +219,17 @@ export function BranchTransfersView({ shell, boot, period }: { shell: GstShell; 
         </section>
       )}
     </div>
+  );
+}
+
+/** A column's total over the pairs shown; the pairs whose figure is not known (the receiver's bills not read, say) are
+ * left out, and said so, never added as nil. */
+function KnownTotal({ pairs, side, last = false }: { pairs: BranchPair[]; side: "sent" | "booked" | "difference"; last?: boolean }) {
+  const unknown = pairs.filter((r) => taxOfFig(r[side]) == null).length;
+  return (
+    <td className={`whitespace-nowrap py-2.5 ${last ? "px-4" : "px-3"}`}>
+      {unknown === pairs.length ? <span className="text-ink-3">—</span> : rupees(sumOf(pairs, (r) => taxOfFig(r[side])))}
+      {unknown > 0 && <div className="text-[11px] font-normal text-amber-700 dark:text-amber-400">{count(unknown)} not known, left out</div>}
+    </td>
   );
 }

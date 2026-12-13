@@ -3,7 +3,6 @@
 // quarter-end months only: the server says which period the steps are for. Without a period in the address it
 // opens on the oldest period with an overdue step or a return whose filing status is not known (from the next
 // actions), else the open one; a period with only data missing never picks it.
-import { useEffect } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import Icon from "../../components/Icon";
 import { Message } from "../../Layout";
@@ -28,12 +27,12 @@ function oldestUrgent(actions: NextAction[], gstin: string) {
 export default function Close() {
   const shell = useGst();
   const boot = readyBoot(shell);
-  const [params, setParams] = useSearchParams();
+  const [, setParams] = useSearchParams();
   const gstin = boot ? oneGstin(boot, shell.gstin) : "";
-  const wanted = params.get("period");
-  // A link's period, else the last month of the period chosen at the top; with neither, the oldest one urgent.
-  const linked = isPeriod(wanted) ? wanted : null;
-  const chosen = linked ?? shell.month ?? null;
+  // The last month of the period chosen at the top (a link's period becomes it, GstLayout); with none, the oldest one
+  // urgent. The page writes no period of its own into the address: what it shows is the top bar's month, or the
+  // server's quarter for it (the picker shows that), so Back or a reload never moves the top bar.
+  const chosen = shell.month ?? null;
   // No period asked: the oldest one with a return overdue or not known. Only loaded when needed.
   const actions = useGstLoad(
     () => (gstin && !chosen ? whenBoot(shell, () => getNextActions(gstin)) : new Promise<NextAction[]>(() => {})),
@@ -52,18 +51,6 @@ export default function Close() {
   const data = loaded.data?.gstin === gstin ? loaded.data : undefined;
   // Loaded for what is asked now: until then `data` is the previous period's.
   const fresh = loaded.key === key && !loaded.loading;
-
-  // The server answered for the quarter of a mid-quarter month (or the period was chosen here by default): the
-  // address shows that period too, so the picker and the steps agree. Only on an answer to what is asked now, never
-  // on the previous period's, which would send the picker back.
-  useEffect(() => {
-    if (!fresh || !data || !linked || data.period === linked) return;
-    setParams((p) => {
-      const n = new URLSearchParams(p);
-      n.set("period", data.period);
-      return n;
-    }, { replace: true });
-  }, [fresh, data, linked, setParams]);
 
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;

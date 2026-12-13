@@ -15,7 +15,7 @@ import {
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import {
   BADGE, DUE_LABEL, DUE_TONE, GSTR3B_TONE, HEAD_LABEL, HELP, PAGE_LABEL, TABLE_LABEL, TABLE_STATE_LABEL, TABLE_TONE, amount, byPeriod, count,
-  gstinPlace, humanize, periodLabel, placeOfSupply, rupees, taxOf, zeroHeads, type Tone,
+  gstinPlace, humanize, isPeriod, periodLabel, placeOfSupply, rupees, taxOf, zeroHeads, type Tone,
 } from "../../gst/format";
 import { useGstLoad } from "../../gst/fresh";
 import { useGst, type GstShell } from "../../gst/GstLayout";
@@ -53,8 +53,10 @@ function Gstr3bPeriods() {
   const { gstin } = shell;
   const boot = readyBoot(shell);
   const [params] = useSearchParams();
-  // A link's period opens; with one GSTIN and one month chosen at the top, that month opens.
-  const wanted = params.get("period") ?? (shell.range.from && shell.range.from === shell.range.to ? shell.range.to : null);
+  // The period opened here (a tab picked writes it as `month`, the page's own: never the top bar's), else a link's
+  // period (the top bar's month once it has arrived), else, with one month chosen at the top, that month.
+  const mine = params.get("month");
+  const wanted = (isPeriod(mine) ? mine : null) ?? params.get("period") ?? (shell.range.from && shell.range.from === shell.range.to ? shell.range.to : null);
   const [openRow, setOpenRow] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialogs | null>(null);
   const loaded = useGstLoad(() => whenBoot(shell, () => getGstr3bPeriods(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
@@ -264,7 +266,8 @@ function Detail({ period: p, tieout, tieoutsLoading, shell, onDialog }: {
     setParams((old) => {
       const n = new URLSearchParams(old);
       n.set("tab", t);
-      n.set("period", p.period);
+      // The page's own month, not `period`: Back or a reload to this address reopens it, and the top bar stays.
+      n.set("month", p.period);
       return n;
     }, { replace: true });
   };
