@@ -201,8 +201,8 @@ class TestDue(CaseTest):
 		self.assertIn("C1", item["title"])
 
 	def test_notices_with_a_reply_window_in_the_law_are_due_by_it_when_no_date_is_typed(self):
-		"""GSTR-3A (s.46: the return within 15 days), REG-31 (rule 21A(2A): explain within 30 days), ASMT-10 (rule 99(2):
-		ASMT-11 within 30 days), DRC-01B and DRC-01C (rules 88C(2) / 88D(2): Part B within 7 days): due that many days
+		"""GSTR-3A (s.46: the return within 15 days), REG-31 (rule 21A(2A): explain within 30 days), ASMT-10 (rule 99(1):
+		ASMT-11 within at most 30 days), DRC-01B and DRC-01C (rules 88C(2) / 88D(2): Part B within 7 days): due that many days
 		from the date issued when no due date is typed; a typed one wins; other forms are not dated."""
 		self.assertTrue({"GSTR-3A", "REG-31", "DRC-01B", "DRC-01C", "ASMT-10"} <= set(cases.options()["form"]))
 		issued = add_days(self.today, -3)
@@ -218,6 +218,39 @@ class TestDue(CaseTest):
 			found = {i["title"] for i in calendar.calendar(COMPANY_GSTIN)["items"] if i["cycle"] == "notices"}
 		self.assertTrue(any("GSTR-3A" in t and "W-GSTR-3A" in t for t in found))
 		self.assertTrue(any("REG-31" in t for t in found))
+
+	def test_the_law_each_reply_window_comes_from(self):
+		"""ASMT-10: rule 99(1) has the reply within the time the notice gives, at most 30 days (99(2) is paying the
+		discrepancy, not the window)."""
+		self.assertEqual(set(cases.REPLY_LAW), set(cases.REPLY_DAYS))
+		self.assertIn("99(1)", cases.REPLY_LAW["ASMT-10"])
+		self.assertNotIn("99(2)", cases.REPLY_LAW["ASMT-10"])
+		self.assertIn("at most 30 days", cases.REPLY_LAW["ASMT-10"])
+
+	def test_the_default_due_date_follows_later_edits_of_the_date_and_form(self):
+		"""A due date the law's window filled in moves with the date issued and the form while it is still that
+		default; one typed (or changed) by hand stays."""
+		issued = add_days(self.today, -3)
+		doc = case(reference_no="W-edit", form="ASMT-10", issued_on=issued)
+		self.assertEqual(getdate(doc.due_date), getdate(add_days(issued, 30)))
+		doc.issued_on = add_days(issued, -10)
+		doc.save()
+		self.assertEqual(getdate(doc.due_date), getdate(add_days(issued, 20)))
+		doc.form = "DRC-01B"
+		doc.save()
+		self.assertEqual(getdate(doc.due_date), getdate(add_days(issued, -3)))
+		row = api.case_save({"name": doc.name, "issued_on": str(issued), "due_date": str(doc.due_date)})
+		self.assertEqual(row["due_date"], str(add_days(issued, 7)))  # the page sends the old default back: still default
+		doc.reload()
+		doc.form = "DRC-07"  # no window in the law: no default
+		doc.save()
+		self.assertIsNone(doc.due_date)
+		typed = case(reference_no="W-typed-edit", form="REG-31", issued_on=issued)
+		typed.due_date = add_days(self.today, 45)
+		typed.save()
+		typed.issued_on = add_days(issued, -5)
+		typed.save()
+		self.assertEqual(getdate(typed.due_date), getdate(add_days(self.today, 45)))
 
 	def test_needs_you_and_verdict_say_what_is_due(self):
 		self.assertFalse([n for n in home.home(COMPANY_GSTIN)["needs_you"] if n["key"] == "cases"])
@@ -319,6 +352,15 @@ class TestPaymentsAndTreatment(CaseTest):
 			case(section="74", tax_treatment="Claimable as ITC", payments=[self.pay("Tax")])
 		self.assertIn("17(5)(i)", str(caught.exception))
 		self.assertEqual(case(reference_no="S74", section="74", tax_treatment="Expense", payments=[self.pay("Tax")]).section, "74")
+
+	def test_section_74_is_not_claimable_before_any_payment_either(self):
+		with self.assertRaises(frappe.ValidationError) as caught:
+			case(reference_no="S74-early", section="74", tax_treatment="Claimable as ITC")
+		self.assertIn("17(5)(i)", str(caught.exception))
+		doc = case(reference_no="S74-later", section="73", tax_treatment="Claimable as ITC")
+		doc.section = "74"
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
 
 	def test_sections_129_and_130_block_tax_paid_before_1_november_2024(self):
 		"""Section 17(5)(i) named sections 74, 129 and 130 until the Finance (No. 2) Act, 2024 kept only section 74 (up

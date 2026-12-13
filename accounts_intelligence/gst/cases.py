@@ -20,8 +20,10 @@ wilful misstatement or suppression: s.17(5)(i)), or under section 129 / 130 and 
 stood until the Finance (No. 2) Act, 2024); chosen on a section 73 demand it is warned of, not refused. Whether the
 books took such tax as ITC anyway is the 17(5) watch's (law.py, B1).
 
-A notice whose reply window the law sets (REPLY_DAYS: GSTR-3A, REG-31, ASMT-10, DRC-01B, DRC-01C) is due that many days
-from the date issued when no due date is typed, so it reaches the calendar and Needs you like any dated case.
+A notice whose reply window the law sets (REPLY_DAYS: GSTR-3A, REG-31, ASMT-10, DRC-01B, DRC-01C; REPLY_LAW says where
+each comes from) is due that many days from the date issued when no due date is typed, so it reaches the calendar and
+Needs you like any dated case; while the due date is still that default it follows later edits of the date issued and
+the form (no window: no default). A section 74 case is never "Claimable as ITC", payments recorded or not.
 Nothing here works anything out of the books: a case is what the accountant recorded.
 """
 
@@ -48,9 +50,16 @@ SECTIONS = ("73", "74", "74A", "76", "122-125", "129", "130", "Other")
 BLOCKED_SECTIONS = ("74",)
 BLOCKED_UNTIL = {"129": "2024-11-01", "130": "2024-11-01"}
 # The reply window the law gives a notice, from the date it is issued: a case of the form with no due date typed is due
-# by it. GSTR-3A (s.46 and rule 68: the return within 15 days), REG-31 (rule 21A(2A): explain within 30 days), ASMT-10
-# (rule 99(2): ASMT-11 within 30 days), DRC-01B and DRC-01C (rules 88C(2) / 88D(2): Part B within 7 days).
+# by it (REPLY_LAW: where each comes from). For ASMT-10 the 30 days are the ceiling: rule 99(1) has the explanation
+# within the time the notice gives, at most 30 days — the notice's own date, when it gives one, is to be typed.
 REPLY_DAYS = {"GSTR-3A": 15, "REG-31": 30, "ASMT-10": 30, "DRC-01B": 7, "DRC-01C": 7}
+REPLY_LAW = {
+	"GSTR-3A": "section 46 and rule 68: the return within 15 days",
+	"REG-31": "rule 21A(2A): the explanation within 30 days",
+	"ASMT-10": "rule 99(1): the explanation (ASMT-11) within the time the notice gives, at most 30 days",
+	"DRC-01B": "rule 88C(2): Part B within 7 days",
+	"DRC-01C": "rule 88D(2): Part B within 7 days",
+}
 CLAIMABLE = "Claimable as ITC"
 CREDIT_LEDGER = "Credit ledger"
 OUTCOMES = ("In favour", "Against", "Partly")
@@ -100,8 +109,7 @@ def validate(doc):
 		doc.period_from = doc.period_to
 	if doc.period_from and periods.key(doc.period_from) > periods.key(doc.period_to):
 		frappe.throw(_("Period From {0} is after Period To {1}.").format(doc.period_from, doc.period_to))
-	if not doc.due_date and doc.issued_on and doc.form in REPLY_DAYS:
-		doc.due_date = add_days(getdate(doc.issued_on), REPLY_DAYS[doc.form])
+	_default_due_date(doc)
 	for field in ("demand_tax", "demand_interest", "demand_penalty", "demand_late_fee", "amount_applied", "amount_granted"):
 		if flt(doc.get(field)) < 0:
 			frappe.throw(_("{0} cannot be negative.").format(doc.meta.get_label(field)))
@@ -137,7 +145,7 @@ def validate(doc):
 					"ITC again. Choose Expense, or record the tax paid in cash on a case of its own."
 				).format(gst.money(from_credit))
 			)
-		if blocked_tax(doc.section, doc.get("payments") or []):
+		if doc.section in BLOCKED_SECTIONS or blocked_tax(doc.section, doc.get("payments") or []):
 			if doc.section in BLOCKED_SECTIONS:
 				frappe.throw(
 					_(
@@ -165,6 +173,27 @@ def validate(doc):
 	if doc.status == CLOSED and not doc.closed_on:
 		doc.closed_on = getdate()
 	doc.title = " ".join(p for p in (doc.form, doc.kind.lower() if doc.kind else None, doc.reference_no) if p)
+
+
+def reply_due(form, issued_on):
+	"""The due date the law's reply window gives a notice of the form issued then (REPLY_DAYS), else None."""
+	if not issued_on or form not in REPLY_DAYS:
+		return None
+	return add_days(getdate(issued_on), REPLY_DAYS[form])
+
+
+def _default_due_date(doc):
+	"""Fill the due date from the law's reply window when none is typed, and keep it following the date issued and the
+	form while it is still that default (unchanged since it was filled); a date typed or changed by hand stays."""
+	default = reply_due(doc.form, doc.issued_on)
+	before = doc.get_doc_before_save() if not doc.is_new() else None
+	if before and before.due_date and doc.due_date and getdate(doc.due_date) == getdate(before.due_date):
+		was = reply_due(before.form, before.issued_on)
+		if was and getdate(before.due_date) == getdate(was):
+			doc.due_date = default
+			return
+	if not doc.due_date and default:
+		doc.due_date = default
 
 
 def blocked_tax(section, payments) -> list:
