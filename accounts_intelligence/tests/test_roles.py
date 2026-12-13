@@ -70,7 +70,8 @@ class TestRoles(FrappeTestCase):
 		frappe.db.set_single_value(SETTINGS, self.saved)
 
 	def _client(self, server_url):
-		frappe.db.set_single_value(SETTINGS, {"mode": "Client", "server_url": server_url})
+		# A company site without GST control: with it on, the site serves the GST section itself (roles.page_access).
+		frappe.db.set_single_value(SETTINGS, {"mode": "Client", "server_url": server_url, "gst_enabled": 0})
 
 	def test_setup_creates_both_roles_once(self):
 		roles.setup()

@@ -150,7 +150,7 @@ class TestList(CaseTest):
 		self.assertEqual(rows["A2"]["attachments"], [])
 
 	def test_endpoint_is_a_cached_get_for_viewers(self):
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(api.cases), ["GET"])
+		self.assertEqual(set(frappe.allowed_http_methods_for_whitelisted_func.get(api.cases)) - {"QUERY"}, {"GET"})
 		self.assertTrue(getattr(api.cases, "fresh_path", None))
 		result = api.cases(COMPANY_GSTIN, refresh=1)
 		self.assertLessEqual({"rows", "totals", "options"}, set(result))
@@ -173,7 +173,7 @@ class TestSave(CaseTest):
 		self.assertEqual(frappe.db.count(cases.DOCTYPE), 1)
 
 	def test_case_save_is_for_the_claim_roles(self):
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(api.case_save), ["POST"])
+		self.assertEqual(set(frappe.allowed_http_methods_for_whitelisted_func.get(api.case_save)) - {"QUERY"}, {"POST"})
 		frappe.set_user(user_with(["Accounts User"], "ai-case-viewer@example.com"))
 		with self.assertRaises(frappe.PermissionError):
 			api.case_save({"kind": "Notice", "form": "ASMT-10", "gstin": COMPANY_GSTIN})

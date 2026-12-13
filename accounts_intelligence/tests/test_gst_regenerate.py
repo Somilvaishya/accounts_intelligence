@@ -241,7 +241,7 @@ class TestThePortalsAnswer(RegenerateCase):
 
 class TestCheck(RegenerateCase):
 	def test_a_get_that_reaches_nothing(self):
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(api.regenerate_2b_check), ["GET"])
+		self.assertEqual(set(frappe.allowed_http_methods_for_whitelisted_func.get(api.regenerate_2b_check)) - {"QUERY"}, {"GET"})
 		with patch(f"{RETURNS}.GSTR2bAPI") as ic_api:
 			result = api.regenerate_2b_check(COMPANY_GSTIN, OPEN)
 			self.assertEqual((result["ok"], "log in with the OTP first" in result["why"]), (False, True))

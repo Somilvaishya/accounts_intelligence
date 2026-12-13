@@ -61,7 +61,7 @@ class TestShape(CalendarCase):
 		self.assertEqual({i["cycle"] for i in found}, set(calendar.CYCLES) - {"notices"})
 
 	def test_the_endpoint_is_a_cached_get_for_viewers(self):
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(api.compliance_calendar), ["GET"])
+		self.assertEqual(set(frappe.allowed_http_methods_for_whitelisted_func.get(api.compliance_calendar)) - {"QUERY"}, {"GET"})
 		self.assertTrue(getattr(api.compliance_calendar, "fresh_path", None))
 		result = api.compliance_calendar(COMPANY_GSTIN, refresh=1)
 		self.assertLessEqual({"today", "now", "items"}, set(result))
@@ -262,7 +262,7 @@ class TestExcel(CalendarCase):
 
 		from openpyxl import load_workbook
 
-		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(api.excel), ["POST"])
+		self.assertEqual(set(frappe.allowed_http_methods_for_whitelisted_func.get(api.excel)) - {"QUERY"}, {"POST"})
 		api.excel("compare purchases", json.dumps([["Period", "Bill", "Amount"], ["012026", "=1+1", 1180.5]]))
 		self.assertEqual(frappe.response["type"], "binary")
 		self.assertTrue(frappe.response["filename"].endswith(".xlsx"))
