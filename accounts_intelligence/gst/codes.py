@@ -20,6 +20,7 @@ TITLES = {
 	"R14": "Books changed after the period was locked",
 	"R15": "Unclaimed bill near or past its Section 16(4) limit",
 	"R16": "ITC Claim Period changed outside the register",
+	"R17": "GSTR-2B documents downloaded differ from GSTR-2B's own summary",
 	# sales and GSTR-1
 	"S1": "Document differs between books and filed GSTR-1",
 	"S2": "Sales books changed after GSTR-1 was filed",
@@ -46,6 +47,15 @@ TITLES = {
 	"L9": "Unclaimed ITC accounts differ from the register's unclaimed ITC",
 	"L10": "Tax payable accounts differ from 6.1 tax paid in cash",
 	"L11": "GST suspense account not nil",
+	# GSTR-3B Table 4 row by row (liability/gstr3b.py, P2-2) and GSTN's auto-populated GSTR-3B (liability/autoliab.py)
+	"L12": "Filed GSTR-3B Table 4 row differs from the books (4(A)(1)-(4), 4(B)(1), 4(D))",
+	"L13": "Filed GSTR-3B 4(A)(1), 4(A)(4) or 4(D)(2) differs from GSTR-2B",
+	"L14": "4(D)(1) reclaim beyond the ECRS balance rebuilt from the returns",
+	"L15": "Books' GSTR-3B liability differs from GSTN's auto-populated liability (GSTR-1 / 1A): correct it through GSTR-1A before filing",
+	"L16": "Books' GSTR-3B ITC differs from GSTN's auto-populated ITC (GSTR-2B)",
+	# notice risk (gst/notice_risk.py, P2-6)
+	"N1": "DRC-01B notice risk (Rule 88C): GSTR-1 tax above GSTR-3B tax",
+	"N2": "DRC-01C notice risk (Rule 88D): GSTR-3B ITC above GSTR-2B",
 	# law checks (round 6, law.py)
 	"B1": "Section 17(5): bill may carry blocked credit",
 	"B2": "Supplier credit note pending in IMS: ITC to reduce",
