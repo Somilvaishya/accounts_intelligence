@@ -14,9 +14,15 @@ As worked out here, per GSTIN and GSTR-3B period (a quarterly filer's quarter):
 	            recipient pays the tax are exempt supplies here; India Compliance reports them in 3.1(a)),
 	            F = 3.1(a) + (b) + (c) + (e) taxable value
 	C2 (42)     eligible ITC of the items that are not fixed assets, of the Purchase Invoices claimed in the period that
-	            the accountant marked "Common credit (Rules 42/43)" (ai_itc_common)
-	Tm (43)     eligible ITC of the fixed-asset items of those bills ÷ 60, for each month of the 60 from the invoice month;
-	            a month before the bill's claim period counts in the claim period (the credit reaches the ledger then)
+	            the accountant marked "Common credit (Rules 42/43)" (ai_itc_common); round 6, with the setting "Common
+	            Credit (Rules 42/43)" at "Non-stock items" (the default, basis()): also the eligible ITC of every other
+	            claimed bill's items that are not stock items (no Item, or Item.is_stock_item 0: services, expenses,
+	            consumables) nor fixed assets, unless the bill is marked "Not common credit" (ai_itc_not_common)
+	Tm (43)     eligible ITC of the fixed-asset items of the bills marked common ÷ 60, for each month of the 60 from the
+	            invoice month; a month before the bill's claim period counts in the claim period (the credit reaches the
+	            ledger then)
+	E ÷ F       not rounded before it is applied (the comparison's Delhi October: 10,020 ÷ 7,24,82,407.45 is 0.000138242;
+	            rounded to 0.000138 it would make 18.42 into 18.38)
 	required    D1 + Te per head (each month's Te at the ratio of its own period)
 	booked      submitted "Reversal Of ITC" journal entries with Reversal Type "As per rules 42 & 43 of CGST Rules" posted
 	            in the period, except those booked through the register, which count for the period they were booked
@@ -198,7 +204,7 @@ def ratio(gstin: str, period: str, cache: dict) -> tuple[float | None, str | Non
 		if figures["total"] is None:
 			return None, None
 		if figures["total"] > 0:
-			return flt(figures["exempt"] / figures["total"], 6), current
+			return figures["exempt"] / figures["total"], current  # not rounded (module docstring, E ÷ F)
 		current = periods.return_period(gstin, periods.shift(months_of(gstin, current)[0], -1))
 	return None, None
 
@@ -206,20 +212,40 @@ def ratio(gstin: str, period: str, cache: dict) -> tuple[float | None, str | Non
 # ── common credit ───────────────────────────────────────────────────────────
 
 
+NON_STOCK = "Non-stock items"
+MARKED_ONLY = "Marked bills only"
+BASES = (NON_STOCK, MARKED_ONLY)
+# by default an unmarked claimed bill's non-stock items that are not fixed assets are common (module docstring, C2)
+BY_DEFAULT = """or (ifnull(pi.ai_itc_not_common, 0) = 0 and ifnull(item.is_fixed_asset, 0) = 0
+				and ifnull(master.is_stock_item, 0) = 0)"""
+
+
+def basis() -> str:
+	"""The setting "Common Credit (Rules 42/43)": Non-stock items (the default, also when never set) or Marked bills
+	only."""
+	if not frappe.get_meta(gst.SETTINGS).has_field("gst_common_credit_basis"):
+		return NON_STOCK
+	value = frappe.db.get_single_value(gst.SETTINGS, "gst_common_credit_basis")
+	return value if value in BASES else NON_STOCK
+
+
 def common_bills(gstin: str) -> list[frappe._dict]:
-	"""Claimed Purchase Invoices of the GSTIN marked common credit, each with its eligible ITC split into fixed-asset
-	items (Rule 43) and the rest (Rule 42), one query."""
+	"""Claimed Purchase Invoices of the GSTIN whose credit is common (module docstring, C2 and Tm), each with its eligible
+	ITC split into fixed-asset items (Rule 43) and the rest (Rule 42), one query. A bill marked common counts whole; by
+	default (basis Non-stock items) an unmarked bill counts with its non-stock items that are not fixed assets."""
+	by_default = basis() == NON_STOCK and frappe.get_meta("Purchase Invoice").has_field("ai_itc_not_common")
 	rows = frappe.db.sql(
-		"""
+		f"""
 		select pi.name, pi.ai_itc_claimed_in as claimed_in, pi.posting_date, pi.bill_date,
 			ifnull(item.is_fixed_asset, 0) as asset,
 			sum(item.igst_amount) as igst, sum(item.cgst_amount) as cgst, sum(item.sgst_amount) as sgst,
 			sum(ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0)) as cess
 		from `tabPurchase Invoice` pi
 		join `tabPurchase Invoice Item` item on item.parent = pi.name and item.parenttype = 'Purchase Invoice'
+		left join `tabItem` master on master.name = item.item_code
 		where pi.company_gstin = %(gstin)s and pi.company = %(company)s and pi.docstatus = 1
-			and pi.ai_itc_status = %(claimed)s and ifnull(pi.ai_itc_common, 0) = 1
-			and ifnull(item.is_ineligible_for_itc, 0) = 0
+			and pi.ai_itc_status = %(claimed)s and ifnull(item.is_ineligible_for_itc, 0) = 0
+			and (ifnull(pi.ai_itc_common, 0) = 1 {BY_DEFAULT if by_default else ""})
 		group by pi.name, asset
 		""",
 		{"gstin": gstin, "company": gst.site_company(), "claimed": gst.STATUS_CLAIMED},
@@ -406,7 +432,7 @@ def annual(rows, year, applicable) -> dict:
 			add(monthly, row["required_42"])
 			exempt += flt(row["exempt_turnover"])
 			total += flt(row["total_turnover"])
-	share = flt(exempt / total, 6) if readable and total > 0 else (None if not readable else 0.0)
+	share = exempt / total if readable and total > 0 else (None if not readable else 0.0)
 	required = _times(common, share) if share is not None else None
 	if required is not None and not applicable:
 		required = zero()
@@ -437,7 +463,13 @@ def months(gstin: str, fy: str) -> dict:
 		out.append({**row, "state": _state(row, result["applicable"], gstin)})
 	why = (
 		"Rules 42 / 43 apply: exempt (nil-rated, exempt or non-GST) supplies in the year. Common credit is the ITC of "
-		"bills marked \"Common credit (Rules 42/43)\"; E and F come from the books' GSTR-3B 3.1."
+		+ (
+			"bills marked \"Common credit (Rules 42/43)\" and of the non-stock items of every other claimed bill not "
+			"marked \"Not common credit\""
+			if basis() == NON_STOCK
+			else "bills marked \"Common credit (Rules 42/43)\""
+		)
+		+ "; E and F come from the books' GSTR-3B 3.1."
 		if result["applicable"]
 		else "Not applicable: no exempt, nil-rated or non-GST supplies in the year (3.1(c) and 3.1(e) are nil)."
 	)

@@ -23,8 +23,10 @@ class Rule42Case(SalesCase):
 		frappe.db.delete(DOCTYPE)
 		frappe.db.sql(
 			"""update `tabPurchase Invoice` set ai_itc_status='Unclaimed', ai_itc_claimed_in=null, ai_itc_common=0,
-			itc_claim_period='Deferred' where ai_itc_status='Claimed' or ai_itc_common=1"""
+			ai_itc_not_common=0, itc_claim_period='Deferred'
+			where ai_itc_status='Claimed' or ai_itc_common=1 or ai_itc_not_common=1"""
 		)
+		frappe.db.set_single_value("Accounts Intelligence Settings", "gst_common_credit_basis", None)
 		frappe.db.sql(
 			"""update `tabJournal Entry` set docstatus=2
 			where voucher_type in ('Reversal Of ITC', 'Reclaim of ITC Reversal') and docstatus=1"""
@@ -43,6 +45,92 @@ class Rule42Case(SalesCase):
 		if asset:
 			frappe.db.set_value("Purchase Invoice Item", {"parent": bill.name}, "is_fixed_asset", 1)
 		return bill
+
+
+	def claimed(self, item_code="_Test Non Stock Item", claimed_in="112026", posting_date=NOV, **kwargs):
+		"""A claimed bill not marked either way (the default basis decides)."""
+		bill = self.make_pi(posting_date=posting_date, set_posting_time=1, bill_date=posting_date, item_code=item_code,
+							**kwargs)  # fmt: skip
+		frappe.db.set_value("Purchase Invoice", bill.name, {"ai_itc_status": "Claimed", "ai_itc_claimed_in": claimed_in})
+		return bill
+
+
+class TestCommonCreditBasis(Rule42Case):
+	"""Round 6 (U2 / G6): with the default basis "Non-stock items", common credit C2 is the ITC of claimed bills' items
+	that are not stock items (services, expenses, consumables), unless the bill is marked "Not common credit"; a bill
+	marked "Common credit" counts whole, as before; the setting "Marked bills only" keeps the round-2 rule."""
+
+	def month(self, period="112026"):
+		return next(m for m in rule42.months(COMPANY_GSTIN, FY)["months"] if m["period"] == period)
+
+	def test_default_counts_non_stock_items_of_claimed_bills(self):
+		self.sales()
+		self.claimed()  # _Test Non Stock Item: ITC 9 + 9
+		self.claimed(item_code="_Test Trading Goods 1")  # a stock item: goods for resale, not common
+		row = self.month()
+		self.assertEqual(row["common"], {"igst": 0, "cgst": 9, "sgst": 9, "cess": 0})
+		self.assertEqual(row["required"]["cgst"], 4.5)
+		self.assertEqual(row["state"], "due")
+
+	def test_a_bill_marked_not_common_is_left_out(self):
+		self.sales()
+		bill = self.claimed()
+		frappe.db.set_value("Purchase Invoice", bill.name, "ai_itc_not_common", 1)
+		self.assertEqual(self.month()["common"]["cgst"], 0)
+		self.assertEqual(self.month()["state"], "no common credit")
+
+	def test_a_bill_marked_common_counts_whole(self):
+		self.sales()
+		self.common()  # _Test Trading Goods 1, marked: the override
+		self.assertEqual(self.month()["common"]["cgst"], 9)
+
+	def test_not_common_ticked_after_submit_is_logged(self):
+		bill = self.make_pi(posting_date=NOV, set_posting_time=1, bill_date=NOV, item_code="_Test Non Stock Item")
+		bill.reload()
+		bill.ai_itc_not_common = 1
+		bill.save()
+		message = frappe.get_all("Accounts Intelligence GST Log", filters={"documents": ["like", f"%{bill.name}%"]},
+								 pluck="message", order_by="creation desc", limit=1)[0]  # fmt: skip
+		self.assertIn("Not common credit (Rules 42/43) marked", message)
+
+	def test_marked_bills_only(self):
+		frappe.db.set_single_value("Accounts Intelligence Settings", "gst_common_credit_basis", "Marked bills only")
+		self.sales()
+		self.claimed()
+		self.assertEqual(self.month()["common"]["cgst"], 0)
+		self.common()
+		self.assertEqual(self.month()["common"]["cgst"], 9)
+
+	def test_fixed_assets_need_the_mark(self):
+		"""Rule 43 (capital goods) stays with the bills marked common: a non-stock fixed asset is not common by default."""
+		self.sales()
+		bill = self.claimed()
+		frappe.db.set_value("Purchase Invoice Item", {"parent": bill.name}, "is_fixed_asset", 1)
+		row = self.month()
+		self.assertEqual((row["common"]["cgst"], row["common_43"]["cgst"]), (0, 0))
+
+	def test_comparison_delhi_october(self):
+		"""The comparison's acceptance figure (U2): C2 1,33,222.37 × E 10,020 ÷ F 7,24,82,407.45 = 18.42 (IGST 1.08,
+		CGST 8.67, SGST 8.67). The ratio is not rounded before it is applied (0.000138 would give 18.38)."""
+		from unittest.mock import patch
+
+		self.sales(taxable=100, exempt=100, posting_date="2026-10-10")
+		inter, intra = self.claimed(claimed_in="102026"), self.claimed(claimed_in="102026")
+		frappe.db.sql("update `tabPurchase Invoice Item` set igst_amount=7812.37, cgst_amount=0, sgst_amount=0 "
+					  "where parent=%s", inter.name)  # fmt: skip
+		frappe.db.sql("update `tabPurchase Invoice Item` set igst_amount=0, cgst_amount=62705, sgst_amount=62705 "
+					  "where parent=%s", intra.name)  # fmt: skip
+
+		def turnover(gstin, period, cache):
+			if period == "102026":
+				return {"exempt": 10020.0, "total": 72482407.45, "source": "the comparison"}
+			return {"exempt": 0.0, "total": 1.0, "source": "test"}
+
+		with patch.object(rule42, "turnover", side_effect=turnover):
+			row = self.month("102026")
+		self.assertEqual(sum(row["common"].values()), 133222.37)
+		self.assertEqual(row["required_42"], {"igst": 1.08, "cgst": 8.67, "sgst": 8.67, "cess": 0})
+		self.assertEqual(round(sum(row["required"].values()), 2), 18.42)
 
 
 class TestRule42(Rule42Case):

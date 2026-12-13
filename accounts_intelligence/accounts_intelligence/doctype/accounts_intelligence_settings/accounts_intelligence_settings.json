@@ -47,7 +47,8 @@
   "gst_download_gstr1",
   "gst_download_2a",
   "gst_aato_band",
-  "gst_reversal_account"
+  "gst_reversal_account",
+  "gst_common_credit_basis"
  ],
  "fields": [
   {
@@ -335,11 +336,20 @@
    "options": "Account",
    "depends_on": "gst_enabled",
    "description": "The account ITC reversals (Rules 37, 37A, 42 and 43) booked from Accounts Intelligence are charged to, against the Input tax accounts. When empty, the company's Default GST Expense Account is used."
+  },
+  {
+   "default": "Non-stock items",
+   "depends_on": "gst_enabled",
+   "description": "Rules 42 / 43: which claimed credit is common to taxable and exempt supplies. Non-stock items: the ITC of every claimed bill's items that are not stock items (services, expenses, consumables), unless the bill is ticked \"Not common credit (Rules 42/43)\"; a bill ticked \"Common credit (Rules 42/43)\" counts whole. Marked bills only: only bills ticked \"Common credit (Rules 42/43)\". Capital goods (Rule 43) count only on bills ticked common.",
+   "fieldname": "gst_common_credit_basis",
+   "fieldtype": "Select",
+   "label": "Common Credit (Rules 42/43)",
+   "options": "Non-stock items\nMarked bills only"
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 21:00:00.000000",
+ "modified": "2026-12-13 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence Settings",
