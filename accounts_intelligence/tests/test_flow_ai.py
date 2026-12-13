@@ -3,6 +3,8 @@ the GST and inter-company assistants are Flow agents with our read-only tools an
 "Ask AI" button (open_session); without Flow, or before a Flow Model exists, nothing is offered and the button says
 why. No test calls an AI vendor or the flow server (Flow's FakeDaemon stands in)."""
 
+import sys
+import types
 from unittest.mock import patch
 
 import frappe
@@ -37,6 +39,15 @@ class TestFlowAI(GSTTestCase):
 
 	def test_without_flow_nothing_is_offered_and_the_button_says_why(self):
 		with patch.object(flow_agents, "flow_installed", return_value=False):
+			self.assertEqual(flow_agents.agents(), [])
+			result = flow_agents.open_session("gst")
+		self.assertFalse(result["ok"])
+		self.assertIn("Frappe v16.65", result["reason"])
+
+	def test_an_older_flow_without_the_v16_65_api_says_update_frappe(self):
+		older = types.ModuleType("frappe.flow.lib.model")  # Flow before 16.65: frappe.flow is there, is_enabled is not
+		with patch.dict(sys.modules, {"frappe.flow.lib.model": older}):
+			self.assertFalse(flow_agents.flow_installed())
 			self.assertEqual(flow_agents.agents(), [])
 			result = flow_agents.open_session("gst")
 		self.assertFalse(result["ok"])
