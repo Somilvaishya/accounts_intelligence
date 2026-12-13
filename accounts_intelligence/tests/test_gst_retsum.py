@@ -135,19 +135,39 @@ class TestRetsum(UnitTestCase):
 		self.assertEqual(parsed["3.2"]["comp"], [])
 
 	def test_absent_section_of_a_readable_return_is_nil(self):
-		"""B4 / P2-3: GSTN leaves an empty section out of RETSUM, so a section absent from a return that is otherwise
-		readable is nil (Delhi Oct 2026 has no eco_dtls and no inward_sup), never unreadable."""
+		"""B4 / P2-3: GSTN leaves an empty section out of RETSUM, so 3.1.1, 3.2 or 5 absent from a return whose 3.1
+		(sup_details) is there is nil (Delhi Oct 2026 has no eco_dtls and no inward_sup), never unreadable."""
 		raw = fixture("delhi_oct_2026.json")
-		for section in ("eco_dtls", "inward_sup", "inter_sup", "sup_details"):
+		for section in ("eco_dtls", "inward_sup", "inter_sup"):
 			raw["data"].pop(section)
 		parsed = retsum.parse(raw)
 		self.assertEqual(parsed["3.1.1"], {"i": {"taxable": 0, **heads()}, "ii": {"taxable": 0, **heads()}})
 		self.assertEqual(parsed["5"], {"gst": {"inter": 0, "intra": 0}, "nongst": {"inter": 0, "intra": 0}})
 		self.assertEqual(parsed["3.2"], {"unreg": [], "comp": [], "uin": []})
-		for table in ("3.1a", "3.1b", "3.1c", "3.1d", "3.1e"):
-			self.assertEqual(parsed[table], {"taxable": 0, **heads()}, table)
+		self.assertEqual(parsed["3.1a"], {"taxable": 20164183.34, **heads(1816727, 906413, 906413)})
 		self.assertIsNotNone(parsed["4"])
 		self.assertEqual(parsed["6.1"]["itc"]["igst"], heads(1816727, 424639))
+
+	def test_a_return_without_3_1_reads_no_table_of_supplies_as_nil(self):
+		"""Fresh review 2026-12-13: 3.1 (sup_details) is in every GSTR-3B filed on the portal, so a payload without it is
+		not the whole return (a partial RETSUM): 3.1 cannot be read, and 3.1.1, 3.2 and 5 are not nil either (absent is
+		nil only beside a 3.1). A false nil 3.1 would raise a red L1 for every supply in the books."""
+		raw = fixture("delhi_oct_2026.json")
+		for section in ("sup_details", "eco_dtls", "inward_sup", "inter_sup"):
+			raw["data"].pop(section)
+		parsed = retsum.parse(raw)
+		for table in ("3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "5"):
+			self.assertIsNone(parsed[table], table)
+		self.assertIsNotNone(parsed["4"])
+		self.assertEqual(parsed["6.1"]["itc"]["igst"], heads(1816727, 424639))  # what is there is still read
+
+	def test_payment_alone_reads_no_table_of_supplies_as_nil(self):
+		"""A payload holding only 6.1 (tx_pmt) is readable for 6.1 alone: nothing else is nil."""
+		raw = fixture("delhi_oct_2026.json")
+		parsed = retsum.parse({"data": {"tx_pmt": raw["data"]["tx_pmt"]}})
+		for table in ("3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2", "5", "5.1"):
+			self.assertIsNone(parsed[table], table)
+		self.assertIsNotNone(parsed["6.1"])
 
 	def test_present_section_holding_non_numbers_stays_unreadable(self):
 		raw = fixture("delhi_oct_2026.json")

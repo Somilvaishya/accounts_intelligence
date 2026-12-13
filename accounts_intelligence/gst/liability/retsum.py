@@ -16,10 +16,11 @@ Each section is looked for at any depth of what was received. GSTN's documented 
 India Compliance's code, so they are read defensively: a table that is not there, or holds anything but numbers
 where numbers belong, is None (unreadable), never zero, and does not stop the other tables being read. A line
 missing inside a section that is there is an empty line (zero), as GSTN leaves empty lines out. GSTN leaves empty
-sections out too (B4: Delhi's October 2026 return has no eco_dtls and no inward_sup), so 3.1, 3.1.1, 3.2 and 5 (keys
-India Compliance's own report uses) absent from a return that is otherwise readable (a known section other than
-Table 4 is there: Table 4 alone is what a Table 4 typed by hand stores) are nil; a section that is there and holds
-anything but numbers stays unreadable.
+sections out too (B4: Delhi's October 2026 return has no eco_dtls and no inward_sup), so 3.1.1, 3.2 and 5 (keys
+India Compliance's own report uses) absent from a return whose 3.1 (sup_details) is there are nil. 3.1 itself is in
+every GSTR-3B filed on the portal: a payload without it is not the whole return (a partial RETSUM, or a Table 4 typed
+by hand alone), so 3.1 cannot be read and nothing else is taken as nil. A section that is there and holds anything but
+numbers stays unreadable.
 """
 
 import json
@@ -51,9 +52,11 @@ CREDIT_USED = {
 CREDIT_CELLS = frozenset(CREDIT_USED.values())  # the (credit head, head of the tax paid) a return can have
 HAND_TABLES = ("5.1", "6.1")
 DEPTH = 6
-# sections of a GSTR-3B RETSUM; those GSTN leaves out when empty are nil when absent from a readable return (B4)
+# sections of a GSTR-3B RETSUM; those GSTN leaves out when empty are nil when absent beside a 3.1 (B4). 3.1
+# (sup_details) is never left out of a return filed on the portal: absent, it cannot be read (fresh review 2026-12-13)
 SECTIONS = ("sup_details", "eco_dtls", "inter_sup", "itc_elg", "inward_sup", "intr_ltfee", "tx_pmt")
-NIL_WHEN_ABSENT = frozenset({"sup_details", "eco_dtls", "inter_sup", "inward_sup"})
+WHOLE_RETURN = "sup_details"
+NIL_WHEN_ABSENT = frozenset({"eco_dtls", "inter_sup", "inward_sup"})
 
 
 class Unreadable(Exception):
@@ -219,9 +222,9 @@ def _61(payment):
 
 def _section(data, key, fn, *args):
 	"""fn(section, *args) when the section is an object (6.1: an object or a list); a section GSTN leaves out when
-	empty, absent, is read as an empty one (nil); else None."""
+	empty, absent beside a 3.1 (the whole return), is read as an empty one (nil); else None."""
 	section = _find(data, key)
-	if section is None and key in NIL_WHEN_ABSENT:
+	if section is None and key in NIL_WHEN_ABSENT and isinstance(_find(data, WHOLE_RETURN), dict):
 		section = {}
 	if not isinstance(section, dict) and not (key == "tx_pmt" and isinstance(section, list)):
 		return None
