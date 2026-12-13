@@ -293,6 +293,17 @@ def dashboard_boot() -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def setup_checklist() -> list:
+	"""What stops the app from comparing (round 6, G1–G7), one item each, done or not, with what to do
+	(gst/checklist.py): [{key, gstin, done, title, detail, action, link, route}]."""
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import checklist
+
+	return checklist.items()
+
+
+@frappe.whitelist(methods=["GET"])
 def gstin_setup() -> list:
 	"""Every GSTIN of the company's addresses or PAN with its location, category, whether GST control counts it and why
 	not (gst/gstins.py). Read live, like dashboard_boot: a setup screen read right after an address is fixed."""
