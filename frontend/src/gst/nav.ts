@@ -72,6 +72,7 @@ export const NAV: NavTab[] = [
       { label: "Issues", path: "/gst/issues", hint: "Every check that is not fine, by area" },
       { label: "Job work (ITC-04)", path: "/gst/jobwork", hint: "Goods sent to job workers and back" },
       { label: "ISD", path: "/gst/isd", hint: "Input Service Distributor credit" },
+      { label: "TDS / TCS credits", path: "/gst/tdstcs", hint: "Portal TDS / TCS credit vs books; GSTR-8 vs Table 14(a)" },
       { label: "Overview", path: "/gst/overview", hint: "The older summary page" },
     ],
   },

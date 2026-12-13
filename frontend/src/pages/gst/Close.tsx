@@ -222,7 +222,7 @@ function Pill({ value, light = false }: { value: number; light?: boolean }) {
 
 /** Pages that narrow their rows to the `period` of the step that opened them; `quarter=1` tells them a quarterly
  * filer's period is the whole quarter. */
-const PERIOD_PAGES = new Set<string>(["reversals", "jobwork", "isd", "suppliers"]);
+const PERIOD_PAGES = new Set<string>(["reversals", "jobwork", "isd", "tdstcs", "suppliers"]);
 
 /** Steps whose title is a word of the section's own, with a line of help. */
 const STEP_HELP: Record<string, string> = { tieout: HELP["Tie-out"] };

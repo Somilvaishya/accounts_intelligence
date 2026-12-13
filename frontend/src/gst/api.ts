@@ -318,7 +318,7 @@ export interface PortalStatus extends GstinRef {
 
 // Month close, next actions ---------------------------------------------------------------------------------
 export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger", "reversals",
-  "jobwork", "isd", "suppliers", "annual", "home", "compare", "returns", "cases", "reconciliations"] as const;
+  "jobwork", "isd", "tdstcs", "suppliers", "annual", "home", "compare", "returns", "cases", "reconciliations"] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** A screen and its query string: gstin, period, tab, view, rule. */
@@ -810,7 +810,7 @@ export interface Rule42 {
   why: string | null;
 }
 
-// Other returns: job work (ITC-04), ISD, suppliers ----------------------------------------------------------
+// Other returns: job work (ITC-04), ISD, TDS / TCS credits, suppliers ------------------------------------------
 export interface Challan {
   doctype: string;
   name: string;
@@ -869,6 +869,59 @@ export interface IsdRecipient {
 export interface Isd {
   distributor: IsdDistributor[];
   recipient: IsdRecipient[];
+}
+
+/** An e-commerce operator a TCS row's sales went through: its TCS credit, and its GSTR-8 against GSTR-1 Table 14(a).
+ * A figure that is not known is null, never zero. */
+export interface TdsTcsOperator {
+  /** The operator's GSTIN. */
+  etin: string;
+  /** Taxable value of the period's sales through the operator (Sales Invoices with its GSTIN, not reverse charge). */
+  sales_value: number;
+  /** Its TCS credit on the portal (GSTR-2A); null when the period's GSTR-2A is not known. */
+  credit: number | null;
+  first_invoice?: string | null;
+  /** Table 14(a) taxable value in the books (the GSTR-1 books computation, net of returns). */
+  books_14a: number | null;
+  /** The same in the filed GSTR-1; null before it is filed with its figures. */
+  filed_14a: number | null;
+  /** The operator's net value in its GSTR-8 (GSTR-2A TCS rows); null when the period's GSTR-2A is not downloaded. */
+  reported: number | null;
+  /** reported − (filed_14a, else books_14a); null when either side is not known. */
+  difference: number | null;
+  state: "ties" | "differs" | "not_known" | (string & {});
+  /** books_14a, filed_14a, reported, credit, difference (sales_value on an older server): the documents behind each. */
+  drill?: Drill;
+}
+
+export interface TdsTcsRow {
+  gstin: string;
+  period: string;
+  kind: "TDS" | "TCS";
+  /** The period's GSTR-2A credit of the kind, per head; null while GSTR-2A is off or the period not downloaded. */
+  portal: Heads | null;
+  /** Per head only when each head has its own receivable account ("compared": "heads"); else null. */
+  books: Heads | null;
+  difference: Heads | null;
+  /** One account for every head: the comparison is of totals. */
+  total: { portal: number | null; books: number | null; difference: number | null };
+  compared: "heads" | "total";
+  /** The kind has a receivable account in Accounts Intelligence Settings. */
+  accounts_set: boolean;
+  operators: TdsTcsOperator[];
+  /** The period's GSTR-2A was downloaded after it settled (books ahead of the portal is judged only then). */
+  settled?: boolean;
+  /** … after the month was complete (portal ahead of the books is judged only then). */
+  complete?: boolean;
+  downloaded_on?: string | null;
+  first_document?: string | null;
+  first_voucher?: string | null;
+  /** portal, books, difference (the totals columns open the same). */
+  drill?: Drill;
+}
+
+export interface TdsTcs {
+  rows: TdsTcsRow[];
 }
 
 export interface SupplierRow {
@@ -1178,6 +1231,9 @@ export const getJobwork = (gstin?: string) => call<Jobwork>(m("jobwork"), { gsti
 export const markItc04Filed = (gstin: string, period: string, filed: boolean) =>
   call<unknown>(m("mark_itc04_filed"), { gstin, period, filed: filed ? "1" : "0" }, true);
 export const getIsd = (gstin?: string) => call<Isd>(m("isd"), { gstin });
+/** api.tdstcs: { rows }; an older server answered the list itself. `period` narrows to one month on the server. */
+export const getTdsTcs = (gstin?: string, period?: string) =>
+  call<TdsTcs | TdsTcsRow[]>(m("tdstcs"), { gstin, period }).then((d): TdsTcs => (Array.isArray(d) ? { rows: d } : { rows: d?.rows ?? [] }));
 export const getSuppliers = (gstin?: string) => call<Suppliers>(m("suppliers"), { gstin });
 
 export const getAnnual = (gstin: string, fy: string) => call<Annual>(m("annual"), { gstin, fy });

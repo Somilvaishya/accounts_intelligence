@@ -193,6 +193,19 @@ export const PAGE_HELP: Record<string, HelpEntry> = {
     what: "Credit distributed by an Input Service Distributor (GSTR-6) and received from one.",
     steps: ["Match each ISD invoice with its credit."],
   },
+  tdstcs: {
+    title: "TDS / TCS credits",
+    what: "GST deducted by a government buyer (TDS, GSTR-7) or collected by an e-commerce operator (TCS, GSTR-8), as the portal credits it, against the receivable accounts in the books; and each operator's GSTR-8 against your GSTR-1 Table 14(a).",
+    steps: [
+      "Set the TDS and TCS receivable accounts once in Accounts Intelligence Settings (Desk): until then the books' side is not known.",
+      "Portal more than the books: book the credit to the receivable account in the month the portal shows it.",
+      "Books more than the portal: ask the deductor or the operator to file or correct GSTR-7 / GSTR-8. This is judged only once the month's GSTR-2A has settled.",
+      "Open a TCS row for its operators: Table 14(a) in the books and in the filed GSTR-1 against what the operator reported in GSTR-8.",
+      "Where they differ: correct Table 14(a) in the next GSTR-1 (Table 14A), or ask the operator to amend GSTR-8.",
+      "Accept the credit on the portal (TDS and TCS credit received) so it reaches the cash ledger.",
+    ],
+    rule: "CGST Act sections 51 (TDS) and 52 (TCS); GSTR-1 Table 14(a) for supplies through an operator that collects TCS.",
+  },
   jobwork: {
     title: "Job work (ITC-04)",
     what: "Goods sent to job workers and back, for ITC-04.",
@@ -242,7 +255,7 @@ export const DUTY_HELP: Record<string, HelpEntry> = {
   },
   "close.others": {
     title: "Other returns",
-    what: "Job work and ISD items of the period.",
+    what: "Job work, ISD and TDS / TCS items of the period.",
     steps: ["Open the area with the most items."],
   },
   "close.filed": {
@@ -393,6 +406,8 @@ export const GLOSSARY: [string, string][] = [
   ["QRMP", "Quarterly returns with monthly payment, for turnover up to ₹5 crore."],
   ["PMT-06", "The challan that pays tax; quarterly filers pay months 1 and 2 by it (proviso to s.39(7))."],
   ["ITC-04", "The return of goods sent to and back from job workers."],
+  ["GSTR-7 / GSTR-8", "Returns of a government buyer deducting GST (TDS) and of an e-commerce operator collecting it (TCS): what they file reaches you as credit."],
+  ["Table 14(a)", "GSTR-1's table of supplies made through an e-commerce operator that collects TCS, by operator; it should agree with the operator's GSTR-8."],
   ["GSTR-9 / 9C", "The annual return, and its reconciliation with the audited books above ₹5 crore."],
   ["DRC-01C", "A portal notice when GSTR-3B claims more ITC than GSTR-2B shows."],
   ["Tie-out", "The filed return checked table by table against the books."],

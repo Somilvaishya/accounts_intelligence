@@ -268,7 +268,8 @@ function CompareCard({ shell, rows, period }: { shell: GstShell; rows: HomeCompa
     else n.add(k);
     return n;
   });
-  const target = (r: HomeCompareRow) => (r.link ? shell.to(r.link) : shell.link("/gst/compare", { tab: r.key === "sales" ? "sales" : undefined }));
+  const target = (r: HomeCompareRow) => (r.link ? shell.to(r.link)
+    : r.key === "tdstcs" ? shell.link("/gst/tdstcs") : shell.link("/gst/compare", { tab: r.key === "sales" ? "sales" : undefined }));
   const figure = (r: HomeCompareRow, field: "erp" | "portal" | "ims" | "gap", label: string) => {
     const value = r[field];
     if (value == null) return <span className="text-ink-3" title="Not known, or not applicable">—</span>;

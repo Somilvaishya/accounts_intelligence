@@ -157,6 +157,7 @@ export const PAGE_LABEL: Record<PageName, string> = {
   reversals: "Reversals",
   jobwork: "Job work (ITC-04)",
   isd: "ISD",
+  tdstcs: "TDS / TCS credits",
   suppliers: "Suppliers",
   annual: "Annual (GSTR-9 / 9C)",
   home: "Home",
@@ -266,6 +267,9 @@ export const RULES: Record<string, string> = {
   J3: "ITC-04 not marked filed after its due date",
   I1: "ISD credit received and not distributed",
   I2: "ISD credit in GSTR-2B with no ISD invoice booked",
+  T1: "TDS / TCS credit on the portal differs from the books",
+  T2: "E-commerce sales with no TCS credit",
+  T3: "E-commerce: operator's GSTR-8 differs from GSTR-1 Table 14(a)",
   A1: "Bill from a supplier whose GSTIN was cancelled",
   A2: "Bill not in the supplier's GSTR-1",
   A3: "Supplier's GSTR-3B not filed",
@@ -285,6 +289,7 @@ export const MISSING: Record<string, string> = {
   D9: "GSTR-1 filed figures not downloaded",
   D10: "GSTR-2A not downloaded",
   D11: "Turnover band not set",
+  D13: "TDS / TCS receivable account not set",
 };
 
 // The server's titles of every issue code (boot.codes), known once the boot data is in.
@@ -322,7 +327,7 @@ export const HELP: Record<string, string> = {
 /** Issue areas: what the Issues page filters on. More come with later milestones. */
 export const AREAS: [string, string][] = [
   ["itc", "ITC claims"], ["reversal", "Reversals"], ["suppliers", "Suppliers"], ["sales", "Sales"], ["liability", "Liability"],
-  ["jobwork", "Job work"], ["isd", "ISD"], ["annual", "Annual"], ["data", "Missing data"],
+  ["jobwork", "Job work"], ["isd", "ISD"], ["tdstcs", "TDS / TCS"], ["annual", "Annual"], ["data", "Missing data"],
 ];
 export const AREA_LABEL: Record<string, string> = Object.fromEntries(AREAS);
 
