@@ -729,6 +729,21 @@ def gstr3b_prepare(gstin: str, period: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
+def reconciliations(gstin: str, period: str) -> list:
+	"""The return period's reconciliation statements (gst/recon.py): GSTR-1 against the books, GSTR-2B against the
+	books, GSTR-3B 4(A)(5) against GSTR-2B, GSTR-1 tax against GSTR-3B 3.1, reverse-charge tax against cash paid, and
+	tax payable to credit used and cash paid; each a walk from one figure to the other ending at the unexplained
+	difference."""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	_period_arg(period)
+	from accounts_intelligence.gst import recon
+
+	return recon.statements(gstin, period)
+
+
+@frappe.whitelist(methods=["GET"])
 @fresh.cached(_view_own, live=True)
 def credit_ledger(gstin: str) -> dict:
 	require(VIEW_ROLES)

@@ -76,7 +76,7 @@ class TestClose(GSTTestCase):
 		self.assertEqual(result["periods"][0], this_period())  # newest first
 		self.assertEqual(result["periods"][-1], "042026")  # from the start period
 		self.assertEqual(len(result["periods"]), len(set(result["periods"])))
-		self.assertEqual([s["number"] for s in result["steps"]], [1, 2, 3, 4, 5, 6, 7, 8])
+		self.assertEqual([s["number"] for s in result["steps"]], [1, 2, 3, 4, 5, 6, 7, 8, 9])
 		for s in result["steps"]:
 			self.assertEqual(set(s), STEP_KEYS)
 			self.assertIn(s["state"], ("done", "todo", "blocked", "missing", "na"))
@@ -103,6 +103,7 @@ class TestClose(GSTTestCase):
 				"claims": "GSTR-3B: ITC claimed, reversals booked",
 				"filed": "GSTR-3B: filed",
 				"tieout": "GSTR-3B: tie-out",
+				"recon": "GSTR-1 / GSTR-3B: reconciliation statements nil",
 			},
 		)
 

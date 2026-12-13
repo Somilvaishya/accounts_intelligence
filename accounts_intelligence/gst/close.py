@@ -23,6 +23,8 @@ theirs (reversals in 6; every 3B table in 7). A step that returns None is not li
 	                                 tying or explained (L1), interest and late fee paid in full or explained (L3 / L4),
 	                                 done; a gap or a differing table or a short payment not explained blocked; filed
 	                                 figures or a table that cannot be read missing
+	9 Reconciliation statements      (one period's steps only) every statement of gst/recon.py nil: done; one with an
+	                                 unexplained difference to do; one not known (a side not here) n/a
 Steps are numbered by position: with "Other returns" listed, GSTR-3B is 8 and the tie-out 9. A quarterly filer's
 periods are quarter ends only: a mid-quarter month means its quarter. Every step has links:
 more pages its work is on, each {label, page, params}, next to its main link. A link to a Claims tab carries the
@@ -51,6 +53,7 @@ TITLES = {
 	"others": "Other returns: job work, ISD",
 	"filed": "GSTR-3B: filed",
 	"tieout": "GSTR-3B: tie-out",
+	"recon": "GSTR-1 / GSTR-3B: reconciliation statements nil",
 	"annual": "Annual return: GSTR-9 / 9C",
 }
 URGENCY = {MISSING: 0, BLOCKED: 1, TODO: 2}
@@ -408,6 +411,44 @@ def tieout_step(ctx):
 	return step
 
 
+def recon_step(ctx):
+	"""After the tie-out (round 6, U12): the period's reconciliation statements (gst/recon.py) each end at a nil
+	unexplained difference. To do while one shows a difference; n/a while one is not known (a side not downloaded, a
+	return not filed: never "nil" for what is not known); done when all six are nil. Worked out for one period's steps
+	only (it reads every bill and supplier document of the period), not for next actions."""
+	if not ctx.get("detailed"):
+		return None
+	from accounts_intelligence.gst import recon
+
+	title = TITLES["recon"]
+	try:
+		found = recon.statements(ctx.gstin, ctx.period)
+	except Exception as error:  # the step says it; the rest of the close still shows
+		frappe.clear_last_message()
+		return _step(ctx, "recon", 8, title, NA, 0, f"The statements could not be worked out: {error}", "gstr3b",
+					 tab="reconciliations")  # fmt: skip
+	differ = [s for s in found if s["state"] == recon.DIFFERENCE]
+	unknown = [s for s in found if s["state"] == recon.NOT_KNOWN]
+	if differ:
+		parts = []
+		for s in differ:
+			heads = ", ".join(f"{red.HEAD_LABEL[h]} {gst.money(flt(s['unexplained'][h]))}" for h in bills.HEADS
+							  if abs(flt(s["unexplained"][h])) >= 0.005)  # fmt: skip
+			parts.append(f"{s['title']}: {heads}")
+		detail = f"Unexplained difference in {_plural(len(differ), 'statement')}: " + "; ".join(parts) + "."
+		if unknown:
+			detail += f" Not known: {', '.join(s['title'] for s in unknown)}."
+		return _step(ctx, "recon", 8, title, TODO, len(differ), detail, "gstr3b", tab="reconciliations")
+	if unknown:
+		detail = "Not known: " + "; ".join(f"{s['title']} ({s['why'].rstrip('.')})" for s in unknown) + "."
+		nil = len(found) - len(unknown)
+		if nil:
+			detail = f"{_plural(nil, 'statement')} nil. " + detail
+		return _step(ctx, "recon", 8, title, NA, 0, detail, "gstr3b", tab="reconciliations")
+	return _step(ctx, "recon", 8, title, DONE, 0, "Every reconciliation statement ends at a nil unexplained difference.",
+				 "gstr3b", tab="reconciliations")  # fmt: skip
+
+
 def sales_step(ctx):
 	found = [
 		i
@@ -495,8 +536,8 @@ def annual_step(ctx):
 	return _step(ctx, "annual", 9, title, DONE, 0, f"{head} Complete, every check made, none open.", "annual", fy=fy)
 
 
-STEPS = [portal_step, matched_step, ims_step, claims_step, others_step, filed_step, tieout_step, sales_step, gstr1_step,
-		 annual_step]  # fmt: skip
+STEPS = [portal_step, matched_step, ims_step, claims_step, others_step, filed_step, tieout_step, recon_step, sales_step,
+		 gstr1_step, annual_step]  # fmt: skip
 
 
 def selectable(gstin: str) -> list[str]:

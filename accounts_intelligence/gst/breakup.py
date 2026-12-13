@@ -1340,6 +1340,14 @@ def compare_documents(ask):
 	return compare.figure(ask)
 
 
+@figure("recon.line", "Reconciliation statement", BOOKS)
+def recon_line(ask):
+	"""A reconciliation statement's start, end or line (statement, line in extra): recon.figure."""
+	from accounts_intelligence.gst import recon
+
+	return recon.figure(ask)
+
+
 # ── drill entries on the pages' responses ───────────────────────────────────
 
 
