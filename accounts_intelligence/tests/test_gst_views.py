@@ -32,6 +32,22 @@ class TestViews(GSTTestCase):
 		self.assertEqual(boot["gstins"][0]["state"], "Gujarat")
 		self.assertEqual(boot["latest_period"], this_period())
 		self.assertTrue(boot["can_act"])
+		self.assertTrue(boot["can_edit_settings"])
+
+	def test_boot_says_who_may_edit_the_settings(self):
+		"""Fresh review fix pass: mapping GST account roles needs the Settings' write permission (System Manager,
+		Accounts Intelligence Manager), not an Accounts Manager's: the page shows "Map these" only to them."""
+		from accounts_intelligence.tests.test_gst_api import _user
+
+		manager = _user("gst-settings-am@example.com", ["Accounts Manager"])
+		ai_manager = _user("gst-settings-aim@example.com", ["Accounts Intelligence Manager"])
+		try:
+			frappe.set_user(manager)
+			self.assertFalse(views.boot()["can_edit_settings"])
+			frappe.set_user(ai_manager)
+			self.assertTrue(views.boot()["can_edit_settings"])
+		finally:
+			frappe.set_user("Administrator")
 
 	def test_boot_titles_every_issue_code_and_says_where_pulls_are_turned_on(self):
 		"""Round 3, B4: every code the GST code can raise has a one-line title; pulls on or off and where to turn them on."""

@@ -32,7 +32,8 @@ export function RolesDialog({ shell, onClose }: { shell: GstShell; onClose: () =
   const s = loaded.data;
   const rows = s?.rows.filter(toMap) ?? [];
   const accounts = new Set(rows.map((r) => r.account)).size;
-  const canAct = !!shell.boot?.can_act;
+  // Mapping writes Accounts Intelligence Settings: whoever may write them (older servers: the act roles).
+  const canAct = !!(shell.boot?.can_edit_settings ?? shell.boot?.can_act);
   const settings = settingsRoute(shell.boot);
   const map = async () => {
     setBusy(true);
@@ -67,7 +68,7 @@ export function RolesDialog({ shell, onClose }: { shell: GstShell; onClose: () =
       {settingsLink}
       <button className="btn" onClick={onClose}>Close</button>
       <button className="btn-primary disabled:opacity-50" disabled={!s || !rows.length || !canAct} onClick={() => setStep("confirm")}
-        title={!canAct ? "An Accounts Manager or System Manager maps them" : !rows.length ? "Nothing new to map" : undefined}>
+        title={!canAct ? "A System Manager or Accounts Intelligence Manager maps them" : !rows.length ? "Nothing new to map" : undefined}>
         Map these{rows.length ? ` (${count(rows.length)})` : ""}
       </button>
     </>

@@ -32,6 +32,8 @@ export interface Boot {
   latest_period: string;
   can_explain: boolean;
   can_act: boolean;
+  /** May write Accounts Intelligence Settings (System Manager, Accounts Intelligence Manager): maps the GST account roles. */
+  can_edit_settings?: boolean;
   /** The group server's dashboard, on a connected company site. */
   server_url: string | null;
   /** Older servers: whether scheduled pulls from the GST portal are on. */
@@ -266,6 +268,10 @@ export interface RedItem {
   review: string | null;
   /** R15: a bill posted before the GST start period (not on the Claims page): claimed or not is not known. */
   before_start?: boolean;
+  /** I3: false when the amount at stake (the other GSTINs' share) is not known: amounts then hold no tax at stake. */
+  amount_known?: boolean;
+  /** B1 by the supplier's name: every document of the supplier and period, oldest first. */
+  documents?: { doctype: string; name: string; document: string | null; date: string | null; amounts?: Heads }[];
 }
 
 export interface RedBucket extends Heads {

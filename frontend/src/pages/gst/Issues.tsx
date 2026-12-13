@@ -40,7 +40,8 @@ const PER_GROUP = 10;
 /** Rules whose amounts are not tax: interest and late fee short paid, by head. */
 const NOT_TAX = new Set(["L3", "L4"]);
 /** An issue carries tax when its rule's amounts are tax and it names some (GSTR-9C's turnover gap carries none). */
-const carriesTax = (i: RedItem) => !NOT_TAX.has(i.code) && HEADS.some((h) => Math.abs(i.amounts[h] ?? 0) >= 0.005);
+const carriesTax = (i: RedItem) =>
+  i.amount_known !== false && !NOT_TAX.has(i.code) && HEADS.some((h) => Math.abs(i.amounts[h] ?? 0) >= 0.005);
 
 /** The tax of the issues shown, each document's tax per head counted once: a bill named by two rules (claimed and in no
  * GSTR-2B, and the claim differs from GSTR-2B) is one bill's tax, not two. Per document and head the largest amount of
@@ -454,6 +455,7 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
         </div>
         <SalesFacts item={item} />
         <p className="mt-1 break-words"><CodedText text={item.message} /></p>
+        {!!item.documents?.length && <Documents list={item.documents} />}
         <p className="mt-0.5 text-xs text-ink-2"><span className="font-medium">Do:</span> <CodedText text={item.action} /></p>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
           {imsView && (
@@ -540,7 +542,9 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
         </div>
       </div>
       <div className="flex shrink-0 flex-col items-end gap-1.5">
-        <span className="font-semibold tabular-nums" title={HEADS.map((h) => `${HEAD_LABEL[h]} ${amount(item.amounts[h])}`).join(" · ")}>{rupees(total)}</span>
+        {item.amount_known === false
+          ? <span className="text-xs text-ink-3" title="The other GSTINs' share of this credit is not known from the books">share not known</span>
+          : <span className="font-semibold tabular-nums" title={HEADS.map((h) => `${HEAD_LABEL[h]} ${amount(item.amounts[h])}`).join(" · ")}>{rupees(total)}</span>}
         {boot.can_explain && item.code !== EXPLAINED_ON_PERIOD && (
           item.explained && item.review
             ? <button className="btn h-7 px-2 text-xs" onClick={() => onDialog({ kind: "reopen", item })}>Reopen</button>
@@ -554,6 +558,25 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
         )}
       </div>
     </li>
+  );
+}
+
+/** The documents an issue stands for (B1 by the supplier's name: one issue per supplier and period), each opening in
+ *  Desk; the first few, then how many more. */
+function Documents({ list }: { list: NonNullable<RedItem["documents"]> }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? list : list.slice(0, 5);
+  return (
+    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-3">
+      <span className="font-medium text-ink-2">{list.length} document{list.length === 1 ? "" : "s"}:</span>
+      {shown.map((d) => (
+        <a key={`${d.doctype}:${d.name}`} className="hover:text-accent" href={deskUrl(d.doctype, d.name)} target="_blank" rel="noreferrer"
+          title={`${d.doctype}${d.date ? ` · ${d.date}` : ""}${d.amounts ? ` · ITC ${rupees(taxOf(d.amounts))}` : ""}`}>
+          {d.document || d.name}
+        </a>
+      ))}
+      {!all && list.length > 5 && <button className="font-medium text-accent hover:underline" onClick={() => setAll(true)}>{list.length - 5} more</button>}
+    </p>
   );
 }
 

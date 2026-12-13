@@ -64,7 +64,7 @@ export function SetupCard({ shell }: { shell: GstShell }) {
               {item.key === ROLES_ITEM ? (
                 // Mapping the roles is reviewed first: the dialog lists the suggestion and maps it (one action).
                 <button type="button" className="btn h-7 shrink-0 px-2.5 text-xs" onClick={() => setRoles(true)}>
-                  {item.action && canAct ? "Review & map" : "Review"}
+                  {item.action && (shell.boot?.can_edit_settings ?? canAct) ? "Review & map" : "Review"}
                 </button>
               ) : item.action && canAct ? (
                 <button type="button" className="btn h-7 shrink-0 px-2.5 text-xs" onClick={() => act(item)}>{item.action.label}</button>

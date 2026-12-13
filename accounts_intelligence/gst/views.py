@@ -76,6 +76,9 @@ def boot() -> dict:
 		"latest_period": periods.latest_open_period(),
 		"can_explain": bool(user_roles & set(EXPLAIN_ROLES)) or frappe.session.user == "Administrator",
 		"can_act": bool(user_roles & set(ACT_ROLES)) or frappe.session.user == "Administrator",
+		# who may write Accounts Intelligence Settings (System Manager, Accounts Intelligence Manager): mapping the GST
+		# account roles (account_roles.apply_suggestion) needs it
+		"can_edit_settings": bool(frappe.has_permission(gst.SETTINGS, "write")),
 		"server_url": roles.dashboard_url() if settings.mode == "Client" else None,
 		"pull_enabled": bool(cint(settings.gst_pull_enabled)),
 		# round 3: the same flag under the contract's name, every issue code's title, and where pulls are turned on
