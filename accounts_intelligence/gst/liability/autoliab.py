@@ -4,30 +4,38 @@
 Since 2025 GSTN locks the auto-populated liability for the periods its advisories name: a books figure that differs can
 then be put right only through GSTR-1A before GSTR-3B is filed. So before filing, each table is compared:
 	L15  a liability table differs (red: correct it through GSTR-1A before filing; 3.1(d), which GSTN fills from
-	     GSTR-2B and leaves editable, amber)
+	     GSTR-2B and leaves editable, amber). Amber too, pointing to S1, where S1 already raises the period's GSTR-1 as
+	     filed against the books in a GSTR-1 table GSTN fills that table from (one difference, not two reds); and 3.1(a)
+	     amber when the period's GSTR-1 as filed (downloaded) carries amendments of earlier periods that are the whole
+	     difference (GSTN adds them to 3.1(a); the books keep them in their own periods). The message names those
+	     amendments, and advances (11A / 11B) filed apart from the books, whenever the filed GSTR-1 shows them.
 	L16  an ITC row differs (amber: GSTR-2B against the books; the 4(A)(5) against GSTR-2B statement walks it)
 
 Fetched with the pull (pull.py: behind "Pull from GST Portal" and a valid portal session; never more than once in
 AUTOLIAB_HOURS) for the open period: the latest return period whose months have ended, while it is not filed. India
 Compliance's GSTR3bAPI.get_itc_liab_data (GSTN action AUTOLIAB) is the call, the same on India Compliance 16.10 and 16.12;
 India Compliance itself never calls it. The answer is kept as received on the period's GSTR-3B record (Accounts
-Intelligence GST Return: autoliab) with the comparison worked out when it came (autoliab_tables, read by the issues).
+Intelligence GST Return: autoliab), with the comparison worked out when it came (autoliab_tables, as it was that day).
+The GSTR-3B page and the issues both compare the answer kept with the books as they are now (comparison): the issue and
+the page never disagree (the issues list is cached with every area's, gst/cache.py).
 
 GSTN does not publish AUTOLIAB's answer here, so it is read in the shapes known and nothing else: GSTN's
 auto-population keys (r3bautopop / liabitc: sup_details.osup_3_1a ... isup_3_1d, eco_dtls, inter_sup.osup_unreg_3_2 ...,
-elgitc.itc4a1 ... itc4a5, each figure as it is or under "subtotal") or RETSUM's own keys (sup_details.osup_det ...,
-itc_elg.itc_avl). A table not in the answer, or not numbers, cannot be read (None), never zero; an answer in neither
-shape is "unreadable" whole. One live call confirms the shape.
+elgitc.itc4a1 ... itc4a5, each figure as it is or under "subtotal", 3.2's rows as a list or under "det") or RETSUM's own
+keys (sup_details.osup_det ..., itc_elg.itc_avl). Each table is read only when it is there and positively a figure (its
+taxable value and a head of tax where the table has them); a table not in the answer, an object without its figures, or
+anything but numbers cannot be read (None), never zero (RETSUM's rule that an absent section is nil is not AUTOLIAB's);
+an answer in neither shape is "unreadable" whole. One live call confirms the shape.
 """
 
 import json
 
 import frappe
-from frappe.utils import add_to_date, get_datetime, getdate, now_datetime
+from frappe.utils import add_to_date, flt, get_datetime, getdate, now_datetime
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import periods, tieout
-from accounts_intelligence.gst.liability import HEADS, RETURN_TYPE, issue, retsum
+from accounts_intelligence.gst import periods
+from accounts_intelligence.gst.liability import GSTN_HEADS, HEADS, RETURN_TYPE, add, issue, retsum
 
 AUTOLIAB_HOURS = 6
 LIABILITY = ("3.1a", "3.1b", "3.1c", "3.1d", "3.1e", "3.1.1", "3.2")
@@ -56,16 +64,29 @@ def _name(gstin, period):
 
 
 # ── reading the answer ──────────────────────────────────────────────────────
+# Only what is positively a figure is read (fresh review 2026-12-13): a table whose section or line is not in the answer,
+# or an object without its figures, cannot be read (None), never nil. RETSUM's rule that GSTN leaves the empty sections of
+# a filed return out (B4, retsum.py) is not AUTOLIAB's: nothing here says AUTOLIAB leaves anything out.
 
 
 def _subtotal(value):
 	return value.get("subtotal") if isinstance(value, dict) and "subtotal" in value else value
 
 
-def _figure(value, heads=True) -> dict | None:
-	"""{taxable, heads} of one figure (as it is or under "subtotal"); None when not there or not numbers."""
+def _there(value: dict, key) -> bool:
+	return value.get(key) is not None
+
+
+def _figure(value, heads=True, taxable=True) -> dict | None:
+	"""{taxable, heads} of one figure (as it is or under "subtotal"), read only when it is one: an object with its
+	taxable value (txval) when the table has one and with a head of tax (iamt, camt, samt, csamt) when it has tax; a
+	head not there beside one that is, is nil. Anything else None."""
 	value = _subtotal(value)
 	if not isinstance(value, dict):
+		return None
+	if taxable and not _there(value, "txval"):
+		return None
+	if heads and not any(_there(value, key) for key in GSTN_HEADS):
 		return None
 	try:
 		return retsum._taxable_heads(value, heads)
@@ -74,59 +95,88 @@ def _figure(value, heads=True) -> dict | None:
 
 
 def _heads_of(value) -> dict | None:
-	figure = _figure(value)
+	"""Tax per head of a Table 4(A) row (no taxable value)."""
+	figure = _figure(value, taxable=False)
 	return None if figure is None else {h: figure[h] for h in HEADS}
 
 
+def _row_32(row) -> dict:
+	if not isinstance(row, dict) or not all(_there(row, key) for key in ("pos", "txval", "iamt")):
+		raise retsum.Unreadable
+	return {"pos": retsum._pos(row["pos"]), "taxable": retsum._num(row["txval"]), "igst": retsum._num(row["iamt"])}
+
+
 def _rows_32(value) -> list | None:
-	value = _subtotal(value)
+	"""The rows of one 3.2 category, by place of supply: a list as it is, under "det" (beside the category's totals) or
+	under "subtotal", each row with its place of supply, taxable value and IGST. Totals without rows say no place of
+	supply: nil only when they are there and zero. Anything else (the category not there included) None."""
+	rows = value
 	if isinstance(value, dict):
-		value = value.get("det")
-	if value is None:
-		return []
-	if not isinstance(value, list):
+		rows = value["det"] if isinstance(value.get("det"), list) else _subtotal(value)
+	if isinstance(rows, dict):
+		totals = _figure(rows)
+		return [] if totals is not None and not any(totals.values()) else None
+	if not isinstance(rows, list):
 		return None
 	try:
-		return [{"pos": retsum._pos(r.get("pos")), "taxable": retsum._num(r.get("txval")), "igst": retsum._num(r.get("iamt"))}
-				for r in value if isinstance(r, dict)]  # fmt: skip
+		return [_row_32(row) for row in rows]
 	except retsum.Unreadable:
 		return None
 
 
-def _autopop(container, sup) -> dict:
-	result = {table: None if sup.get(key) is None else _figure(sup.get(key), table not in retsum.TAXABLE_ONLY)
-			  for table, key in AUTOPOP_31.items()}  # fmt: skip
+def _sup(container, keys: dict) -> dict:
+	"""3.1(a)-(e), each from its own line of sup_details; a line not there cannot be read."""
+	sup = retsum._find(container, "sup_details")
+	sup = sup if isinstance(sup, dict) else {}
+	return {table: _figure(sup.get(key), heads=table not in retsum.TAXABLE_ONLY) for table, key in keys.items()}
+
+
+def _eco(container) -> dict | None:
+	"""3.1.1 (i) and (ii): both there, or None."""
 	eco = retsum._find(container, "eco_dtls")
-	if isinstance(eco, dict):
-		i, ii = _figure(eco.get("eco_sup")), _figure(eco.get("eco_reg_sup"), heads=False)
-		result["3.1.1"] = None if i is None or ii is None else {"i": i, "ii": ii}
-	else:
-		result["3.1.1"] = None
+	if not isinstance(eco, dict):
+		return None
+	i, ii = _figure(eco.get("eco_sup")), _figure(eco.get("eco_reg_sup"), heads=False)
+	return None if i is None or ii is None else {"i": i, "ii": ii}
+
+
+def _inter(container, keys: dict) -> dict | None:
+	"""3.2: every category read, or None."""
 	inter = retsum._find(container, "inter_sup")
-	if isinstance(inter, dict):
-		rows = {category: _rows_32(inter.get(key)) for category, key in AUTOPOP_32.items()}
-		result["3.2"] = None if any(v is None for v in rows.values()) else rows
-	else:
-		result["3.2"] = None
+	if not isinstance(inter, dict):
+		return None
+	rows = {category: _rows_32(inter.get(key)) for category, key in keys.items()}
+	return None if any(v is None for v in rows.values()) else rows
+
+
+def _autopop(container) -> dict:
+	result = {**_sup(container, AUTOPOP_31), "3.1.1": _eco(container), "3.2": _inter(container, AUTOPOP_32)}
 	itc = retsum._find(container, "elgitc")
+	itc = itc if isinstance(itc, dict) else {}
 	for table, key in AUTOPOP_4A.items():
-		result[table] = _heads_of(itc.get(key)) if isinstance(itc, dict) and itc.get(key) is not None else None
+		result[table] = _heads_of(itc.get(key))
 	return result
 
 
 def _retsum_like(container) -> dict:
-	parsed = retsum.parse(container)
-	result = {table: parsed[table] for table in LIABILITY}
-	four = tieout.parse_filed(container) if retsum._find(container, "itc_elg") is not None else None
-	for table, row in ROW_4A.items():
-		result[table] = None if four is None else four["4A"][row]
+	result = {**_sup(container, retsum.ROWS_31), "3.1.1": _eco(container),
+			  "3.2": _inter(container, retsum.CATEGORIES_32)}  # fmt: skip
+	itc = retsum._find(container, "itc_elg")
+	available = itc.get("itc_avl") if isinstance(itc, dict) else None
+	rows = {}
+	if isinstance(available, list) and all(isinstance(row, dict) for row in available):
+		for row in available:
+			rows.setdefault(row.get("ty"), []).append(row)
+	for table, ty in ROW_4A.items():
+		found = rows.get(ty) or []
+		result[table] = _heads_of(found[0]) if len(found) == 1 else None  # a row twice: which one is not known
 	return result
 
 
 def parse(raw) -> dict:
 	"""{table: figures | None for TABLES, "shape": "autopop" | "retsum" | None} of an AUTOLIAB answer: 3.1a-e
 	{taxable, heads}, 3.1.1 {i, ii}, 3.2 {unreg, comp, uin: [{pos, taxable, igst}]} as retsum.parse reads them, 4(A) rows
-	heads."""
+	heads; each table only when it is there and positively read."""
 	if isinstance(raw, str):
 		try:
 			raw = json.loads(raw)
@@ -141,7 +191,7 @@ def parse(raw) -> dict:
 	if isinstance(sup, dict) and any(key in sup for key in AUTOPOP_31.values()) or isinstance(
 		retsum._find(container, "elgitc"), dict
 	):
-		return {**_autopop(container, sup if isinstance(sup, dict) else {}), "shape": "autopop"}
+		return {**_autopop(container), "shape": "autopop"}
 	if isinstance(sup, dict) and any(key in sup for key in retsum.ROWS_31.values()) or isinstance(
 		retsum._find(container, "itc_elg"), dict
 	):
@@ -262,7 +312,8 @@ def fetch(gstin: str, period: str):
 
 
 def store(gstin: str, period: str, data):
-	"""Keep the answer as received on the period's GSTR-3B record, with the comparison worked out now (for the issues)."""
+	"""Keep the answer as received on the period's GSTR-3B record, with the comparison as worked out that day (kept, not
+	read: the page and the issues compare the answer with the books as they are when read)."""
 	from accounts_intelligence.gst.liability import gstr3b
 
 	name = _record(gstin, period)
@@ -274,6 +325,17 @@ def store(gstin: str, period: str, data):
 
 # ── issues L15, L16 ─────────────────────────────────────────────────────────
 
+# The GSTR-3B tables GSTN fills from GSTR-1 (L15's, but 3.1(d) from GSTR-2B), and from which GSTR-1 table each (GSTN's
+# auto-population of GSTR-3B from GSTR-1, sales/tables.py's keys): B2B, B2C, deemed exports, notes, advances and section
+# 52 supplies in 3.1(a), inter-state to an unregistered person, a composition dealer or a UIN holder also in 3.2; exports
+# and SEZ in 3.1(b) (notes too); Table 8 in 3.1(c) / (e); reverse-charge supplies in 3.1(a) or (c); section 9(5) in 3.1.1.
+FROM_GSTR1 = ("3.1a", "3.1b", "3.1c", "3.1e", "3.1.1", "3.2")
+GSTR1_TABLES = {
+	"4A": ("3.1a", "3.2"), "4B": ("3.1a", "3.1c"), "5": ("3.1a", "3.2"), "6A": ("3.1b",), "6B": ("3.1b",),
+	"6C": ("3.1a",), "7": ("3.1a", "3.2"), "8": ("3.1c", "3.1e"), "9B": ("3.1a", "3.1b", "3.2"), "11A": ("3.1a", "3.2"),
+	"11B": ("3.1a", "3.2"), "14-52": ("3.1a", "3.2"), "14-9-5": ("3.1.1",),
+}  # fmt: skip
+
 
 def _text(amounts: dict) -> str:
 	from accounts_intelligence.gst.liability import gstr3b
@@ -281,52 +343,144 @@ def _text(amounts: dict) -> str:
 	return gstr3b._heads_text(amounts)
 
 
+def _json(value):
+	if isinstance(value, str):
+		try:
+			return json.loads(value) if value else None
+		except ValueError:
+			return None
+	return value
+
+
+def _by_subcategory() -> dict:
+	"""{India Compliance's GSTR-1 subcategory: the GSTR-3B tables GSTN fills from it}."""
+	from accounts_intelligence.gst.sales import tables
+
+	found = {}
+	for key, table, _label, subcategories, _side in tables.TABLES:
+		for subcategory in subcategories:
+			found.setdefault(subcategory, set()).update(GSTR1_TABLES.get(key) or GSTR1_TABLES.get(table) or ())
+	return found
+
+
+def _gstr1_side(gstin: str, period: str) -> dict:
+	"""What the period's GSTR-1 record (gstr1.compute: books against the filed return, once downloaded) tells L15:
+	"s1" the GSTR-3B tables GSTN fills from a GSTR-1 table in which S1 raises a document of the period (its stored
+	differing rows, as gstr1._s1 raises them; more rows than kept: every such table), "amendments" the net amendments of
+	earlier periods in the filed return, "advances" 11A − 11B filed − books (each heads with taxable, or None)."""
+	from accounts_intelligence.gst.liability import gstr3b
+	from accounts_intelligence.gst.sales import gstr1
+
+	side = {"s1": set(), "amendments": None, "advances": None}
+	record = frappe.db.get_value(gstr1.DOCTYPE, gstr1.name_of(gstin, period), ["status", "rows", "filed", "tables"],
+								 as_dict=True)  # fmt: skip
+	if not record:
+		return side
+	if record.status == gstr1.DIFFERS:
+		data = _json(record.rows) or {}
+		by_subcategory = _by_subcategory()
+		for row in data.get("rows") or []:
+			if row.get("subcategory") not in gstr1.HSN_SUBCATEGORIES:
+				side["s1"] |= by_subcategory.get(row.get("subcategory"), set())
+		if data.get("truncated"):
+			side["s1"] |= set(FROM_GSTR1)
+	filed = _json(record.filed)
+	if isinstance(filed, dict) and filed.get("amendments"):
+		side["amendments"] = gstr3b._th(filed["amendments"])
+	advances, seen = gstr3b._th(None), False
+	for entry in _json(record.tables) or []:
+		if entry.get("key") in ("11A", "11B") and entry.get("filed") is not None and entry.get("difference"):
+			add(advances, entry["difference"], 1 if entry["key"] == "11A" else -1)
+			seen = True
+	if seen and any(advances.values()):
+		side["advances"] = advances
+	return side
+
+
+def _explained_31a(period: str, diff: dict, side: dict, tolerance: float) -> tuple[str, bool]:
+	"""(what the period's filed GSTR-1 shows of 3.1(a)'s difference, whether its amendments alone are the whole of it)."""
+	from accounts_intelligence.gst.liability import gstr3b
+
+	parts = [(what, side[key]) for key, what in (
+		("amendments", "net amendments of earlier periods' documents (GSTN adds them to 3.1(a); the books keep them in "
+					   "their own periods)"),
+		("advances", "advances received less adjusted (11A − 11B) filed apart from the books"),
+	) if side[key]]  # fmt: skip
+	if not parts:
+		return "", False
+	rest = dict(diff)
+	for _what, amounts in parts:
+		add(rest, amounts, -1)
+
+	def within(values):
+		return all(abs(flt(values.get(k))) < tolerance for k in gstr3b.KEYS)
+
+	text = f" GSTR-1 {period} as filed shows " + "; ".join(f"{what}: {_text(amounts)}" for what, amounts in parts)
+	text += (" — the whole difference is explained by them." if within(rest) else
+			 f" — the rest, {_text(rest)}, is not accounted for by them.")  # fmt: skip
+	amendments = side["amendments"]
+	only_amendments = bool(amendments) and within({k: flt(diff.get(k)) - flt(amendments.get(k)) for k in gstr3b.KEYS})
+	return text, only_amendments
+
+
 def issues(gstin: str | None = None) -> list[dict]:
-	"""L15 / L16 of each GSTIN's open period, from the comparison kept when GSTN's figures were fetched."""
+	"""L15 / L16 of each GSTIN's open period: GSTN's answer as kept against the books now, the GSTR-3B page's own
+	comparison; worked out with the other areas' issues and cached with them (gst/cache.py)."""
 	if not gst.enabled():
 		return []
-	out = []
+	out, tolerance = [], gst.tolerance()
 	for g in gst.return_gstins(gstin):
 		period = open_period(g)
 		if not period:
 			continue
-		record = frappe.db.get_value(_doctype(), _name(g, period), ["name", "autoliab_tables", "autoliab_received"],
-									 as_dict=True)  # fmt: skip
-		kept = json.loads(record.autoliab_tables) if record and record.autoliab_tables else None
-		if not kept:
+		result = comparison(g, period)
+		if not result:
 			continue
-		when = get_datetime(record.autoliab_received).strftime("%d %b %Y %H:%M") if record.autoliab_received else ""
+		name = _name(g, period)
+		when = get_datetime(result["received"]).strftime("%d %b %Y %H:%M") if result.get("received") else ""
+		side = None
 		for table in TABLES:
-			value = kept["tables"].get(table) or {}
+			value = result["tables"].get(table) or {}
 			if value.get("state") != DIFFERS:
 				continue
 			diff = value["difference"]
 			head = (f"GSTR-3B {period} of {g} (to file): {label(table)} in the books differs from GSTN's auto-populated "
 					f"figure (GSTN − books, fetched {when}) — {_text(diff)}")  # fmt: skip
+			common = {"reference_doctype": _doctype(), "reference_name": name, "document": table, "amounts": diff,
+					  "table": table}  # fmt: skip
 			if table in ITC:
 				out.append(issue(
 					"L16", g, period, f"{head}. GSTN fills it from GSTR-2B.",
 					"GSTR-2B against the books: the GSTR-3B 4(A)(5) against GSTR-2B statement (Reconciliations) walks the "
 					"difference document by document; claim, defer or reverse as it shows before filing, or explain it.",
-					severity="amber", reference_doctype=_doctype(), reference_name=record.name, document=table,
-					amounts=diff, table=table,
+					severity="amber", **common,
 				))  # fmt: skip
-			elif table == "3.1d":
+				continue
+			if table == "3.1d":
 				out.append(issue(
 					"L15", g, period, f"{head}. GSTN fills 3.1(d) from GSTR-2B (reverse-charge documents).",
 					"3.1(d) stays editable: reverse charge on unregistered purchases and imports of services is not in "
 					"GSTR-2B; check the reverse-charge bills before filing, or explain it.",
-					severity="amber", reference_doctype=_doctype(), reference_name=record.name, document=table,
-					amounts=diff, table=table,
+					severity="amber", **common,
 				))  # fmt: skip
-			else:
-				out.append(issue(
-					"L15", g, period, f"{head}. GSTN fills it from GSTR-1 / 1A.",
-					"Correct it through GSTR-1A before filing GSTR-3B: the auto-populated liability cannot be edited in "
-					"GSTR-3B from the periods GSTN has locked; check the GSTN advisory. If GSTR-1 is right, correct the "
-					"books.",
-					severity="red", reference_doctype=_doctype(), reference_name=record.name, document=table,
-					amounts=diff, table=table,
-				))  # fmt: skip
+				continue
+			side = side if side is not None else _gstr1_side(g, period)
+			message, severity = f"{head}. GSTN fills it from GSTR-1 / 1A.", "red"
+			action = ("Correct it through GSTR-1A before filing GSTR-3B: the auto-populated liability cannot be edited in "
+					  "GSTR-3B from the periods GSTN has locked; check the GSTN advisory. If GSTR-1 is right, correct the "
+					  "books.")  # fmt: skip
+			if table == "3.1a":
+				shown, explained = _explained_31a(period, diff, side, tolerance)
+				message += shown
+				if explained:
+					severity = "amber"
+					action = ("Nothing to correct through GSTR-1A for this: GSTN's 3.1(a) is the books' and the amendments "
+							  "GSTR-1 reports; file it as GSTN fills it, or explain it.")  # fmt: skip
+			if table in side["s1"]:
+				severity = "amber"
+				message += (f" GSTR-1 {period} as filed differs from the books in a table GSTN fills it from: raised "
+							f"document by document as S1 (see S1), not again here.")  # fmt: skip
+				action = (f"Work through S1 of GSTR-1 {period}: correct GSTR-1 through GSTR-1A before filing GSTR-3B, or "
+						  "the books where GSTR-1 is right; this table follows.")  # fmt: skip
+			out.append(issue("L15", g, period, message, action, severity=severity, **common))
 	return out
-
