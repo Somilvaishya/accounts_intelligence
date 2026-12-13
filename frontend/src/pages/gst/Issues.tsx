@@ -5,11 +5,13 @@ import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
-import { Message, downloadCsv } from "../../Layout";
+import { Message } from "../../Layout";
 import {
-  HEADS, getRedList, reopenReview, type Heads, type MissingItem, type RedItem, type RedSummary, type SalesIssue,
+  HEADS, downloadExcel, getRedList, reopenReview, type Heads, type MissingItem, type RedItem, type RedSummary, type SalesIssue,
 } from "../../gst/api";
 import { ConfirmDialog, ExplainDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
+import { FilterMenu, sumOf, useColumnFilters, type FilterField } from "../../gst/ColumnFilters";
+import { ExportMenu, usePrinting } from "../../gst/Export";
 import {
   AREAS, AREA_LABEL, HEAD_LABEL, HELP, addHeads, amount, byPeriod, codeOrder, codeTitle, count, deskUrl, humanize, isBill, isPeriod, ownPage,
   periodKey, periodLabel, rupees, taxOf, zeroHeads,
@@ -72,7 +74,7 @@ export default function Issues() {
   const text = search.trim().toLowerCase();
   const scoped = (i: { code: string; period?: string | null }) =>
     (!codes.length || codes.includes(i.code)) && (!upto || !isPeriod(i.period) || periodKey(i.period) <= periodKey(upto));
-  const shown = useMemo(() => items.filter((i) => {
+  const listed = useMemo(() => items.filter((i) => {
     if (rule && i.code !== rule) return false;
     if (!scoped(i)) return false;
     if (show === "current" && i.section !== "current") return false;
@@ -83,6 +85,18 @@ export default function Issues() {
     return [i.code, codeTitle(i.code), i.reference_name, i.bill, i.document, i.gstin, humanize(i.message), periodLabel(i.period)]
       .some((v) => v?.toLowerCase().includes(text));
   }), [items, show, rule, text, codes, upto]);
+  // The list's columns, filtered like a table's: rule, state, period, GSTIN, document and tax.
+  const places = shell.boot?.gstins;
+  const fields = useMemo((): FilterField<RedItem>[] => [
+    { key: "rule", label: "Rule", kind: "pick", value: (i) => i.code, text: (i) => `${i.code} · ${codeTitle(i.code) || "rule"}` },
+    { key: "state", label: "State", kind: "pick", value: (i) => (i.explained ? "Explained" : i.severity === "red" ? "Red" : "Amber") },
+    { key: "period", label: "Period", kind: "pick", value: (i) => i.period, text: (i) => (i.period ? periodLabel(i.period) : "") },
+    { key: "gstin", label: "GSTIN", kind: "pick", value: (i) => i.gstin, text: (i) => places?.find((g) => g.gstin === i.gstin)?.state ?? i.gstin },
+    { key: "document", label: "Document", kind: "text", value: (i) => i.reference_name, text: (i) => [i.bill, i.document, humanize(i.message)].filter(Boolean).join(" ") },
+    { key: "tax", label: "Tax", kind: "amount", value: (i) => taxOf(i.amounts) },
+  ], [places]);
+  const table = useColumnFilters(listed, fields);
+  const shown = table.shown;
   const shownData = useMemo(() => dataItems.filter((i) => {
     if (rule && i.code !== rule) return false;
     if (!scoped(i)) return false;
@@ -91,6 +105,7 @@ export default function Issues() {
   }), [dataItems, rule, text, codes, upto]);
 
   const inArea = area && area !== "data" ? shown.filter((i) => areaOf(i) === area) : shown;
+  const shownTax = sumOf(inArea, (i) => taxOf(i.amounts));
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
   const open = (section: "current" | "earlier") => items.filter((i) => i.section === section && !i.explained && i.severity === "red").length;
@@ -113,14 +128,14 @@ export default function Issues() {
   const showItc = area !== "data";
   const showData = area === "" || area === "data";
   // The server's per-rule totals hold for the whole list; once filtered, the rows on screen are summed instead.
-  const summary = !text && !show && !rule && !codes.length && !upto ? loaded.data?.summary : undefined;
+  const summary = !text && !show && !rule && !codes.length && !upto && !table.active ? loaded.data?.summary : undefined;
   const chip = (active: boolean) =>
     `rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${active ? "bg-accent text-white" : "bg-sunken text-ink-2 hover:text-ink"}`;
 
   return (
     <div className="space-y-5">
       <PageHead title="Issues" every caption={<>Every period from {periodLabel(boot.start_period)} · {count(open("current"))} red in open periods, {count(open("earlier"))} in filed periods, {count(dataItems.length)} missing data</>}
-        shown={loaded.data && (area || show || rule || text || codes.length || upto) ? [(showItc ? inArea.length : 0) + (showData ? shownData.length : 0), items.length + dataItems.length] : null}
+        shown={loaded.data && (area || show || rule || text || codes.length || upto || table.active) ? [(showItc ? inArea.length : 0) + (showData ? shownData.length : 0), items.length + dataItems.length] : null}
         filters={[
           !!area && { key: "area", label: <>Area: {AREA_LABEL[area] ?? area}</>, params: ["area"], title: "Every area" },
           !!show && { key: "show", label: SHOWS.find(([v]) => v === show)?.[1] ?? show, params: ["show"], title: "Every issue of the area" },
@@ -128,6 +143,7 @@ export default function Issues() {
           codes.length > 0 && { key: "codes", label: <>Rules: {codes.join(", ")}</>, params: ["codes"], title: "Every rule" },
           !!upto && { key: "upto", label: <>Periods up to {periodLabel(upto)}</>, params: ["upto"], title: "Every period" },
           !!text && { key: "q", label: <>Search: {search.trim()}</>, params: ["q"], title: "No search" },
+          ...table.chips.map((c) => ({ key: `col-${c.key}`, label: c.label, title: c.title, onClear: c.onClear })),
         ]}>
       </PageHead>
 
@@ -155,11 +171,21 @@ export default function Issues() {
             <Icon name="search" className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-ink-3" />
             <input className="field w-full pl-8" placeholder="Rule, bill, document, period" value={search} onChange={(e) => set("q", e.target.value)} aria-label="Search" />
           </div>
-          <button className="btn ml-auto" disabled={!(showItc && inArea.length) && !(showData && shownData.length)}
-            onClick={() => download(showItc ? inArea : [], showData ? shownData : [])}>
-            <Icon name="download" /> CSV
-          </button>
+          {showItc && <FilterMenu table={table} />}
+          <span className="ml-auto">
+            <ExportMenu name="gst-issues" disabled={!(showItc && inArea.length) && !(showData && shownData.length)}
+              excel={() => download(showItc ? inArea : [], showData ? shownData : [])}
+              json={() => ({ issues: showItc ? inArea : [], missing_data: showData ? shownData : [] })}
+              filters={[area && `Area: ${AREA_LABEL[area] ?? area}`, show, rule && `Rule ${rule}`, codes.length ? `Rules: ${codes.join(", ")}` : "",
+                upto && `Periods up to ${periodLabel(upto)}`, text && `Search: ${search.trim()}`, ...table.chips.map((c) => c.label)].filter((f): f is string => !!f)} />
+          </span>
         </div>
+        {showItc && loaded.data && inArea.length > 0 && (
+          <p className="text-xs tabular-nums text-ink-3" aria-live="polite">
+            Total of the {count(inArea.length)} {inArea.length === 1 ? "issue" : "issues"} shown: <span className="font-semibold text-ink">{rupees(shownTax)}</span> tax
+            (each item's net amount, summed)
+          </p>
+        )}
       </div>
 
       {showItc && (
@@ -264,7 +290,9 @@ function Block({ area, section, items, summary, shell, onDialog }: {
 }
 
 function Group({ code, items, gross, shell, onDialog }: { code: string; items: RedItem[]; gross?: Heads; shell: GstShell; onDialog: (d: Dialog) => void }) {
-  const [all, setAll] = useState(false);
+  const [opened, setAll] = useState(false);
+  const printing = usePrinting();
+  const all = opened || printing;
   const net = items.reduce((t, i) => addHeads(t, i.amounts), zeroHeads());
   const grossHeads = gross ?? items.reduce((t, i) => {
     for (const h of HEADS) t[h] = Math.round((t[h] + Math.abs(i.amounts[h] ?? 0)) * 100) / 100;
@@ -294,7 +322,7 @@ function Group({ code, items, gross, shell, onDialog }: { code: string; items: R
         {list.map((item) => <Item key={`${item.code}|${item.reference_doctype}|${item.reference_name ?? item.period ?? item.gstin}|${item.period}`} item={item} shell={shell} onDialog={onDialog} />)}
       </ul>
       {items.length > PER_GROUP && (
-        <button className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken" onClick={() => setAll(!all)}>
+        <button className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken print:hidden" onClick={() => setAll(!all)}>
           {all ? "Show fewer" : `Show all ${count(items.length)}`}
         </button>
       )}
@@ -472,7 +500,9 @@ const SHOWN_CODES = 6;
 
 /** Missing portal data, grouped by what is missing. A period with missing data cannot show as fine. */
 function MissingBlock({ items, shell }: { items: MissingItem[]; shell: GstShell }) {
-  const [all, setAll] = useState(false);
+  const [opened, setAll] = useState(false);
+  const printing = usePrinting();
+  const all = opened || printing;
   const groups = new Map<string, MissingItem[]>();
   for (const item of items) groups.set(item.code, [...(groups.get(item.code) ?? []), item]);
   const codes = [...groups.keys()].sort(codeOrder);
@@ -520,7 +550,7 @@ function MissingBlock({ items, shell }: { items: MissingItem[]; shell: GstShell 
 }
 
 function download(items: RedItem[], data: MissingItem[]) {
-  downloadCsv("gst-issues.csv", [
+  return downloadExcel("gst-issues", [
     ["Area", "Section", "Rule", "Severity", "Explained", "GSTIN", "Period", "Reference type", "Reference", "Bill", "Supplier document",
       "IGST", "CGST", "SGST", "Cess", "Message", "Action"],
     ...items.map((i) => [

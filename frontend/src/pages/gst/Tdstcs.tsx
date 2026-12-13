@@ -3,20 +3,24 @@
 // kind. A TCS row opens to its operators: Table 14(a) of GSTR-1 (books and filed) against what the operator reported
 // in GSTR-8, and its TCS credit. GSTIN and period are the top bar's; a figure that is not known reads "not known",
 // never zero.
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
 import { Message } from "../../Layout";
-import { HEADS, getTdsTcs, type DrillRef, type Heads, type TdsTcsOperator, type TdsTcsRow } from "../../gst/api";
+import { HEADS, downloadExcel, getTdsTcs, type DrillRef, type Heads, type TdsTcsOperator, type TdsTcsRow } from "../../gst/api";
 import { Figure, drillOf } from "../../gst/Breakup";
 import { bootGate, readyBoot, whenBoot } from "../../gst/actions";
+import { FilterChips, FilterHead, sumOf, useColumnFilters, type FilterField } from "../../gst/ColumnFilters";
+import { ExportMenu } from "../../gst/Export";
 import { useGstLoad } from "../../gst/fresh";
-import { HEAD_LABEL, amount, byPeriod, gstinPlace, humanize, periodLabel, settingsRoute, taxOf, type Tone } from "../../gst/format";
+import { HEAD_LABEL, amount, byPeriod, count, gstinPlace, humanize, periodLabel, settingsRoute, taxOf, type Tone } from "../../gst/format";
 import { useGst } from "../../gst/GstLayout";
 import { Badge, PageHead, periodChip, usePeriodFilter } from "../../gst/ui";
 
 const PORTAL_UNKNOWN = "GSTR-2A is off, or the month's GSTR-2A is not downloaded";
 const rowKey = (r: TdsTcsRow) => `${r.gstin}|${r.period}|${r.kind}`;
+/** A row's totals: per head summed when compared head by head; null when not known. */
+const totalOf = (r: TdsTcsRow, side: "portal" | "books" | "difference") => r.total?.[side] ?? (r[side] ? taxOf(r[side]!) : null);
 
 export default function Tdstcs() {
   const shell = useGst();
@@ -27,12 +31,29 @@ export default function Tdstcs() {
   const loaded = useGstLoad(() => whenBoot(shell, () => getTdsTcs(gstin || undefined)), `${gstin}|${shell.version}|${!!boot}`);
   // TCS rows opened by hand; a row with an operator that differs is open until closed.
   const [toggled, setToggled] = useState<Set<string>>(new Set());
+  const every = useMemo(() => loaded.data?.rows ?? [], [loaded.data]);
+  const inPeriod = useMemo(() => every.filter((r) => only.has(r.period))
+    .sort((a, b) => byPeriod(b.period, a.period) || a.gstin.localeCompare(b.gstin) || a.kind.localeCompare(b.kind)), [every, only.has]);
+  const place = (g: string) => gstinPlace(boot?.gstins.find((x) => x.gstin === g)) || g;
+  const showGstin = !gstin && (boot?.gstins.length ?? 0) > 1;
+  const fields = useMemo((): FilterField<TdsTcsRow>[] => [
+    ...(showGstin ? [{ key: "gstin", label: "GSTIN", kind: "pick", value: (r) => r.gstin,
+      text: (r) => `${gstinPlace(boot?.gstins.find((x) => x.gstin === r.gstin)) || r.gstin} · ${r.gstin}` }] as FilterField<TdsTcsRow>[] : []),
+    { key: "period", label: "Period", kind: "pick", value: (r) => r.period, text: (r) => periodLabel(r.period) },
+    { key: "kind", label: "Kind", kind: "pick", value: (r) => r.kind },
+    { key: "portal", label: "On the portal", kind: "amount", value: (r) => totalOf(r, "portal") },
+    { key: "books", label: "In the books", kind: "amount", value: (r) => totalOf(r, "books") },
+    { key: "difference", label: "Portal − books", kind: "amount", value: (r) => totalOf(r, "difference") },
+  ], [showGstin, boot]);
+  const table = useColumnFilters(inPeriod, fields);
+  const rows = table.shown;
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
-  const every = loaded.data?.rows ?? [];
-  const rows = every.filter((r) => only.has(r.period)).sort((a, b) => byPeriod(b.period, a.period) || a.gstin.localeCompare(b.gstin) || a.kind.localeCompare(b.kind));
-  const place = (g: string) => gstinPlace(boot.gstins.find((x) => x.gstin === g)) || g;
-  const showGstin = !gstin && boot.gstins.length > 1;
+  const excel = () => downloadExcel("tds-tcs-credits", [
+    ["GSTIN", "Place", "Period", "Kind", "On the portal", "In the books", "Portal − books", "Compared"],
+    ...rows.map((r) => [r.gstin, place(r.gstin), periodLabel(r.period), r.kind, totalOf(r, "portal"), totalOf(r, "books"), totalOf(r, "difference"),
+      r.compared === "total" ? "totals" : "per head"]),
+  ]);
   const noAccounts = every.some((r) => !r.accounts_set);
   const isOpen = (r: TdsTcsRow) => toggled.has(rowKey(r)) !== r.operators.some((o) => o.state === "differs");
   const toggle = (r: TdsTcsRow) => setToggled((t) => {
@@ -46,7 +67,10 @@ export default function Tdstcs() {
     <div className="space-y-5">
       <PageHead title="TDS / TCS credits"
         caption="GST deducted by a government buyer (TDS) or collected by an e-commerce operator (TCS) as the portal credits it, against the books; for TCS, each operator's GSTR-8 against GSTR-1 Table 14(a)."
-        range filters={[periodChip(only)]} shown={loaded.data && only.active ? [rows.length, every.length] : null} />
+        range filters={[periodChip(only)]} shown={loaded.data && only.active ? [inPeriod.length, every.length] : null}>
+        <ExportMenu name="tds-tcs-credits" disabled={!every.length} excel={excel} json={() => (table.active ? rows : inPeriod)}
+          filters={table.chips.map((c) => c.label)} />
+      </PageHead>
       {noAccounts && (
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100" role="note">
           <p className="min-w-0 flex-1 basis-72">
@@ -61,31 +85,56 @@ export default function Tdstcs() {
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
       {!loaded.error && !loaded.data && <Message>Loading…</Message>}
       {loaded.data && !every.length && <Message>Not applicable: no TDS or TCS credit on the portal, none in the books and no sale through an e-commerce operator since the start period.</Message>}
-      {!!every.length && !rows.length && <Message>No TDS or TCS credit on the portal or in the books in {only.period ? only.label : "the period chosen"}.</Message>}
-      {!!rows.length && (
+      {!!every.length && !inPeriod.length && <Message>No TDS or TCS credit on the portal or in the books in {only.period ? only.label : "the period chosen"}.</Message>}
+      <FilterChips table={table} shown={rows.length} total={inPeriod.length} />
+      {!!inPeriod.length && (
         <section className={`card overflow-hidden transition-opacity ${loaded.loading ? "opacity-60" : ""}`}>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[720px] text-sm">
               <thead className="bg-sunken/60">
                 <tr className="caps">
-                  {showGstin && <th className="px-4 py-2 text-left font-semibold">GSTIN</th>}
-                  <th className={`py-2 text-left font-semibold ${showGstin ? "px-3" : "px-4"}`}>Period</th>
-                  <th className="px-3 py-2 text-left font-semibold">Kind</th>
-                  <th className="px-3 py-2 text-right font-semibold">On the portal</th>
-                  <th className="px-3 py-2 text-right font-semibold">In the books</th>
-                  <th className="px-4 py-2 text-right font-semibold">Portal − books</th>
+                  {showGstin && <th className="px-4 py-2 text-left font-semibold"><FilterHead table={table} field="gstin">GSTIN</FilterHead></th>}
+                  <th className={`py-2 text-left font-semibold ${showGstin ? "px-3" : "px-4"}`}><FilterHead table={table} field="period">Period</FilterHead></th>
+                  <th className="px-3 py-2 text-left font-semibold"><FilterHead table={table} field="kind">Kind</FilterHead></th>
+                  <th className="px-3 py-2 text-right font-semibold"><FilterHead table={table} field="portal">On the portal</FilterHead></th>
+                  <th className="px-3 py-2 text-right font-semibold"><FilterHead table={table} field="books">In the books</FilterHead></th>
+                  <th className="px-4 py-2 text-right font-semibold"><FilterHead table={table} field="difference">Portal − books</FilterHead></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
                 {rows.map((r) => (
                   <Row key={rowKey(r)} row={r} place={showGstin ? place(r.gstin) : null} open={isOpen(r)} onToggle={() => toggle(r)} />
                 ))}
+                {!rows.length && (
+                  <tr><td colSpan={showGstin ? 6 : 5} className="px-4 py-6 text-sm text-ink-3">No row matches the column filters.</td></tr>
+                )}
               </tbody>
+              {rows.length > 0 && (
+                <tfoot className="border-t-2 border-line bg-sunken/40 font-semibold">
+                  <tr className="tabular-nums">
+                    <td colSpan={showGstin ? 3 : 2} className="px-4 py-2.5">Total of {count(rows.length)} shown</td>
+                    <KnownTotal rows={rows} side="portal" />
+                    <KnownTotal rows={rows} side="books" />
+                    <KnownTotal rows={rows} side="difference" last />
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         </section>
       )}
     </div>
+  );
+}
+
+/** The total of a column over the rows shown; the rows whose figure is not known are left out, and said so. */
+function KnownTotal({ rows, side, last = false }: { rows: TdsTcsRow[]; side: "portal" | "books" | "difference"; last?: boolean }) {
+  const unknown = rows.filter((r) => totalOf(r, side) == null).length;
+  return (
+    <td className={`whitespace-nowrap py-2.5 text-right ${last ? "px-4" : "px-3"}`}>
+      {amount(sumOf(rows, (r) => totalOf(r, side)))}
+      {unknown > 0 && <div className="text-[11px] font-normal text-amber-700 dark:text-amber-400">{count(unknown)} not known, left out</div>}
+    </td>
   );
 }
 

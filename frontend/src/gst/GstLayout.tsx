@@ -12,6 +12,7 @@ import Icon from "../components/Icon";
 import { getBoot, getCalendar, type Boot, type ComplianceCalendar, type DrillRef, type PageLink, type Row, type Shown } from "./api";
 import BillDrawer from "./BillDrawer";
 import { BreakupContext, BreakupDrawer } from "./Breakup";
+import { PrintHeader } from "./Export";
 import { FreshContext, FreshRegistry, useRealtime } from "./fresh";
 import { gstinPlace, humanize, isPeriod, knowCodes, pagePath, quarter } from "./format";
 import { pageHelp, pageHelpKey } from "./help";
@@ -257,9 +258,10 @@ export default function GstLayout() {
         onHelp={() => setHelp({ key: null })} themeButton={<ThemeButton />} scope={scope} />
 
       <main className="mx-auto max-w-[1600px] space-y-4 p-4 lg:p-6">
+        <PrintHeader shell={shell} />
         {said && <NoticeBar notice={{ tone: "info", text: said }} onClose={() => setSaid(null)} />}
         {notice && <NoticeBar notice={notice} onClose={() => setNotice(null)} />}
-        {helpEntry && !isdOff && <PageHelp pageKey={helpKey} entry={helpEntry} />}
+        {helpEntry && !isdOff && <div className="print:hidden"><PageHelp pageKey={helpKey} entry={helpEntry} /></div>}
         {isdOff && chosen ? <IsdNote place={gstinPlace(chosen)} gstin={chosen.gstin} isdPage={link("/gst/isd")} every={() => update({ gstin: undefined })} />
           : <Outlet context={shell} />}
       </main>
@@ -301,7 +303,7 @@ function NoticeBar({ notice, onClose }: { notice: Notice; onClose: () => void })
     info: "border-line bg-surface text-ink-2",
   }[notice.tone];
   return (
-    <div className={`rounded-xl border px-4 py-3 text-sm ${style}`} role={notice.tone === "bad" ? "alert" : "status"}>
+    <div className={`rounded-xl border px-4 py-3 text-sm print:hidden ${style}`} role={notice.tone === "bad" ? "alert" : "status"}>
       <div className="flex items-start gap-3">
         <Icon name={notice.tone === "bad" ? "alert" : notice.tone === "good" ? "check" : "chat"} className="mt-0.5 h-4 w-4 shrink-0" />
         <div className="min-w-0 flex-1">

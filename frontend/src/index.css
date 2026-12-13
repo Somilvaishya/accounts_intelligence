@@ -50,3 +50,58 @@ body {
     @apply h-8 rounded-lg border border-line bg-surface px-2.5 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none;
   }
 }
+
+/* PDF through print (gst/Export.tsx): light colours on white paper whatever the theme, the tables at full length and
+   width with their heads repeated on each page, and no top bar, menus or controls (`print:hidden`). */
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 10mm;
+  }
+  :root,
+  .dark {
+    --canvas: 255 255 255;
+    --surface: 255 255 255;
+    --sunken: 241 245 249;
+    --line: 203 213 225;
+    --ink: 15 23 42;
+    --ink-2: 51 65 85;
+    --ink-3: 71 85 105;
+    --accent: 67 56 202;
+    --accent-soft: 238 242 255;
+    color-scheme: light;
+  }
+  body {
+    background: #fff;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  main {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+  .overflow-x-auto,
+  .overflow-y-auto,
+  .overflow-hidden {
+    overflow: visible !important;
+  }
+  table {
+    min-width: 0 !important;
+    font-size: 8.5pt;
+  }
+  thead {
+    display: table-header-group;
+  }
+  tfoot {
+    display: table-row-group;
+  }
+  tr,
+  li {
+    break-inside: avoid;
+  }
+  .card,
+  .shadow-card,
+  .shadow-pop {
+    box-shadow: none !important;
+  }
+}

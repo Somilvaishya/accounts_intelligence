@@ -343,8 +343,8 @@ export function Freshness() {
           {summary.refreshingSince ? `updating since ${clock(summary.refreshingSince)}` : "updating in the background"}
         </span>
       )}
-      <span aria-hidden="true">·</span>
-      <button type="button" className="inline-flex items-center gap-1 font-medium text-accent hover:underline"
+      <span aria-hidden="true" className="print:hidden">·</span>
+      <button type="button" className="inline-flex items-center gap-1 font-medium text-accent hover:underline print:hidden"
         onClick={() => registry.refreshAll()}
         title={summary.refreshing ? "Work this page's figures out now, without waiting for the background update" : "Work this page's figures out again now"}>
         <Icon name="refresh" className="h-3.5 w-3.5" /> Refresh

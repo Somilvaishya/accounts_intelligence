@@ -6,7 +6,7 @@
 // Reversals tab, temporary and permanent apart. The server filters; a row opens the bill drawer (or the supplier
 // document in IMS); everything else is in its More menu; one bulk action applies the suggested IMS action. A Branch
 // transfers tab: invoices between the company's own GSTINs against the bills booked at the other end.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import Icon from "../../components/Icon";
 import { date } from "../../format";
@@ -17,6 +17,8 @@ import {
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import { Figure, drillOf } from "../../gst/Breakup";
+import { FilterChips, FilterHead, FilterMenu, TotalsLine, sumOf, useColumnFilters, type FilterField } from "../../gst/ColumnFilters";
+import { ExportMenu, usePrinting } from "../../gst/Export";
 import { clock, useGstLoad } from "../../gst/fresh";
 import {
   HEAD_LABEL, count, deskUrl, humanize, imsTone, isBill, isPeriod, periodLabel, rupees, shiftPeriod, statusLabel, statusTone,
@@ -180,7 +182,7 @@ export default function Compare() {
           <FilterBar tab={tab} by={by} source2a={source2a} q={q} head={head} minGap={minGap} rule={rule} set={set} />
 
           {(presets.length > 0 || chips.length > 0 || rest.length > 0) && (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 print:hidden">
               {presets.length > 0 && <CountChips label="Presets" chips={presets} value={preset} onChange={choosePreset} />}
               {presets.length > 0 && chips.length > 0 && <span className="hidden h-5 w-px bg-line sm:block" aria-hidden="true" />}
               {chips.length > 0 && <CountChips label="Status" chips={chips} value={chips.some((c) => c.key === status) ? status : ""} onChange={chooseStatus} />}
@@ -259,7 +261,7 @@ function FilterBar({ tab, by, source2a, q, head, minGap, rule, set }: {
   const seg = (active: boolean) => `px-2.5 py-1 text-xs font-medium transition-colors ${active ? "bg-accent text-white" : "text-ink-2 hover:bg-sunken hover:text-ink"}`;
   const party = tab === "sales" ? "Customer" : "Supplier";
   return (
-    <div className="flex flex-wrap items-center gap-2" role="search" aria-label="Filters">
+    <div className="flex flex-wrap items-center gap-2 print:hidden" role="search" aria-label="Filters">
       {tab === "purchases" && (
         <div className="flex overflow-hidden rounded-lg border border-line" role="group" aria-label="Compare the books with">
           <span className="hidden items-center px-2 text-xs text-ink-3 sm:flex">Against</span>
@@ -311,7 +313,7 @@ function FilterBar({ tab, by, source2a, q, head, minGap, rule, set }: {
 /** The documents listed, books against portal and IMS, for Excel. */
 function excelOf(tab: CompareKind, rows: CompareRow[], source2a = false) {
   const portal = tab === "purchases" ? (source2a ? "GSTR-2A" : "GSTR-2B") : "GSTR-1";
-  void downloadExcel(`compare-${source2a ? "purchases-2a" : tab}`, [
+  return downloadExcel(`compare-${source2a ? "purchases-2a" : tab}`, [
     ["Document", "Date", "Party", "Party GSTIN", "Books document", "Books taxable", "Books tax", `${portal} document`,
       `${portal} taxable`, `${portal} tax`, `${portal} period`, "Gap", "Status", "IMS (ours)", "IMS (portal)", "Why"],
     ...rows.map((r) => [r.document, r.date, r.party, r.party_gstin, r.erp?.name, r.erp?.taxable, r.erp?.tax, r.portal?.name,
@@ -353,44 +355,67 @@ function Documents({ shell, boot, tab, source2a = false, result, view, head, lim
 }) {
   const [ask, setAsk] = useState<ImsAsk | null>(null);
   const [apply, setApply] = useState(false);
-  const rows = result.rows;
-  // The bulk action: the suggested IMS action on every row listed that does not have it yet.
+  const printing = usePrinting();
+  const all = result.rows;
+  const purchases = tab === "purchases";
+  const portalWord = purchases ? (source2a ? "GSTR-2A" : "GSTR-2B") : "GSTR-1";
+  const fields = useMemo((): FilterField<CompareRow>[] => [
+    { key: "document", label: "Document", kind: "text", value: (r) => r.document || r.erp?.name || r.portal?.name,
+      text: (r) => [r.party, r.party_gstin, r.erp?.name, r.portal?.name].filter(Boolean).join(" ") },
+    { key: "books", label: "Books", kind: "amount", value: (r) => headOf(r.erp, head) },
+    { key: "portal", label: portalWord, kind: "amount", value: (r) => headOf(r.portal, head) },
+    { key: "delta", label: "Δ", kind: "amount", value: (r) => deltaOf(r, head) },
+    { key: "status", label: "Status", kind: "pick", value: (r) => r.status, text: (r) => statusLabel(r.status) },
+    ...(purchases ? [
+      { key: "ims", label: "IMS", kind: "pick", value: imsWords },
+      { key: "itc", label: "ITC", kind: "pick", value: itcWords },
+    ] as FilterField<CompareRow>[] : []),
+  ], [head, purchases, portalWord]);
+  const table = useColumnFilters(all, fields, `${tab}|${source2a}`);
+  const rows = table.shown;
+  // The bulk action: the suggested IMS action on every row listed (and let through the column filters) that does not
+  // have it yet.
   const suggested = tab === "purchases" && !source2a ? rows.filter((r) => asDecision(r.suggested_ims) && r.portal && r.ims && r.ims.action !== r.suggested_ims) : [];
   const canAct = !!boot.can_act;
   const showGstin = !shell.gstin && boot.gstins.length > 1;
-  const purchases = tab === "purchases";
+  const onScreen = printing ? rows : rows.slice(0, limit);
+  const totals = { books: sumOf(rows, (r) => headOf(r.erp, head)), portal: sumOf(rows, (r) => headOf(r.portal, head)), delta: sumOf(rows, (r) => deltaOf(r, head)) };
 
   return (
     <>
-      <Listed shown={rows.length} matched={result.counts.matched} view={view} truncated={result.truncated} noun={["document", "documents"]} set={set}>
-        <button type="button" className="btn" disabled={!rows.length} onClick={() => excelOf(tab, rows, source2a)} title="The documents listed, as an Excel file">
-          <Icon name="download" className="h-4 w-4" /> Excel
-        </button>
+      <Listed shown={all.length} matched={result.counts.matched} view={view} truncated={result.truncated} noun={["document", "documents"]} set={set}>
+        <FilterMenu table={table} className="md:hidden" />
+        <ExportMenu name={`compare-${source2a ? "purchases-2a" : tab}`} disabled={!all.length} excel={() => excelOf(tab, rows, source2a)}
+          json={() => rows} filters={table.chips.map((c) => c.label)} />
         {canAct && suggested.length > 0 && (
           <button type="button" className="btn-primary" onClick={() => setApply(true)}>
             <Icon name="check" className="h-4 w-4" /> Apply suggested IMS action · {count(suggested.length)}
           </button>
         )}
       </Listed>
-      {!rows.length && <Message>{view === "gaps" ? "Nothing to look at: every document of these filters matches." : "No document matches these filters."}</Message>}
+      <FilterChips table={table} shown={rows.length} total={all.length} />
+      {!all.length && <Message>{view === "gaps" ? "Nothing to look at: every document of these filters matches." : "No document matches these filters."}</Message>}
+      {all.length > 0 && !rows.length && (
+        <Message>No document matches the column filters. <button type="button" className="underline hover:text-ink" onClick={table.clearAll}>Clear them</button></Message>
+      )}
       {rows.length > 0 && (
         <section className="card overflow-hidden">
           <div className="hidden overflow-x-auto md:block">
             <table className={`w-full text-sm ${purchases ? "min-w-[1120px]" : "min-w-[820px]"}`}>
               <thead className="bg-sunken/60 text-left">
                 <tr className="caps">
-                  <th className="px-4 py-2.5 font-semibold">Document</th>
-                  <th className="px-3 py-2.5 text-right font-semibold">Books · ERP</th>
-                  <th className="px-3 py-2.5 text-right font-semibold">{purchases ? (source2a ? "GSTR-2A · portal" : "GSTR-2B · portal") : "GSTR-1 · portal"}</th>
-                  <th className="px-3 py-2.5 text-right font-semibold">Δ</th>
-                  <th className="px-3 py-2.5 font-semibold">Status</th>
-                  {purchases && <th className="px-3 py-2.5 font-semibold">IMS · ours / portal</th>}
-                  {purchases && <th className="px-3 py-2.5 font-semibold">ITC</th>}
-                  <th className="w-10 px-2 py-2.5"><span className="sr-only">More</span></th>
+                  <th className="px-4 py-2.5 font-semibold"><FilterHead table={table} field="document">Document</FilterHead></th>
+                  <th className="px-3 py-2.5 text-right font-semibold"><FilterHead table={table} field="books">Books · ERP</FilterHead></th>
+                  <th className="px-3 py-2.5 text-right font-semibold"><FilterHead table={table} field="portal">{portalWord} · portal</FilterHead></th>
+                  <th className="px-3 py-2.5 text-right font-semibold"><FilterHead table={table} field="delta">Δ</FilterHead></th>
+                  <th className="px-3 py-2.5 font-semibold"><FilterHead table={table} field="status">Status</FilterHead></th>
+                  {purchases && <th className="px-3 py-2.5 font-semibold"><FilterHead table={table} field="ims">IMS · ours / portal</FilterHead></th>}
+                  {purchases && <th className="px-3 py-2.5 font-semibold"><FilterHead table={table} field="itc">ITC</FilterHead></th>}
+                  <th className="w-10 px-2 py-2.5 print:hidden"><span className="sr-only">More</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {rows.slice(0, limit).map((r) => (
+                {onScreen.map((r) => (
                   <tr key={r.key} className="cursor-pointer align-top hover:bg-sunken/40" onClick={() => onOpen(r)}>
                     <td className="max-w-[18rem] px-4 py-2.5"><DocCell r={r} showGstin={showGstin} /></td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-right"><Side value={headOf(r.erp, head)} taxable={r.erp?.taxable} /></td>
@@ -399,16 +424,25 @@ function Documents({ shell, boot, tab, source2a = false, result, view, head, lim
                     <td className="max-w-[16rem] px-3 py-2.5"><StatusCell r={r} /></td>
                     {purchases && <td className="px-3 py-2.5"><ImsCell r={r} /></td>}
                     {purchases && <td className="whitespace-nowrap px-3 py-2.5 text-xs"><ItcCell r={r} /></td>}
-                    <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
+                    <td className="px-2 py-2 print:hidden" onClick={(e) => e.stopPropagation()}>
                       <RowMore r={r} tab={tab} shell={shell} canAct={canAct} onIms={setAsk} set={set} />
                     </td>
                   </tr>
                 ))}
               </tbody>
+              <tfoot className="border-t-2 border-line bg-sunken/40 font-semibold">
+                <tr className="tabular-nums">
+                  <td className="px-4 py-2.5">Total of {count(rows.length)} shown</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right">{rupees(totals.books)}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right">{rupees(totals.portal)}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right">{rupees(totals.delta)}</td>
+                  <td colSpan={purchases ? 4 : 2} />
+                </tr>
+              </tfoot>
             </table>
           </div>
           <ul className="divide-y divide-line md:hidden">
-            {rows.slice(0, limit).map((r) => (
+            {onScreen.map((r) => (
               <li key={r.key} className="flex items-start gap-2 px-4 py-3" onClick={() => onOpen(r)}>
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex items-start justify-between gap-2">
@@ -431,8 +465,9 @@ function Documents({ shell, boot, tab, source2a = false, result, view, head, lim
               </li>
             ))}
           </ul>
-          {rows.length > limit && (
-            <button type="button" className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken" onClick={() => setLimit(limit + PAGE)}>
+          <TotalsLine n={rows.length} className="md:hidden" items={[["Books", totals.books], [portalWord, totals.portal], ["Δ", totals.delta]]} />
+          {rows.length > limit && !printing && (
+            <button type="button" className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken print:hidden" onClick={() => setLimit(limit + PAGE)}>
               Show {count(Math.min(PAGE, rows.length - limit))} more of {count(rows.length - limit)}
             </button>
           )}
@@ -469,10 +504,15 @@ function Side({ value, taxable, period, missing }: { value: number | null; taxab
   );
 }
 
-function Delta({ r, head, plain = false }: { r: CompareRow; head: Head | ""; plain?: boolean }) {
+/** Books − portal: of one tax head when one is chosen, else the row's gap. */
+function deltaOf(r: CompareRow, head: Head | "") {
   const a = headOf(r.erp, head);
   const b = headOf(r.portal, head);
-  const d = head ? (a != null && b != null ? Math.round((a - b) * 100) / 100 : null) : r.gap;
+  return head ? (a != null && b != null ? Math.round((a - b) * 100) / 100 : null) : r.gap;
+}
+
+function Delta({ r, head, plain = false }: { r: CompareRow; head: Head | ""; plain?: boolean }) {
+  const d = deltaOf(r, head);
   const value = d == null ? <span className="text-ink-3">—</span>
     : <span className={`tabular-nums ${Math.abs(d) >= 1 ? "font-semibold text-rose-700 dark:text-rose-400" : "text-ink-3"}`}>{d ? rupees(d) : "0"}</span>;
   if (plain || !r.mismatch_fields?.length) return value;
@@ -536,6 +576,22 @@ function ImsCell({ r, inline = false }: { r: CompareRow; inline?: boolean }) {
       )}
     </div>
   );
+}
+
+/** The IMS state as the IMS column shows it, for its filter: ours, and whether the portal has it. */
+function imsWords(r: CompareRow) {
+  if (!r.ims) return "Not in IMS";
+  const words = (v: string | null) => (!v || v === "No Action" ? "Not decided" : v);
+  const ours = words(r.ims.action);
+  return !!r.ims.pending_upload || ours !== words(r.ims.on_portal) ? `${ours} · not uploaded` : ours;
+}
+
+/** The ITC column's words, for its filter. */
+function itcWords(r: CompareRow) {
+  const e = r.erp;
+  if (!e) return "—";
+  if (e.claimed_in) return `Claimed ${periodLabel(e.claimed_in)}`;
+  return e.itc_status ?? "—";
 }
 
 function ItcCell({ r }: { r: CompareRow }) {
@@ -630,6 +686,7 @@ function ApplyDialog({ shell, rows, onClose }: { shell: GstShell; rows: CompareR
 }
 
 // Suppliers -------------------------------------------------------------------------------------------------------
+const filedWord = (v: boolean | null | undefined) => (v === true ? "filed" : v === false ? "not filed" : "—");
 const filed = (v: boolean | null | undefined) =>
   v === true ? <span className="text-emerald-700 dark:text-emerald-400">filed</span>
     : v === false ? <span className="text-rose-700 dark:text-rose-400">not filed</span> : <span className="text-ink-3">—</span>;
@@ -640,8 +697,31 @@ function Suppliers({ shell, boot, tab, data, view, set }: {
 }) {
   const [follow, setFollow] = useState<CompareSupplierRow | null>(null);
   const [limit, setLimit] = useState(PAGE);
-  const rows = data.rows;
+  const printing = usePrinting();
+  const all = data.rows;
   const purchases = tab === "purchases";
+  const fields = useMemo((): FilterField<CompareSupplierRow>[] => [
+    { key: "party", label: tab === "sales" ? "Customer" : "Supplier", kind: "text", value: (r) => r.party, text: (r) => r.party_gstin },
+    { key: "erp", label: purchases ? "Books ITC" : "Books tax", kind: "amount", value: (r) => r.erp },
+    { key: "portal", label: purchases ? "2B ITC" : "GSTR-1", kind: "amount", value: (r) => r.portal },
+    { key: "gap", label: "Difference", kind: "amount", value: (r) => r.gap },
+    { key: "missing_portal", label: purchases ? "Missing in 2B" : "Not in GSTR-1", kind: "amount", value: (r) => r.missing_in_2b },
+    { key: "missing_books", label: "Missing in books", kind: "amount", value: (r) => r.missing_in_books },
+    ...(purchases ? [
+      { key: "ims", label: "Open IMS", kind: "amount", value: (r) => r.ims_pending },
+      { key: "filed", label: "GSTR-1 / 3B", kind: "pick", value: (r) => `${filedWord(r.gstr1_filed)} / ${filedWord(r.gstr3b_filed)}` },
+    ] as FilterField<CompareSupplierRow>[] : []),
+  ], [tab, purchases]);
+  const table = useColumnFilters(all, fields, tab);
+  const rows = table.shown;
+  const onScreen = printing ? rows : rows.slice(0, limit);
+  const totals = { erp: sumOf(rows, (r) => r.erp), portal: sumOf(rows, (r) => r.portal), gap: sumOf(rows, (r) => r.gap) };
+  const excel = () => downloadExcel(`compare-${tab}-by-${word}`, [
+    [purchases ? "Supplier" : "Customer", "GSTIN", "Documents", purchases ? "Books ITC" : "Books tax", purchases ? "2B ITC" : "GSTR-1", "Difference",
+      purchases ? "Missing in 2B" : "Not in GSTR-1", "Missing in books", ...(purchases ? ["Open IMS", "GSTR-1", "GSTR-3B", "Last follow-up"] : [])],
+    ...rows.map((r) => [r.party, r.party_gstin, r.documents, r.erp, r.portal, r.gap, r.missing_in_2b, r.missing_in_books,
+      ...(purchases ? [r.ims_pending, filedWord(r.gstr1_filed), filedWord(r.gstr3b_filed), r.last_followup ?? null] : [])]),
+  ]);
   // The follow-up is per own GSTIN: the one picked, or the only one.
   const own = shell.gstin || (boot.gstins.filter((g) => !g.isd).length === 1 ? boot.gstins.find((g) => !g.isd)!.gstin : "");
   const canFollow = !!boot.can_act && purchases;
@@ -677,7 +757,11 @@ function Suppliers({ shell, boot, tab, data, view, set }: {
   };
   return (
     <>
-      <Listed shown={rows.length} matched={data.counts.matched} view={view} truncated={data.truncated} noun={[word, `${word}s`]} set={set} />
+      <Listed shown={all.length} matched={data.counts.matched} view={view} truncated={data.truncated} noun={[word, `${word}s`]} set={set}>
+        <FilterMenu table={table} className="md:hidden" />
+        <ExportMenu name={`compare-${tab}-by-${word}`} disabled={!all.length} excel={excel} json={() => rows} filters={table.chips.map((c) => c.label)} />
+      </Listed>
+      <FilterChips table={table} shown={rows.length} total={all.length} />
       {shared && (
         <p className="text-sm text-amber-700 dark:text-amber-400">Email missing list is off for every {word} here: {humanize(shared)}</p>
       )}
@@ -687,27 +771,30 @@ function Suppliers({ shell, boot, tab, data, view, set }: {
           missing, and no follow-up goes for {notOut === 1 ? "it" : "them"} until the GSTR-2B is out and downloaded.
         </p>
       )}
-      {!rows.length && <Message>{view === "gaps" ? `Every ${word}'s documents match.` : `No ${word} matches these filters.`}</Message>}
+      {!all.length && <Message>{view === "gaps" ? `Every ${word}'s documents match.` : `No ${word} matches these filters.`}</Message>}
+      {all.length > 0 && !rows.length && (
+        <Message>No {word} matches the column filters. <button type="button" className="underline hover:text-ink" onClick={table.clearAll}>Clear them</button></Message>
+      )}
       {rows.length > 0 && (
         <section className="card overflow-hidden">
           <div className="hidden overflow-x-auto md:block">
             <table className={`w-full text-sm ${purchases ? "min-w-[1120px]" : "min-w-[760px]"}`}>
               <thead className="bg-sunken/60 text-left">
                 <tr className="caps">
-                  <th className="px-4 py-2.5 font-semibold">{word}</th>
-                  <th className="px-3 py-2.5 text-right font-semibold">{purchases ? "Books ITC" : "Books tax"}</th>
-                  <th className="px-3 py-2.5 text-right font-semibold">{purchases ? "2B ITC" : "GSTR-1"}</th>
-                  <th className="px-3 py-2.5 text-right font-semibold">Difference</th>
-                  <th className="px-3 py-2.5 text-right font-semibold">{purchases ? "Missing in 2B" : "Not in GSTR-1"}</th>
-                  <th className="px-3 py-2.5 text-right font-semibold">Missing in books</th>
-                  {purchases && <th className="px-3 py-2.5 text-right font-semibold">Open IMS</th>}
-                  {purchases && <th className="px-3 py-2.5 font-semibold">GSTR-1 / 3B</th>}
+                  <th className="px-4 py-2.5 font-semibold"><FilterHead table={table} field="party">{word}</FilterHead></th>
+                  <th className="px-3 py-2.5 text-right font-semibold"><FilterHead table={table} field="erp">{purchases ? "Books ITC" : "Books tax"}</FilterHead></th>
+                  <th className="px-3 py-2.5 text-right font-semibold"><FilterHead table={table} field="portal">{purchases ? "2B ITC" : "GSTR-1"}</FilterHead></th>
+                  <th className="px-3 py-2.5 text-right font-semibold"><FilterHead table={table} field="gap">Difference</FilterHead></th>
+                  <th className="px-3 py-2.5 text-right font-semibold"><FilterHead table={table} field="missing_portal">{purchases ? "Missing in 2B" : "Not in GSTR-1"}</FilterHead></th>
+                  <th className="px-3 py-2.5 text-right font-semibold"><FilterHead table={table} field="missing_books">Missing in books</FilterHead></th>
+                  {purchases && <th className="px-3 py-2.5 text-right font-semibold"><FilterHead table={table} field="ims">Open IMS</FilterHead></th>}
+                  {purchases && <th className="px-3 py-2.5 font-semibold"><FilterHead table={table} field="filed">GSTR-1 / 3B</FilterHead></th>}
                   {purchases && <th className="px-3 py-2.5 font-semibold">Last follow-up</th>}
-                  {canFollow && <th className="px-3 py-2.5"><span className="sr-only">Action</span></th>}
+                  {canFollow && <th className="px-3 py-2.5 print:hidden"><span className="sr-only">Action</span></th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {rows.slice(0, limit).map((r) => (
+                {onScreen.map((r) => (
                   <tr key={r.key} className="cursor-pointer hover:bg-sunken/40" onClick={() => open(r)} title={`Every document of ${r.party ?? r.party_gstin}`}>
                     <td className="max-w-[18rem] px-4 py-2.5">
                       <div className="truncate font-medium">{r.party ?? "—"}</div>
@@ -721,14 +808,27 @@ function Suppliers({ shell, boot, tab, data, view, set }: {
                     {purchases && <td className={`px-3 py-2.5 text-right tabular-nums ${r.ims_pending ? "" : "text-ink-3"}`}>{count(r.ims_pending)}</td>}
                     {purchases && <td className="whitespace-nowrap px-3 py-2.5 text-xs">{filed(r.gstr1_filed)} / {filed(r.gstr3b_filed)}</td>}
                     {purchases && <td className="whitespace-nowrap px-3 py-2.5 text-xs text-ink-3">{r.last_followup ? clock(r.last_followup) : "never"}</td>}
-                    {canFollow && <td className="px-3 py-2">{followButton(r)}</td>}
+                    {canFollow && <td className="px-3 py-2 print:hidden">{followButton(r)}</td>}
                   </tr>
                 ))}
               </tbody>
+              <tfoot className="border-t-2 border-line bg-sunken/40 font-semibold">
+                <tr className="tabular-nums">
+                  <td className="px-4 py-2.5">Total of {count(rows.length)} shown</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right">{rupees(totals.erp)}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right">{rupees(totals.portal)}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right">{rupees(totals.gap)}</td>
+                  <td className="px-3 py-2.5 text-right">{count(sumOf(rows, (r) => r.missing_in_2b))}</td>
+                  <td className="px-3 py-2.5 text-right">{count(sumOf(rows, (r) => r.missing_in_books))}</td>
+                  {purchases && <td className="px-3 py-2.5 text-right">{count(sumOf(rows, (r) => r.ims_pending))}</td>}
+                  {purchases && <td colSpan={2} />}
+                  {canFollow && <td className="print:hidden" />}
+                </tr>
+              </tfoot>
             </table>
           </div>
           <ul className="divide-y divide-line md:hidden">
-            {rows.slice(0, limit).map((r) => (
+            {onScreen.map((r) => (
               <li key={r.key} className="px-4 py-3" onClick={() => open(r)}>
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -746,8 +846,9 @@ function Suppliers({ shell, boot, tab, data, view, set }: {
               </li>
             ))}
           </ul>
-          {rows.length > limit && (
-            <button type="button" className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken" onClick={() => setLimit(limit + PAGE)}>
+          <TotalsLine n={rows.length} className="md:hidden" items={[["Books", totals.erp], [purchases ? "2B" : "GSTR-1", totals.portal], ["Difference", totals.gap]]} />
+          {rows.length > limit && !printing && (
+            <button type="button" className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken print:hidden" onClick={() => setLimit(limit + PAGE)}>
               Show {count(Math.min(PAGE, rows.length - limit))} more
             </button>
           )}
@@ -859,7 +960,23 @@ function ReversalRows({ shell, result, rule, view, set }: {
 }) {
   const navigate = useNavigate();
   const [limit, setLimit] = useState(PAGE);
-  const rows = rule ? result.rows.filter((r) => ruleOf(r.rule) === rule) : result.rows;
+  const printing = usePrinting();
+  const all = useMemo(() => (rule ? result.rows.filter((r) => ruleOf(r.rule) === rule) : result.rows), [result.rows, rule]);
+  const fields = useMemo((): FilterField<CompareRow>[] => [
+    { key: "document", label: "Rule · document", kind: "text", value: (r) => r.document,
+      text: (r) => [ruleOf(r.rule), r.party, r.journal_entry, r.period_due ? periodLabel(r.period_due) : null].filter(Boolean).join(" ") },
+    { key: "due", label: "Due this GSTR-3B", kind: "amount", value: dueNow },
+    { key: "reversed", label: "Reversed to date", kind: "amount", value: reversedSoFar },
+    { key: "reclaimable", label: "Reclaimable", kind: "amount", value: reclaimable },
+    { key: "state", label: "State", kind: "pick", value: (r) => r.status, text: (r) => statusLabel(r.status) },
+  ], []);
+  const table = useColumnFilters(all, fields);
+  const rows = table.shown;
+  const excel = () => downloadExcel("compare-reversals", [
+    ["Rule", "Document", "Party", "GSTR-3B", "Table", "Journal entry", "Due this GSTR-3B", "Reversed to date", "Reclaimable", "State"],
+    ...rows.map((r) => [ruleOf(r.rule), r.document, r.party, r.period_due ? periodLabel(r.period_due) : null, r.table ?? null, r.journal_entry ?? null,
+      dueNow(r), reversedSoFar(r), reclaimable(r), statusLabel(r.status)]),
+  ]);
   const groups: [string, string, CompareRow[]][] = [
     ["Temporary", "Rule 37 (unpaid after 180 days) and Rule 37A (supplier has not filed): reversed in 4(B)(2), reclaimed later", rows.filter((r) => typeOf(r) === "temporary")],
     ["Permanent", "Rules 42 / 43 (common credit) and 17(5) (blocked credit): reversed for good in 4(B)(1)", rows.filter((r) => typeOf(r) === "permanent")],
@@ -870,26 +987,33 @@ function ReversalRows({ shell, result, rule, view, set }: {
   };
   return (
     <>
-      <Listed shown={rows.length} matched={result.counts.matched} view={view} truncated={result.truncated} noun={["reversal", "reversals"]} set={set} />
-      {!rows.length && <Message>{view === "gaps" ? "No reversal is due or waiting." : "No reversal matches these filters."}</Message>}
-      {groups.filter(([, , all]) => all.length).map(([title, caption, all]) => {
-        const list = all.slice(0, limit);
+      <Listed shown={all.length} matched={result.counts.matched} view={view} truncated={result.truncated} noun={["reversal", "reversals"]} set={set}>
+        <FilterMenu table={table} className="md:hidden" />
+        <ExportMenu name="compare-reversals" disabled={!all.length} excel={excel} json={() => rows} filters={table.chips.map((c) => c.label)} />
+      </Listed>
+      <FilterChips table={table} shown={rows.length} total={all.length} />
+      {!all.length && <Message>{view === "gaps" ? "No reversal is due or waiting." : "No reversal matches these filters."}</Message>}
+      {all.length > 0 && !rows.length && (
+        <Message>No reversal matches the column filters. <button type="button" className="underline hover:text-ink" onClick={table.clearAll}>Clear them</button></Message>
+      )}
+      {groups.filter(([, , group]) => group.length).map(([title, caption, group]) => {
+        const list = printing ? group : group.slice(0, limit);
         return (
         <section key={title} className="card overflow-hidden" aria-label={title}>
           <div className="border-b border-line px-4 py-2.5">
-            <h2 className="font-semibold tracking-tight">{title} <span className="text-sm font-normal tabular-nums text-ink-3">{count(all.length)}</span></h2>
+            <h2 className="font-semibold tracking-tight">{title} <span className="text-sm font-normal tabular-nums text-ink-3">{count(group.length)}</span></h2>
             <p className="text-xs text-ink-3">{caption}</p>
           </div>
           <div className="hidden overflow-x-auto md:block">
             <table className="w-full min-w-[880px] text-sm">
               <thead className="bg-sunken/60 text-left">
                 <tr className="caps">
-                  <th className="px-4 py-2 font-semibold">Rule · document</th>
-                  <th className="px-3 py-2 text-right font-semibold">Due this GSTR-3B</th>
-                  <th className="px-3 py-2 text-right font-semibold">Reversed to date</th>
-                  <th className="px-3 py-2 text-right font-semibold">Reclaimable</th>
-                  <th className="px-3 py-2 font-semibold">State</th>
-                  <th className="w-10 px-2 py-2"><span className="sr-only">More</span></th>
+                  <th className="px-4 py-2 font-semibold"><FilterHead table={table} field="document">Rule · document</FilterHead></th>
+                  <th className="px-3 py-2 text-right font-semibold"><FilterHead table={table} field="due">Due this GSTR-3B</FilterHead></th>
+                  <th className="px-3 py-2 text-right font-semibold"><FilterHead table={table} field="reversed">Reversed to date</FilterHead></th>
+                  <th className="px-3 py-2 text-right font-semibold"><FilterHead table={table} field="reclaimable">Reclaimable</FilterHead></th>
+                  <th className="px-3 py-2 font-semibold"><FilterHead table={table} field="state">State</FilterHead></th>
+                  <th className="w-10 px-2 py-2 print:hidden"><span className="sr-only">More</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -900,10 +1024,19 @@ function ReversalRows({ shell, result, rule, view, set }: {
                     <Amount value={reversedSoFar(r)} />
                     <Amount value={reclaimable(r)} />
                     <td className="px-3 py-2.5"><Badge tone={statusTone(r.status, r.tone)} title={r.why ? humanize(r.why) : undefined}>{statusLabel(r.status)}</Badge></td>
-                    <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}><RevMore r={r} shell={shell} /></td>
+                    <td className="px-2 py-2 print:hidden" onClick={(e) => e.stopPropagation()}><RevMore r={r} shell={shell} /></td>
                   </tr>
                 ))}
               </tbody>
+              <tfoot className="border-t-2 border-line bg-sunken/40 font-semibold">
+                <tr className="tabular-nums">
+                  <td className="px-4 py-2.5">Total of {count(group.length)} shown</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right">{rupees(sumOf(group, dueNow))}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right">{rupees(sumOf(group, reversedSoFar))}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right">{rupees(sumOf(group, reclaimable))}</td>
+                  <td colSpan={2} />
+                </tr>
+              </tfoot>
             </table>
           </div>
           <ul className="divide-y divide-line md:hidden">
@@ -924,9 +1057,11 @@ function ReversalRows({ shell, result, rule, view, set }: {
               </li>
             ))}
           </ul>
-          {all.length > limit && (
-            <button type="button" className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken" onClick={() => setLimit(limit + PAGE)}>
-              Show {count(Math.min(PAGE, all.length - limit))} more of {count(all.length - limit)}
+          <TotalsLine n={group.length} className="md:hidden"
+            items={[["Due", sumOf(group, dueNow)], ["Reversed", sumOf(group, reversedSoFar)], ["Reclaimable", sumOf(group, reclaimable)]]} />
+          {group.length > limit && !printing && (
+            <button type="button" className="w-full border-t border-line px-4 py-2 text-xs font-medium text-accent hover:bg-sunken print:hidden" onClick={() => setLimit(limit + PAGE)}>
+              Show {count(Math.min(PAGE, group.length - limit))} more of {count(group.length - limit)}
             </button>
           )}
         </section>

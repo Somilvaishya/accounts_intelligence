@@ -2,7 +2,7 @@
 // reverse charge and imports (sales: exempt, exports, SEZ), the books against the portal where it tells the type; a line
 // opens its documents. Branch transfers: each pair of the company's own GSTINs, the sender's invoices against the
 // receiver's bills for the month shown, and the lines that explain a difference.
-import { useContext } from "react";
+import { useContext, useMemo } from "react";
 import Icon from "../../components/Icon";
 import { Message } from "../../Layout";
 import {
@@ -10,6 +10,8 @@ import {
 } from "../../gst/api";
 import { whenBoot } from "../../gst/actions";
 import { BreakupContext, Figure, drillOf } from "../../gst/Breakup";
+import { FilterChips, FilterHead, sumOf, useColumnFilters, type FilterField } from "../../gst/ColumnFilters";
+import { ExportMenu } from "../../gst/Export";
 import { useGstLoad } from "../../gst/fresh";
 import { count, gstinPlace, humanize, periodLabel, rupees } from "../../gst/format";
 import type { GstShell } from "../../gst/GstLayout";
@@ -33,7 +35,7 @@ export function ByType({ shell, tab, data }: { shell: GstShell; tab: CompareKind
     const d = drillOf(r.drill, "erp");
     if (d && open) open(d, r.erp);
   };
-  const excel = () => void downloadExcel(`compare-${tab}-by-type${data.period ? `-${data.period}` : ""}`, [
+  const excel = () => downloadExcel(`compare-${tab}-by-type${data.period ? `-${data.period}` : ""}`, [
     ["Type", "Documents", "Books taxable", `Books ${tax}`, `${portal} taxable`, `${portal} ${tax}`, "Gap"],
     ...rows.map((r) => [r.label, r.documents, r.erp?.taxable, taxOfFig(r.erp), r.portal?.taxable, taxOfFig(r.portal), r.gap]),
     ...(totals ? [["Total", null, totals.erp?.taxable, taxOfFig(totals.erp), totals.portal?.taxable, taxOfFig(totals.portal), null]] : []),
@@ -46,7 +48,7 @@ export function ByType({ shell, tab, data }: { shell: GstShell; tab: CompareKind
           {periodLabel(data.period)} · the books against {portal} where it tells the type · a line opens its documents
           {!shell.gstin && (shell.boot?.gstins.length ?? 0) > 1 ? " · every GSTIN" : ""}
         </p>
-        <button type="button" className="btn h-8" onClick={excel}><Icon name="download" className="h-4 w-4" /> Excel</button>
+        <ExportMenu name={`compare-${tab}-by-type${data.period ? `-${data.period}` : ""}`} excel={excel} json={() => data} />
       </div>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[760px] text-sm">
@@ -107,9 +109,20 @@ export function BranchTransfersView({ shell, boot, period }: { shell: GstShell; 
   const month = period || boot.latest_period;
   const loaded = useGstLoad(() => whenBoot(shell, () => getBranchTransfers(month, shell.gstin || undefined)), `${month}|${shell.gstin}|${shell.version}|${!!boot}`);
   const answer = loaded.data;
-  const pairs = answer?.pairs ?? [];
+  const every = useMemo(() => answer?.pairs ?? [], [answer]);
   const shown = answer?.period || month;
   const place = (gstin: string) => gstinPlace(boot.gstins.find((g) => g.gstin === gstin)) || gstin;
+  const fields = useMemo((): FilterField<BranchPair>[] => {
+    const name = (g: string) => gstinPlace(boot.gstins.find((x) => x.gstin === g)) || g;
+    return [
+      { key: "pair", label: "Sender → receiver", kind: "text", value: (r) => `${name(r.sender)} → ${name(r.receiver)}`, text: (r) => `${r.sender} ${r.receiver}` },
+      { key: "sent", label: "Sent", kind: "amount", value: (r) => taxOfFig(r.sent) },
+      { key: "booked", label: "Booked", kind: "amount", value: (r) => taxOfFig(r.booked) },
+      { key: "difference", label: "Difference", kind: "amount", value: (r) => taxOfFig(r.difference) },
+    ];
+  }, [boot]);
+  const table = useColumnFilters(every, fields);
+  const pairs = table.shown;
   const fig = (r: BranchPair, f: ValueFigure | null | undefined, field: string, tone = "") => {
     const value = taxOfFig(f);
     if (value == null || !f) return <span className="text-ink-3" title={r.why ?? "Not known"}>—</span>;
@@ -122,7 +135,7 @@ export function BranchTransfersView({ shell, boot, period }: { shell: GstShell; 
     );
   };
   const off = (r: BranchPair) => r.tone !== "ok";
-  const excel = () => void downloadExcel(`branch-transfers-${shown}`, [
+  const excel = () => downloadExcel(`branch-transfers-${shown}`, [
     ["Sender GSTIN", "Sender", "Receiver GSTIN", "Receiver", "Sent tax", "Sent value", "Booked tax", "Booked value", "Difference tax", "Line", "Line documents", "Line tax"],
     ...pairs.flatMap((r) => [
       [r.sender, place(r.sender), r.receiver, place(r.receiver), taxOfFig(r.sent), r.sent?.value, taxOfFig(r.booked), r.booked?.value, taxOfFig(r.difference), null, null, null],
@@ -134,24 +147,28 @@ export function BranchTransfersView({ shell, boot, period }: { shell: GstShell; 
       {answer?.note && <p className="text-sm text-amber-700 dark:text-amber-400">{humanize(answer.note)}</p>}
       {loaded.error && <Message tone="error">{humanize(loaded.error)}</Message>}
       {!loaded.error && !answer && <Message>Loading…</Message>}
-      {answer && !pairs.length && <Message>No invoice between the company's own GSTINs in {periodLabel(shown)}.</Message>}
-      {pairs.length > 0 && (
+      {answer && !every.length && <Message>No invoice between the company's own GSTINs in {periodLabel(shown)}.</Message>}
+      {every.length > 0 && (
         <section className="card overflow-hidden" aria-label="Branch transfers">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">
             <p className="text-xs text-ink-3">
-              {periodLabel(shown)} · tax on the sender's invoices against the receiver's bills · {count(pairs.filter(off).length)} of{" "}
-              {count(pairs.length)} {pairs.length === 1 ? "pair" : "pairs"} differ · open a figure for its documents
+              {periodLabel(shown)} · tax on the sender's invoices against the receiver's bills · {count(every.filter(off).length)} of{" "}
+              {count(every.length)} {every.length === 1 ? "pair" : "pairs"} differ · open a figure for its documents
             </p>
-            <button type="button" className="btn h-8" onClick={excel}><Icon name="download" className="h-4 w-4" /> Excel</button>
+            <ExportMenu name={`branch-transfers-${shown}`} excel={excel} json={() => (table.active ? { ...answer, pairs } : answer)}
+              filters={table.chips.map((c) => c.label)} />
           </div>
+          <FilterChips table={table} shown={pairs.length} total={every.length} className="border-b border-line px-4 py-2" />
           <div className="overflow-x-auto">
             <table className="w-full min-w-[720px] text-sm">
               <thead className="bg-sunken/60">
                 <tr className="caps text-right">
-                  <th className="px-4 py-2 text-left font-semibold">Sender → receiver</th>
-                  <th className="px-3 py-2 font-semibold">Sent</th>
-                  <th className="px-3 py-2 font-semibold">Booked</th>
-                  <th className="px-4 py-2 font-semibold">Difference</th>
+                  <th className="px-4 py-2 text-left font-semibold">
+                    <FilterHead table={table} field="pair">Sender → receiver</FilterHead>
+                  </th>
+                  <th className="px-3 py-2 font-semibold"><FilterHead table={table} field="sent">Sent</FilterHead></th>
+                  <th className="px-3 py-2 font-semibold"><FilterHead table={table} field="booked">Booked</FilterHead></th>
+                  <th className="px-4 py-2 font-semibold"><FilterHead table={table} field="difference">Difference</FilterHead></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -183,7 +200,20 @@ export function BranchTransfersView({ shell, boot, period }: { shell: GstShell; 
                     </td>
                   </tr>
                 ))}
+                {!pairs.length && (
+                  <tr><td colSpan={4} className="px-4 py-6 text-sm text-ink-3">No pair matches the column filters.</td></tr>
+                )}
               </tbody>
+              {pairs.length > 0 && (
+                <tfoot className="border-t-2 border-line bg-sunken/40 font-semibold">
+                  <tr className="text-right tabular-nums">
+                    <td className="px-4 py-2.5 text-left">Total of {count(pairs.length)} shown</td>
+                    <td className="whitespace-nowrap px-3 py-2.5">{rupees(sumOf(pairs, (r) => taxOfFig(r.sent)))}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5">{rupees(sumOf(pairs, (r) => taxOfFig(r.booked)))}</td>
+                    <td className="whitespace-nowrap px-4 py-2.5">{rupees(sumOf(pairs, (r) => taxOfFig(r.difference)))}</td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         </section>

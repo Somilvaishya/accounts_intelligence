@@ -3,9 +3,10 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
-import Icon from "../components/Icon";
+import Icon, { type IconName } from "../components/Icon";
 import type { Boot, DrillRef, ReadyBoot, Tile } from "./api";
 import { Figure } from "./Breakup";
+import { ClearChip } from "./ColumnFilters";
 import { Freshness } from "./fresh";
 import type { GstShell } from "./GstLayout";
 import { periodShort } from "./Scope";
@@ -108,15 +109,7 @@ export function PageHead({ title, caption, children, filters = [], range = false
 }
 
 function Chip({ filter, onClear }: { filter: ActiveFilter; onClear: () => void }) {
-  return (
-    <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-accent-soft py-0.5 pl-2 pr-0.5 text-xs font-medium text-accent">
-      <span className="min-w-0 truncate">{filter.label}</span>
-      <button type="button" onClick={onClear} className="shrink-0 rounded p-0.5 hover:bg-accent/15" title={filter.title ?? "Clear"}
-        aria-label={`Clear the filter${filter.title ? `: ${filter.title}` : ""}`}>
-        <Icon name="close" className="h-3 w-3" />
-      </button>
-    </span>
-  );
+  return <ClearChip label={filter.label} title={filter.title} onClear={onClear} />;
 }
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -237,7 +230,8 @@ export interface Range {
 
 /** The GSTR-3B period a page was opened for, such as by a month close step: `period` in the address, with
  * `quarter=1` when it is a quarterly filer's quarter (its last month); and the shared period range (`from` – `to`,
- * kept from page to page). Without either the page shows every period. */
+ * kept from page to page). Without either the page shows every period. A followed link's `period` is moved into the
+ * shared range on arrival (GstLayout), so `period` here is one the page wrote in place. */
 export interface PeriodFilter {
   /** Null: every period. */
   period: string | null;
@@ -442,9 +436,10 @@ export interface MoreItem {
 
 /** "More": a button that opens a short list of links and actions under it (above it near the bottom of the
  * screen). Escape, a click elsewhere, a scroll or a resize closes it; arrows move between its items. Nothing shows
- * when no item is given. */
-export function MoreMenu({ items, label = "More", iconOnly = false, className = "" }: {
+ * when no item is given. `variant="button"`: a full button with its label, such as Export. */
+export function MoreMenu({ items, label = "More", iconOnly = false, className = "", icon = "more", variant = "ghost", disabled = false }: {
   items: (MoreItem | null | false | undefined | "" | 0)[]; label?: string; iconOnly?: boolean; className?: string;
+  icon?: IconName; variant?: "ghost" | "button"; disabled?: boolean;
 }) {
   const list = items.filter(Boolean) as MoreItem[];
   const [open, setOpen] = useState(false);
@@ -506,10 +501,12 @@ export function MoreMenu({ items, label = "More", iconOnly = false, className = 
   return (
     <>
       <button ref={button} type="button" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
-        onClick={(e) => { e.stopPropagation(); setOpen(!open); }} title={label}
-        className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-ink-2 hover:bg-sunken hover:text-ink ${open ? "bg-sunken text-ink" : ""} ${className}`}>
-        <Icon name="more" className="h-4 w-4" />
+        onClick={(e) => { e.stopPropagation(); setOpen(!open); }} title={label} disabled={disabled}
+        className={variant === "button" ? `btn shrink-0 ${open ? "bg-sunken" : ""} ${className}`
+          : `inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-ink-2 hover:bg-sunken hover:text-ink ${open ? "bg-sunken text-ink" : ""} ${className}`}>
+        <Icon name={icon} className="h-4 w-4" />
         {iconOnly ? <span className="sr-only">{label}</span> : <span>{label}</span>}
+        {variant === "button" && <Icon name="chevronDown" className="h-3.5 w-3.5 text-ink-3" />}
       </button>
       {open && place && createPortal(
         <div ref={menu} id={id} role="menu" aria-label={label} onKeyDown={onMenuKey} onClick={(e) => e.stopPropagation()}
