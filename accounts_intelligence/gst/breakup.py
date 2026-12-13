@@ -1579,6 +1579,28 @@ def mark_prepare(result: dict) -> dict:
 	return result
 
 
+@figure("gstr2b.summary", "GSTR-2B documents against GSTR-2B's summary", PORTAL, period="month")
+def gstr2b_summary_bucket(ask):
+	"""A bucket of GSTR-2B's summary of the month (gstr2b_summary.py, P2-4): side documents, the GSTR-2B documents India
+	Compliance saved in it; side summary, GSTN's figure — the same documents and the summary less them."""
+	from accounts_intelligence.gst import gstr2b_summary
+
+	bucket, side = ask.args.get("bucket"), ask.args.get("side") or "documents"
+	if bucket not in gstr2b_summary.BUCKET_LABEL or side not in ("documents", "summary"):
+		frappe.throw(_("{0} is not a part of GSTR-2B's summary.").format(bucket))
+	buckets = gstr2b_summary.line(ask.gstin, ask.period)["buckets"]
+	found = next((b for b in buckets if b["key"] == bucket), None)
+	if found is None:
+		frappe.throw(_("GSTR-2B {0} of {1}: its summary is not kept.").format(ask.period, ask.gstin))
+	docs = gstr2b_summary.figure_rows(ask.gstin, ask.period, bucket)
+	title = f"GSTR-2B {_month(ask.period)}: {gstr2b_summary.BUCKET_LABEL[bucket]} — {side}"
+	if side == "documents":
+		return {"total": found["documents"], "rows": docs, "title": title}
+	return {"total": found["summary"], "rows": docs, "title": title,
+			"reconcile": [line(f"GSTR-2B's summary less its documents downloaded: {NOT_EXPLAINED}",
+							   plus(found["summary"], found["documents"], -1), kind=DIFFERENCE)]}  # fmt: skip
+
+
 @figure("3b.autoliab", "GSTR-3B to file against GSTN's auto-populated GSTR-3B", PORTAL)
 def gstr3b_autoliab(ask):
 	"""A table of GSTN's auto-populated GSTR-3B against the books' to file (liability/autoliab.py, P1-6): side books, the
