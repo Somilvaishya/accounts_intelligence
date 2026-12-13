@@ -212,6 +212,123 @@ class TestPurchaseStatements(ReconAsserts, HomeCase):
 		for key in ("2b_books", "3b_2b"):
 			self.unknown(self.one(key), "GSTR-2B")
 
+	# ── B3 / P1-8: 4(B)(1), section 17(5) and rules 38 / 42 / 43 (Circular 170/02/2022) ──
+
+	def blocked_bill(self, bill_no="BL-1"):
+		"""A claimed bill of two items, the second's tax blocked by section 17(5) (its ITC is 9 + 9 of 18 + 18), with its
+		document in this GSTR-2B at the full tax."""
+		from india_compliance.gst_india.utils.tests import append_item
+
+		bill = self.make_pi(bill_no=bill_no, do_not_save=True)
+		append_item(bill, frappe._dict(doctype=bill.doctype, item_code="_Test Ineligible Service Item"))
+		bill.insert()
+		bill.submit()
+		frappe.db.set_value("Purchase Invoice", bill.name, {"ai_itc_status": "Claimed", "ai_itc_claimed_in": self.period})
+		frappe.db.set_value("Purchase Invoice Item", bill.items[1].name, "is_ineligible_for_itc", 1)
+		self.doc(bill, items=[{"taxable_value": 200, "rate": 18, "cgst": 18, "sgst": 18}], document_value=236)
+		return bill
+
+	def booked_rule_reversal(self, amount):
+		"""A reversal journal entry of 4(B)(1) (rules 42 / 43, and since P1-5 section 17(5) / rule 38) this month."""
+		from india_compliance.gst_india.utils.tests import create_itc_reversal_journal_entry
+
+		journal = create_itc_reversal_journal_entry(posting_date=getdate(), tax_amount=amount, company_gstin=COMPANY_GSTIN,
+													ineligibility_reason="As per rules 42 & 43 of CGST Rules")  # fmt: skip
+		self.addCleanup(frappe.db.set_value, "Journal Entry", journal.name, "docstatus", 2, update_modified=False)
+		return journal
+
+	def test_3b_against_2b_17_5_reported_in_4a5_and_reversed_in_4b1_names_the_bill(self):
+		"""4(A)(5) at the GSTR-2B value, the blocked tax reversed in 4(B)(1): the 4(B)(1) line adds it back, its drill
+		names the bill."""
+		self.seed()
+		blocked = self.blocked_bill()
+		self.file_table4({"4A": {"OTH": H(54, 54)}, "4B": {"RUL": H(9, 9)}})  # 36 + 18 claimed in full
+		s = self.one("3b_2b")
+		self.walks(s)
+		lines = self.lines(s)
+		self.assertEqual((lines["ineligible"]["sign"], lines["ineligible"]["heads"]), ("-", H(9, 9)))
+		self.assertEqual((lines["reversed_4b1"]["sign"], lines["reversed_4b1"]["heads"]), ("+", H(9, 9)))
+		self.assertEqual(s["state"], "nil")
+		drawer = opened(lines["reversed_4b1"]["drill"])
+		self.assertTrue(drawer["adds_up"])
+		self.assertEqual([r["name"] for r in drawer["rows"]], [blocked.name])
+		self.drills_add_up(s)
+
+	def test_3b_against_2b_rule_42_booked_reported_in_4b1_moves_nothing(self):
+		"""A rule 42 reversal booked and filed in 4(B)(1) leaves 4(A)(5) as the register has it: no 4(B)(1) line."""
+		self.seed()
+		self.booked_rule_reversal(3)
+		self.file_table4({"4A": {"OTH": H(36, 36)}, "4B": {"RUL": H(3, 3)}})
+		s = self.one("3b_2b")
+		self.walks(s)
+		self.assertEqual(s["state"], "nil")
+		self.assertFalse({"reversed_4b1", "netted_4b1"} & set(self.lines(s)))
+
+	def test_3b_against_2b_4b1_booked_and_netted_off_4a5(self):
+		self.seed()
+		journal = self.booked_rule_reversal(3)
+		self.file_table4({"4A": {"OTH": H(33, 33)}})
+		s = self.one("3b_2b")
+		self.walks(s)
+		self.assertEqual(s["state"], "nil")
+		lines = self.lines(s)
+		self.assertEqual((lines["netted_4b1"]["sign"], lines["netted_4b1"]["heads"]), ("-", H(3, 3)))
+		drawer = opened(lines["netted_4b1"]["drill"])
+		self.assertTrue(drawer["adds_up"])
+		self.assertIn(journal.name, {r["name"] for r in drawer["rows"]})
+
+	def test_3b_against_2b_ends_nil_when_every_document_is_explained(self):
+		"""Every bridge at once: no bill, not claimed, tax differs, earlier-period GSTR-2B, claimed without a document,
+		section 17(5) reported in 4(A)(5) and reversed in 4(B)(1), a rule 42 reversal in 4(B)(1), 4(B)(2) beyond the
+		reversals booked: the statement ends nil."""
+		self.seed()
+		self.blocked_bill()
+		self.booked_rule_reversal(3)
+		self.booked_reversal(2)
+		# register 4(A)(5) 36 + 9 = 45; filed at GSTR-2B for the blocked bill (+9); 4(B)(2) 9 filed, 2 booked (+7)
+		self.file_table4({"4A": {"OTH": H(61, 61)}, "4B": {"RUL": H(12, 12), "OTH": H(9, 9)}})
+		s = self.one("3b_2b")
+		self.walks(s)
+		self.assertEqual((s["state"], s["unexplained"]), ("nil", H()))
+		lines = self.lines(s)
+		for key in ("no_bill", "not_claimed", "differs", "doc_other_period", "no_doc", "ineligible", "reversed_4b1",
+					"reversed_4b2"):  # fmt: skip
+			self.assertIn(key, lines)
+		self.drills_add_up(s)
+
+	def test_3b_against_2b_4b1_beyond_its_documents_is_named_as_no_document(self):
+		"""4(B)(1) as filed beyond the reversals booked and the blocked bills: the line takes it, and its drill says the
+		part no document carries; never a silent residual."""
+		self.seed()
+		blocked = self.blocked_bill()
+		self.file_table4({"4A": {"OTH": H(59, 59)}, "4B": {"RUL": H(14, 14)}})
+		s = self.one("3b_2b")
+		self.walks(s)
+		self.assertEqual(s["state"], "nil")
+		line_ = self.lines(s)["reversed_4b1"]
+		self.assertEqual(line_["heads"], H(14, 14))
+		drawer = opened(line_["drill"])
+		self.assertTrue(drawer["adds_up"])
+		names = [r["name"] for r in drawer["rows"]]
+		self.assertIn(blocked.name, names)
+		[rest] = [r for r in drawer["rows"] if r["name"] != blocked.name]
+		self.assertIn("no document", rest["note"])
+		self.assertEqual((rest["cgst"], rest["sgst"]), (5, 5))
+
+	def test_3b_against_2b_bill_with_an_unlinked_document_in_an_earlier_gstr_2b(self):
+		"""A bill claimed now whose supplier document is in an earlier GSTR-2B but not linked to it: earlier-period
+		GSTR-2B (as the dashboard counts it), not "claimed without GSTR-2B"."""
+		self.seed()
+		before = periods.shift(self.period, -1)
+		late = self.bill(claimed=True, bill_no="LT-1")
+		self.doc(late, linked=False, return_period_2b=before, sup_return_period=before)
+		s = self.one("3b_2b")
+		lines = self.lines(s)
+		self.assertEqual(lines["doc_other_period"]["heads"], H(18, 18))
+		self.assertEqual(lines["no_doc"]["heads"], H(9, 9))  # AL-1 only
+		drawer = opened(lines["doc_other_period"]["drill"])
+		self.assertIn(late.name, {r["name"] for r in drawer["rows"]})
+
 
 class GSTR1Case(LiabilityCase):
 	"""A filed GSTR-1 (India Compliance's log with its downloaded data) and GSTR-3B for November."""
