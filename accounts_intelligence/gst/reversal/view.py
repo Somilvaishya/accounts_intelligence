@@ -155,7 +155,8 @@ def rule42_rows(gstins, today=None) -> list[dict]:
 					f"{rule37._heads_text(month['required_43'])}), booked {rule37._heads_text(month['booked'])}."
 				)
 				row = _row(RULE_42, gstin, month["period"], DUE, more, why)
-				row["severity"] = rule37.severity(gstin, month["period"], today)
+				# round 6 fix: amber when the figure is not sure (rule42.doubt), as its V4; the autopilot drafts none
+				row["severity"], row["doubt"] = rule42.tone(gstin, month, today)
 				rows.append(row)
 		rows += true_up_rows(gstin, today)
 	for register in frappe.get_all(
@@ -182,7 +183,7 @@ def true_up_rows(gstin, today=None) -> list[dict]:
 					  if any(found["booked_after"].values()) else "")
 				   + f": reverse it, with interest, in GSTR-3B {period} at the latest.")  # fmt: skip
 			row = _row(RULE_42, gstin, period, DUE, found["due"], why, annual=True, fy=found["fy"])
-			row["severity"] = rule37.severity(gstin, period, today)
+			row["severity"], row["doubt"] = rule42.tone(gstin, found, today, period)
 			rows.append(row)
 		if any(v >= gst.tolerance() for v in found["back"].values()) and not periods.is_filed(gstin, period):
 			why = (f"Rule 42(2): the year {found['fy']}'s exempt share of its common credit is less than the monthly "

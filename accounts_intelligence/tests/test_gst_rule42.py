@@ -369,3 +369,170 @@ class TestAnnualTrueUp(Rule42Case):
 		checks.assertTrue, checks.assertIsNone = self.assertTrue, self.assertIsNone
 		checks.adds_up(found, {h: row[h] for h in ("igst", "cgst", "sgst", "cess")})
 		self.assertEqual([r["name"] for r in found["rows"]], [bill.name])
+
+
+LATE = "2027-06-01"  # November 2026's GSTR-3B is past its due date: a V4 that is sure is red
+
+
+class TestTurnoverAndConfidence(Rule42Case):
+	"""Round 6 fix: an export booked as a nil-rated / exempt sale (GGIL's SI060127-0001: GBP, U.K. customer, booked
+	Unregistered / Nil-Rated / PoS 07-Delhi) is zero-rated — in total turnover F, never in exempt turnover E — and is an
+	amber "check the classification of <invoice>"; E ÷ F = 1 is amber too; a V4 on common credit the "Non-stock items"
+	default estimated is amber; red only on credit marked by a person."""
+
+	def month(self, period="112026"):
+		return next(m for m in rule42.months(COMPANY_GSTIN, FY)["months"] if m["period"] == period)
+
+	def v4(self, period="112026", today=LATE):
+		return [i for i in rule42.issues(COMPANY_GSTIN, today=today) if i["code"] == "V4" and i["period"] == period]
+
+	def nil_sale(self, rate=100, **values):
+		invoice = self.sale(posting_date=NOV, item_code="_Test Nil Rated Item", rate=rate, is_in_state=0)
+		if values:
+			frappe.db.set_value("Sales Invoice", invoice.name, values)
+		return invoice
+
+	def marked_only(self):
+		frappe.db.set_single_value("Accounts Intelligence Settings", "gst_common_credit_basis", "Marked bills only")
+
+	def test_a_foreign_currency_sale_with_no_gstin_is_an_export(self):
+		self.sales()  # taxable 100, nil-rated 100
+		export = self.nil_sale(currency="USD", billing_address_gstin=None)
+		row = self.month()
+		self.assertEqual((row["exempt_turnover"], row["total_turnover"]), (100, 300))
+		[item] = [i for i in self.v4() if i["reference_name"] == export.name]
+		self.assertEqual((item["severity"], item["reference_doctype"], item["document"]), ("amber", "Sales Invoice", export.name))
+		self.assertIn(f"Check the classification of {export.name}", item["message"])
+		self.assertIn("USD", item["message"])
+		self.assertFalse(item.get("reversal_due"))
+
+	def test_place_of_supply_other_countries_and_an_overseas_customer_are_exports(self):
+		self.sales()
+		by_place = self.nil_sale(place_of_supply="96-Other Countries")
+		customer = frappe.db.get_value("Sales Invoice", by_place.name, "customer")
+		self.assertEqual((self.month()["exempt_turnover"], self.month()["total_turnover"]), (100, 300))
+		category = frappe.db.get_value("Customer", customer, "gst_category")
+		self.addCleanup(frappe.db.set_value, "Customer", customer, "gst_category", category)
+		frappe.db.set_value("Customer", customer, "gst_category", "Overseas")  # every sale of this customer: an export
+		self.assertEqual((self.month()["exempt_turnover"], self.month()["total_turnover"]), (0, 300))
+
+	def test_an_export_alone_leaves_no_rule_42_to_work_out(self):
+		"""GGIL 06 April: E = F = 31,18,183.79 from the one export booked nil-rated; with it in F only, nothing is exempt."""
+		self.marked_only()
+		export = self.nil_sale(currency="GBP", billing_address_gstin=None)
+		self.common()
+		result = rule42.months(COMPANY_GSTIN, FY)
+		self.assertFalse(result["applicable"])
+		[item] = self.v4()
+		self.assertEqual((item["reference_name"], item["severity"]), (export.name, "amber"))
+
+	def test_interest_lines_are_left_out_of_e(self):
+		"""Rule 43 Explanation 1: interest or discount on deposits, loans and advances (SAC 997112 / 997113, exempt) is
+		not exempt turnover here; it stays in F."""
+		self.sales()
+		interest = self.nil_sale()
+		frappe.db.set_value("Sales Invoice Item", {"parent": interest.name}, "gst_hsn_code", "997113")
+		row = self.month()
+		self.assertEqual((row["exempt_turnover"], row["total_turnover"]), (100, 300))
+		self.assertIn("Schedule III", rule42.months(COMPANY_GSTIN, FY)["why"])
+
+	def test_e_equal_to_f_is_amber_check_the_classification(self):
+		self.marked_only()
+		only = self.nil_sale()
+		self.common()
+		[item] = self.v4()
+		self.assertEqual(self.month()["ratio"], 1)
+		self.assertEqual(item["severity"], "amber")
+		self.assertIn(f"Check the classification of {only.name}", item["message"])
+
+	def test_marked_credit_is_red_once_due(self):
+		self.marked_only()
+		self.sales()
+		self.common()
+		[item] = self.v4()
+		self.assertEqual(item["severity"], "red")
+		self.assertNotIn("estimated", item["message"].lower())
+		self.assertIn("Schedule III", item["message"])
+
+	def test_the_non_stock_default_is_an_estimate(self):
+		self.sales()
+		self.claimed()  # not marked: common by the default (a non-stock item)
+		[item] = self.v4()
+		self.assertEqual(item["severity"], "amber")
+		self.assertIn("estimated common credit", item["message"].lower())
+		self.assertIn("mark bills to confirm", item["message"].lower())
+		self.assertTrue(item["reversal_due"])
+
+	def test_credit_marked_by_a_person_is_not_an_estimate_under_the_default(self):
+		self.sales()
+		self.common()  # marked common: the person's mark, not the default's guess
+		self.assertEqual(self.v4()[0]["severity"], "red")
+
+	def test_reversals_rows_carry_the_same_doubt(self):
+		from accounts_intelligence.gst.reversal import view
+
+		self.sales()
+		self.claimed()
+		[row] = [r for r in view.reversals(rule="Rule 42", state="due", today=LATE)["rows"] if r["period_due"] == "112026"]
+		self.assertEqual(row["severity"], "amber")
+		self.assertIn("estimated common credit", row["doubt"].lower())
+
+
+class TestTrueUpKeyAndStore(Rule42Case):
+	"""Round 6 fix: the Rule 42(2) true-up has its own reference (the year's GST Annual record), so explaining the
+	September return's own V4 never hides it; a finished year is worked out once and kept until a document of it
+	changes."""
+
+	AFTER = "2027-04-15"
+
+	def setUp(self):
+		super().setUp()
+		frappe.db.delete("Accounts Intelligence GST Review", {"rule": "V4"})
+		frappe.db.delete("Accounts Intelligence GST Annual", {"gstin": COMPANY_GSTIN})
+		self.sales(exempt=0)  # November: taxable only
+		self.common()  # 9 + 9 in November, nothing required that month
+		self.sales(taxable=100, exempt=100, posting_date="2026-12-10")  # December ratio 0.5: the year owes 3 + 3
+
+	def true_up(self, found):
+		return [i for i in found if i["code"] == "V4" and i.get("document") == f"Rule 42(2) {FY}"]
+
+	def test_explaining_september_never_hides_the_true_up(self):
+		from accounts_intelligence.gst.liability import gstr3b
+
+		[item] = self.true_up(rule42.issues(COMPANY_GSTIN, today=self.AFTER))
+		self.assertEqual((item["reference_doctype"], item["reference_name"]),
+						 ("Accounts Intelligence GST Annual", f"{COMPANY_GSTIN}-{FY}"))  # fmt: skip
+		api.explain("V4", gstr3b.DOCTYPE, gstr3b.name_of(COMPANY_GSTIN, "092027"), "Other", "September's own V4",
+					COMPANY_GSTIN, "092027")  # fmt: skip
+		[item] = self.true_up(issues.with_reviews([issues.normalise(i) for i in rule42.issues(COMPANY_GSTIN, today=self.AFTER)]))
+		self.assertFalse(item["explained"])
+		api.explain("V4", item["reference_doctype"], item["reference_name"], "Other", "The true-up is booked by hand",
+					COMPANY_GSTIN, "092027")  # fmt: skip
+		[item] = self.true_up(issues.with_reviews([issues.normalise(i) for i in rule42.issues(COMPANY_GSTIN, today=self.AFTER)]))
+		self.assertTrue(item["explained"])
+
+	def test_a_finished_year_is_worked_out_once(self):
+		from unittest.mock import patch
+
+		frappe.flags.ai_gst_cache_in_test = True
+		self.addCleanup(setattr, frappe.flags, "ai_gst_cache_in_test", False)
+		self.addCleanup(rule42.forget_years)
+		rule42.forget_years()
+		real = rule42._work_out
+		full = []
+
+		def counted(gstin, year, cache, lazy):
+			if not lazy and year == 2026:
+				full.append(year)
+			return real(gstin, year, cache, lazy)
+
+		with patch.object(rule42, "_work_out", side_effect=counted):
+			first = self.true_up(rule42.issues(COMPANY_GSTIN, today=self.AFTER))
+			second = self.true_up(rule42.issues(COMPANY_GSTIN, today=self.AFTER))
+			self.assertEqual(len(full), 1)
+			self.assertEqual(first, second)
+			self.assertEqual(first[0]["amounts"]["cgst"], 3.0)
+			self.sales(taxable=0, exempt=200, posting_date="2026-12-11")  # a document of the year: worked out again
+			third = self.true_up(rule42.issues(COMPANY_GSTIN, today=self.AFTER))
+		self.assertEqual(len(full), 2)
+		self.assertEqual(third[0]["amounts"]["cgst"], 5.4)  # 9 × 300 ÷ 500

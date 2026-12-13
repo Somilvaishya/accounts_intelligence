@@ -86,13 +86,16 @@ def explain(rule: str, reference_doctype: str, reference_name: str, reason: str,
 
 
 GSTR3B_RECORD = re.compile(r"^GSTR-3B-([0-9A-Z]{15})-(\d{6})$")
+ANNUAL_RECORD = re.compile(r"^([0-9A-Z]{15})-(\d{4}-\d{4})$")
 
 
 def _make_reference(doctype: str, name: str) -> bool:
-	"""An issue of a period with no record yet (a V4 of an open period) points to the period's GSTR-3B record, and
-	a GSTIN-wide one (V4 with no common credit) to the GSTIN's status row: made here, for the explanation to keep."""
+	"""An issue of a period with no record yet (a V4 of an open period) points to the period's GSTR-3B record, a
+	GSTIN-wide one (V4 with no common credit) to the GSTIN's status row, and a year's (the Rule 42(2) true-up's V4) to
+	the year's GST Annual record (not worked out: the GSTR-9 page works it out): made here, for the explanation to
+	keep."""
 	from accounts_intelligence import gst
-	from accounts_intelligence.gst import periods
+	from accounts_intelligence.gst import annual, periods
 	from accounts_intelligence.gst.liability import gstr3b
 
 	own = gst.company_gstins(gst.site_company()) if gst.enabled() else []
@@ -102,6 +105,11 @@ def _make_reference(doctype: str, name: str) -> bool:
 		return True
 	if doctype == "Accounts Intelligence GSTIN Status" and name in own:
 		frappe.get_doc({"doctype": doctype, "gstin": name}).insert(ignore_permissions=True)
+		return True
+	match = ANNUAL_RECORD.match(name or "")
+	if doctype == annual.DOCTYPE and match and match.group(1) in own:
+		fy = annual.fy_label(annual.parse_fy(match.group(2)))
+		frappe.get_doc({"doctype": doctype, "gstin": match.group(1), "fy": fy}).insert(ignore_permissions=True)
 		return True
 	return False
 

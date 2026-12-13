@@ -369,7 +369,8 @@ class TestDraftsAPersonRemoved(Rule37Case):
 class TestRule42DraftsAPersonRemoved(Rule42Case):
 	def setUp(self):
 		super().setUp()
-		frappe.db.set_single_value(gst.SETTINGS, {"gst_autopilot": 1, "gst_reversal_account": None})
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_autopilot": 1, "gst_reversal_account": None,
+												  "gst_common_credit_basis": "Marked bills only"})  # fmt: skip
 		frappe.db.delete(LOG, {"source": autopilot.AUTOPILOT})
 
 	def test_a_rules_42_43_draft_deleted_by_hand_is_not_drafted_again(self):

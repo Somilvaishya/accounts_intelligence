@@ -11,7 +11,16 @@ from its invoice date, Tm = Tc ÷ 60 a month, and Te = (E ÷ F) × Tm is reverse
 As worked out here, per GSTIN and GSTR-3B period (a quarterly filer's quarter):
 	E, F        from the books' GSTR-3B (India Compliance's report by posting date; the stored GSTR-3B record when fresh):
 	            E = 3.1(c) + 3.1(e) taxable value + the period's reverse-charge sales (s.17(3): supplies on which the
-	            recipient pays the tax are exempt supplies here; India Compliance reports them in 3.1(a)),
+	            recipient pays the tax are exempt supplies here; India Compliance reports them in 3.1(a)), less what
+	            is not exempt turnover though booked nil-rated, exempt or non-GST (left_out, round 6 fix):
+	              - a likely export (the invoice's or the customer's GST category Overseas, place of supply 96-Other
+	                Countries, or billed in a currency other than the company's with no GSTIN): zero-rated, in F only
+	                (GGIL's SI060127-0001: GBP, a U.K. customer, booked Unregistered / Nil-Rated / PoS 07-Delhi);
+	              - a nil-rated or exempt line with SAC 997112 / 997113 (interest or discount on deposits, loans and
+	                advances: Rule 43 Explanation 1; a bank's or NBFC's own interest is exempt turnover — not told
+	                apart here); it stays in F;
+	            a Schedule III item (not a supply) booked as a nil-rated, exempt or non-GST sale cannot be told apart
+	            in the books (no field marks it) and stays in E: the issue and page text say so (NOTE),
 	            F = 3.1(a) + (b) + (c) + (e) taxable value
 	C2 (42)     eligible ITC of the items that are not fixed assets, of the Purchase Invoices claimed in the period that
 	            the accountant marked "Common credit (Rules 42/43)" (ai_itc_common); round 6, with the setting "Common
@@ -31,9 +40,17 @@ As worked out here, per GSTIN and GSTR-3B period (a quarterly filer's quarter):
 A year with no exempt turnover is "not applicable": nothing is required and no V4 is raised.
 
 V4  a period with exempt turnover whose required reversal is more than the booked one by the tolerance or more on a
-    head (red once the period's GSTR-3B is filed or past its due date, amber before); or with exempt turnover and no
-    common credit marked at all (amber: mark the bills, or explain). More booked than required (a true-up or a late entry
-    booked by hand) is the state "over" on the period, not an issue.
+    head (red once the period's GSTR-3B is filed or past its due date, amber before — but always amber when the figure is
+    not sure (doubt): E ÷ F = 1, "check the classification of <invoice>"; or common credit the "Non-stock items"
+    default took in, "estimated common credit — mark bills to confirm"; the autopilot drafts none of these); or with
+    exempt turnover and no common credit marked at all (amber: mark the bills, or explain). More booked than required (a
+    true-up or a late entry booked by hand) is the state "over" on the period, not an issue. A likely export booked
+    nil-rated, exempt or non-GST is an amber V4 of its own ("check the classification of <invoice>", reference the
+    invoice). A finished year's Rule 42(2) true-up with more to reverse is a V4 whose reference is the year's GST Annual
+    record (its own key: explaining the September return's V4 never hides it).
+
+A finished year's figures (the annual true-up's input: every period's turnover and common credit) are worked out once
+and kept in the cache until a document they are made of changes (finished_year, stamp).
 """
 
 import json
@@ -63,6 +80,16 @@ from accounts_intelligence.gst.reversal.rule37 import _heads_text, section, seve
 
 LIFE = 60
 EXEMPT_TREATMENTS = ("Nil-Rated", "Exempted", "Non-GST")
+# Rule 43 Explanation 1: interest or discount on deposits, loans and advances (deposit / credit-granting services)
+INTEREST_SAC = ("997112", "997113")
+EXPORT, INTEREST = "export", "interest"
+NOTE = (
+	"E leaves out exports (zero-rated: in F only), Schedule III items (not supplies) and interest or discount on "
+	"deposits, loans and advances (Rule 43 Explanation 1): sales to an Overseas customer, to place of supply "
+	"96-Other Countries or billed in a foreign currency with no GSTIN, and nil-rated / exempt lines with SAC 997112 / "
+	"997113, are left out here; a Schedule III item booked as a nil-rated, exempt or non-GST sale cannot be told apart "
+	"and counts in E — check such sales."
+)
 JE_HEADS = {"igst": "igst", "cgst": "cgst", "sgst": "sgst", "cess": "cess", "cess_non_advol": "cess"}
 # A draft counts as booked (round 3, R1): it stands until it is submitted or deleted, and booking the period again
 # would reverse it twice; the Reversals page lists it as due (a draft to submit) and book refuses a second one.
@@ -141,13 +168,71 @@ def exempt_months(gstin: str) -> set[str]:
 	return found[gstin]
 
 
+def left_out(gstin: str) -> dict[str, list]:
+	"""{month (MMYYYY): [{name, customer, currency, value, kind, why, treatments}]}: the GSTIN's submitted sales whose
+	nil-rated, exempt or non-GST lines are not exempt turnover (module docstring, E): a likely export (kind "export",
+	every such line of the invoice) or a nil-rated / exempt interest line (kind "interest"). Inside periods.cached(),
+	read once for every GSTIN of the company in one query."""
+	cache = periods._cache()
+	key = ("rule42_left_out", gstin)
+	if cache is not None and key in cache:
+		return cache[key]
+	gstins = list(
+		dict.fromkeys([gstin, *(gst.company_gstins(gst.site_company()) if cache is not None else [])])
+	)
+	currency = frappe.get_cached_value("Company", gst.site_company(), "default_currency") or "INR"
+	export = """(si.gst_category = 'Overseas' or ifnull(customer.gst_category, '') = 'Overseas'
+		or ifnull(si.place_of_supply, '') like '96-%%'
+		or (ifnull(si.currency, %(currency)s) != %(currency)s and ifnull(si.billing_address_gstin, '') = ''))"""
+	found = {g: {} for g in gstins}
+	for row in frappe.db.sql(
+		f"""
+		select si.company_gstin as gstin, si.name, si.customer, si.currency, si.gst_category, si.place_of_supply,
+			ifnull(si.billing_address_gstin, '') as customer_gstin, customer.gst_category as customer_category,
+			date_format(si.posting_date, '%%m%%Y') as month, {export} as export,
+			group_concat(distinct item.gst_treatment order by item.gst_treatment separator ' / ') as treatments,
+			sum(item.taxable_value) as value
+		from `tabSales Invoice Item` item
+		join `tabSales Invoice` si on si.name = item.parent
+		left join `tabCustomer` customer on customer.name = si.customer
+		where item.parenttype = 'Sales Invoice' and item.gst_treatment in %(treatments)s
+			and si.company_gstin in %(gstins)s and si.docstatus = 1 and ifnull(si.is_opening, 'No') = 'No'
+			and ({export} or (item.gst_treatment in ('Nil-Rated', 'Exempted')
+				and left(ifnull(item.gst_hsn_code, ''), 6) in %(interest)s))
+		group by si.company_gstin, si.name
+		order by si.posting_date, si.name
+		""",
+		{"gstins": gstins, "treatments": EXEMPT_TREATMENTS, "interest": INTEREST_SAC, "currency": currency},
+		as_dict=True,
+	):
+		if row.export:
+			why = []
+			if "Overseas" in (row.gst_category, row.customer_category):
+				why.append(f"customer {row.customer} is Overseas")
+			if (row.place_of_supply or "").startswith("96-"):
+				why.append("place of supply 96-Other Countries")
+			if (row.currency or currency) != currency and not row.customer_gstin:
+				why.append(f"billed in {row.currency} with no GSTIN")
+			kind, why = EXPORT, ", ".join(why)
+		else:
+			kind, why = INTEREST, "interest or discount on deposits, loans or advances (SAC 997112 / 997113)"
+		found[row.gstin].setdefault(row.month, []).append(
+			{"name": row.name, "customer": row.customer, "currency": row.currency, "value": flt(row.value, 2),
+			 "kind": kind, "why": why, "treatments": row.treatments}
+		)  # fmt: skip
+	if cache is not None:
+		cache.update({("rule42_left_out", g): months for g, months in found.items()})
+	return found[gstin]
+
+
 def exempt_years(gstin: str) -> set[int]:
 	"""Financial years with exempt sales: only those can need a Rule 42 / 43 reversal."""
 	return {fy_of(month) for month in exempt_months(gstin)}
 
 
 def turnover(gstin: str, period: str, cache: dict) -> dict:
-	"""{exempt, total, source} of the period from the books' GSTR-3B (None figures when it cannot be read)."""
+	"""{exempt, total, source, left_out} of the period from the books' GSTR-3B (None figures when it cannot be read);
+	left_out: the sales taken out of E (module docstring, E)."""
 	key = (gstin, period)
 	if key in cache:
 		return cache[key]
@@ -164,15 +249,21 @@ def turnover(gstin: str, period: str, cache: dict) -> dict:
 	values = {t: (tables.get(t) or {}).get("taxable") if tables.get(t) is not None else None
 			  for t in ("3.1a", "3.1b", "3.1c", "3.1e")}  # fmt: skip
 	if any(v is None for v in values.values()):
-		result = {"exempt": None, "total": None, "source": source}
+		result = {"exempt": None, "total": None, "source": source, "left_out": []}
 	else:
 		# s.17(3): exempt supply includes supplies on which the recipient pays the tax under reverse charge; India
 		# Compliance reports them in 3.1(a) (in F already) with no tax
 		rcm = reverse_charge_sales(gstin, period)
-		exempt = flt(flt(values["3.1c"]) + flt(values["3.1e"]) + rcm, 2)
+		# exports and interest booked nil-rated / exempt / non-GST: in 3.1(c) / (e), so in F already; not in E
+		moved = [r for month in months_of(gstin, period) for r in left_out(gstin).get(month, [])]
+		less = flt(sum(r["value"] for r in moved), 2)
+		exempt = max(flt(flt(values["3.1c"]) + flt(values["3.1e"]) + rcm - less, 2), 0.0)
 		if rcm:
 			source += "; reverse charge sales from the books"
-		result = {"exempt": exempt, "total": flt(sum(flt(v) for v in values.values()), 2), "source": source}
+		if moved:
+			source += f"; less {gst.money(less)} booked exempt but not exempt turnover (exports, interest) from the books"
+		result = {"exempt": exempt, "total": flt(sum(flt(v) for v in values.values()), 2), "source": source,
+				  "left_out": moved}  # fmt: skip
 	cache[key] = result
 	return result
 
@@ -231,13 +322,14 @@ def basis() -> str:
 
 def common_bills(gstin: str) -> list[frappe._dict]:
 	"""Claimed Purchase Invoices of the GSTIN whose credit is common (module docstring, C2 and Tm), each with its eligible
-	ITC split into fixed-asset items (Rule 43) and the rest (Rule 42), one query. A bill marked common counts whole; by
-	default (basis Non-stock items) an unmarked bill counts with its non-stock items that are not fixed assets."""
+	ITC split into fixed-asset items (Rule 43) and the rest (Rule 42), one query. A bill marked common counts whole
+	(marked: a person's mark); by default (basis Non-stock items) an unmarked bill counts with its non-stock items that
+	are not fixed assets (marked False: the default's estimate)."""
 	by_default = basis() == NON_STOCK and frappe.get_meta("Purchase Invoice").has_field("ai_itc_not_common")
 	rows = frappe.db.sql(
 		f"""
 		select pi.name, pi.ai_itc_claimed_in as claimed_in, pi.posting_date, pi.bill_date,
-			ifnull(item.is_fixed_asset, 0) as asset,
+			ifnull(pi.ai_itc_common, 0) as marked, ifnull(item.is_fixed_asset, 0) as asset,
 			sum(item.igst_amount) as igst, sum(item.cgst_amount) as cgst, sum(item.sgst_amount) as sgst,
 			sum(ifnull(item.cess_amount, 0) + ifnull(item.cess_non_advol_amount, 0)) as cess
 		from `tabPurchase Invoice` pi
@@ -246,7 +338,7 @@ def common_bills(gstin: str) -> list[frappe._dict]:
 		where pi.company_gstin = %(gstin)s and pi.company = %(company)s and pi.docstatus = 1
 			and pi.ai_itc_status = %(claimed)s and ifnull(item.is_ineligible_for_itc, 0) = 0
 			and (ifnull(pi.ai_itc_common, 0) = 1 {BY_DEFAULT if by_default else ""})
-		group by pi.name, asset
+		group by pi.name, marked, asset
 		""",
 		{"gstin": gstin, "company": gst.site_company(), "claimed": gst.STATUS_CLAIMED},
 		as_dict=True,
@@ -258,7 +350,7 @@ def common_bills(gstin: str) -> list[frappe._dict]:
 		bill = found.setdefault(
 			row.name,
 			frappe._dict(name=row.name, claimed_in=row.claimed_in, invoice_date=periods.invoice_date(row),
-						 inputs=zero(), assets=zero()),
+						 marked=bool(row.marked), inputs=zero(), assets=zero()),
 		)  # fmt: skip
 		add(bill.assets if row.asset else bill.inputs, row)
 	return list(found.values())
@@ -347,14 +439,16 @@ def _work_out(gstin: str, year: int, cache: dict | None, lazy: bool) -> dict:
 
 	rows, by_period = [], {}
 	for period in listed:
-		common = zero()
+		common, estimated = zero(), False
 		for bill in bills:
 			if bill.claimed_in == period or periods.return_period(gstin, bill.claimed_in) == period:
 				add(common, bill.inputs)
+				estimated = estimated or (not bill.marked and any(bill.inputs.values()))
 		booked_here = add(add(zero(), by_hand.get(period)), by_register.get(period))
 		idle = not (set(months_of(gstin, period)) & exempt) and period not in assets
 		if lazy and idle and not any(common.values()) and not any(booked_here.values()):
-			figures, share, share_from = {"exempt": 0.0, "total": None, "source": NOT_WORKED_OUT}, None, None
+			figures = {"exempt": 0.0, "total": None, "source": NOT_WORKED_OUT, "left_out": []}
+			share, share_from = None, None
 		else:
 			figures = turnover(gstin, period, cache)
 			share, share_from = ratio(gstin, period, cache)
@@ -371,6 +465,9 @@ def _work_out(gstin: str, year: int, cache: dict | None, lazy: bool) -> dict:
 			"required_43": zero(),
 			"booked": booked_here,
 			"turnover_source": figures["source"],
+			"left_out": figures.get("left_out") or [],
+			# Rule 42's common credit takes in what the "Non-stock items" default guessed (no person marked it)
+			"estimated": estimated,
 		}
 		rows.append(row)
 		by_period[period] = row
@@ -439,6 +536,7 @@ def annual(rows, year, applicable) -> dict:
 	difference = None if required is None else {h: flt(required[h] - monthly[h], 2) for h in required}
 	return {
 		"fy": fy_label(year),
+		"estimated": any(r.get("estimated") for r in rows),
 		"common": common,
 		"exempt_turnover": flt(exempt, 2) if readable else None,
 		"total_turnover": flt(total, 2) if readable else None,
@@ -449,7 +547,7 @@ def annual(rows, year, applicable) -> dict:
 		"due_by": f"GSTR-3B for September {year + 1}",
 		"why": "Rule 42(2): D1 on the whole year's exempt and total turnover against the sum of the monthly D1; more is "
 		"reversed (with interest), less is claimed back, in a return not later than September's after the year. "
-		"Rule 43 has no true-up here.",
+		"Rule 43 has no true-up here. " + NOTE,
 	}
 
 
@@ -478,6 +576,9 @@ def true_up(gstin: str, year: int, result: dict, cache: dict, today=None) -> dic
 	difference = annual["difference"]
 	return {
 		"fy": fy_label(year),
+		"year": year,
+		"ratio": annual.get("ratio"),
+		"estimated": bool(annual.get("estimated")),
 		"period_due": period_due,
 		"due": {h: flt(max(flt(difference[h]) - after[h], 0.0), 2) for h in difference},
 		"back": {h: flt(max(-flt(difference[h]), 0.0), 2) for h in difference},
@@ -487,7 +588,8 @@ def true_up(gstin: str, year: int, result: dict, cache: dict, today=None) -> dic
 
 def true_ups(gstin: str, today=None) -> list[dict]:
 	"""true_up of every finished year from the start period's that has exempt sales (Reversals rows and V4). The year is
-	worked out in full (not lazy: the annual figure needs every period's turnover; the stored GSTR-3B books serve most)."""
+	worked out in full (not lazy: the annual figure needs every period's turnover; the stored GSTR-3B books serve most),
+	once, and kept until a document it is made of changes (finished_year)."""
 	from accounts_intelligence.gst.reversal.rule37 import _today
 
 	out = []
@@ -495,11 +597,100 @@ def true_ups(gstin: str, today=None) -> list[dict]:
 	for year in sorted(y for y in exempt_years(gstin) if y >= fy_of(gst.start_period())):
 		if _today(today) <= get_last_day(periods.to_date(f"03{year + 1}")):
 			continue  # not over: nothing to work out
-		found = true_up(gstin, year, remembered(("rule42-year", gstin, year), lambda: work_out(gstin, year, cache)),
+		found = true_up(gstin, year, remembered(("rule42-year", gstin, year), lambda: finished_year(gstin, year, cache)),
 						cache, today)  # fmt: skip
 		if found:
 			out.append(found)
 	return out
+
+
+# ── a finished year, kept ───────────────────────────────────────────────────
+
+STORE = "ai_gst_rule42_year"
+STORE_VERSION = "1"  # raise when what is kept, or how it is worked out, changes
+STORE_TTL = 30 * 24 * 3600
+LOOK_BACK = 24  # months before the year a period with no turnover takes its ratio from (ratio)
+
+
+def _store_on() -> bool:
+	"""Off in tests unless frappe.flags.ai_gst_cache_in_test (gst/cache.py's rule): a test changes rows by raw SQL."""
+	if (frappe.flags.in_test or getattr(frappe, "in_test", False)) and not frappe.flags.ai_gst_cache_in_test:
+		return False
+	return bool(getattr(frappe.local, "site", None))
+
+
+def _store_key(gstin: str, year: int) -> str:
+	return f"{STORE}|{gstin}|{year}"
+
+
+def stamp(gstin: str, year: int) -> tuple:
+	"""What a finished year's annual figure is made of, cheaply: its sales (and those of the months a period with no
+	turnover may take its ratio from), the bills claimed in it (their marks), the stored GSTR-3B books of those months,
+	the filing preference, the non-stock items, the Overseas customers, the basis setting, the company's currency and
+	the settings epoch (a settings save or a migrate: new code)."""
+	from accounts_intelligence.gst import fresh
+	from accounts_intelligence.gst.liability import gstr3b
+
+	months = periods.fy_periods(f"04{year}")
+	back = [periods.shift(months[0], -i) for i in range(LOOK_BACK, 0, -1)] + months
+	start, end = periods.to_date(back[0]), get_last_day(periods.to_date(months[-1]))
+	values = {"gstin": gstin, "start": start, "end": end, "months": months, "back": back,
+			  "claimed": gst.STATUS_CLAIMED}  # fmt: skip
+	not_common = (
+		"sum(ifnull(ai_itc_not_common, 0))"
+		if frappe.get_meta("Purchase Invoice").has_field("ai_itc_not_common")
+		else "0"
+	)
+	queries = (
+		"""select count(*), max(modified), sum(docstatus) from `tabSales Invoice`
+		where company_gstin = %(gstin)s and docstatus > 0 and posting_date between %(start)s and %(end)s""",
+		f"""select count(*), max(modified), sum(ai_itc_status = %(claimed)s), sum(ifnull(ai_itc_common, 0)), {not_common}
+		from `tabPurchase Invoice` where company_gstin = %(gstin)s and docstatus > 0 and ai_itc_claimed_in in %(months)s""",
+		f"""select count(*), sum(crc32(concat(period, ifnull(stale, 0), md5(ifnull(books, '')))))
+		from `tab{gstr3b.DOCTYPE}` where gstin = %(gstin)s and period in %(back)s""",
+		"""select count(*), sum(crc32(concat(return_type, return_period, ifnull(filing_preference, ''))))
+		from `tabGST Return Log` where gstin = %(gstin)s and return_period in %(back)s""",
+		"select count(*), sum(crc32(name)) from `tabItem` where ifnull(is_stock_item, 0) = 0",
+		"select count(*), sum(crc32(name)) from `tabCustomer` where gst_category = 'Overseas'",
+	)
+	found = [STORE_VERSION, basis(), frappe.get_cached_value("Company", gst.site_company(), "default_currency"),
+			 fresh._epoch()]  # fmt: skip
+	for query in queries:
+		found.append(tuple(str(v) for v in frappe.db.sql(query, values)[0]))
+	return tuple(found)
+
+
+def finished_year(gstin: str, year: int, cache: dict | None = None) -> dict:
+	"""{"applicable", "annual"} of a finished year worked out in full (work_out), from the cache when nothing it is made
+	of changed since (stamp), else worked out and kept."""
+
+	def compute():
+		result = work_out(gstin, year, cache)
+		return {"applicable": result["applicable"], "annual": result["annual"]}
+
+	if not _store_on():
+		return compute()
+	try:
+		mark = stamp(gstin, year)
+		kept = frappe.cache.get_value(_store_key(gstin, year), use_local_cache=False)
+	except Exception:
+		return compute()
+	if isinstance(kept, dict) and kept.get("stamp") == mark:
+		return kept["result"]
+	result = compute()
+	try:
+		frappe.cache.set_value(_store_key(gstin, year), {"stamp": mark, "result": result}, expires_in_sec=STORE_TTL)
+	except Exception:
+		pass  # no cache server: worked out each time
+	return result
+
+
+def forget_years():
+	"""Drop every finished year kept (tests)."""
+	try:
+		frappe.cache.delete_keys(f"{STORE}|")
+	except Exception:
+		pass
 
 
 def months(gstin: str, fy: str) -> dict:
@@ -518,7 +709,8 @@ def months(gstin: str, fy: str) -> dict:
 			if basis() == NON_STOCK
 			else "bills marked \"Common credit (Rules 42/43)\""
 		)
-		+ "; E and F come from the books' GSTR-3B 3.1."
+		+ "; E and F come from the books' GSTR-3B 3.1. "
+		+ NOTE
 		if result["applicable"]
 		else "Not applicable: no exempt, nil-rated or non-GST supplies in the year (3.1(c) and 3.1(e) are nil)."
 	)
@@ -538,6 +730,76 @@ def _short(row) -> bool:
 
 def _no_common(row) -> bool:
 	return not any(row["common"].values()) and not any(row["common_43"].values())
+
+
+ESTIMATED = (
+	"Estimated common credit — mark bills to confirm: under the default \"Non-stock items\" every claimed bill's "
+	"non-stock items count as common, costs used only for taxable supplies too; mark the bills \"Common credit\" or "
+	"\"Not common credit\" (or choose \"Marked bills only\")."
+)
+
+
+def exempt_invoices(gstin: str, start, end) -> str:
+	"""The largest exempt sales (nil-rated, exempt, non-GST lines, or under reverse charge) of the GSTIN posted in [start,
+	end], named for a check of their classification."""
+	rows = frappe.db.sql(
+		"""
+		select si.name, sum(item.taxable_value) as value
+		from `tabSales Invoice` si
+		join `tabSales Invoice Item` item on item.parent = si.name and item.parenttype = 'Sales Invoice'
+		where si.company_gstin = %(gstin)s and si.docstatus = 1 and ifnull(si.is_opening, 'No') = 'No'
+			and si.posting_date between %(start)s and %(end)s
+			and (item.gst_treatment in %(treatments)s or ifnull(si.is_reverse_charge, 0) = 1)
+		group by si.name
+		order by value desc, si.name
+		limit 4
+		""",
+		{"gstin": gstin, "start": start, "end": end, "treatments": EXEMPT_TREATMENTS},
+	)
+	names = [r[0] for r in rows[:3]]
+	if not names:
+		return "the period's sales"
+	return ", ".join(names) + (" and others" if len(rows) > 3 else "")
+
+
+def doubt(gstin: str, row: dict) -> str | None:
+	"""Why a period's Rules 42 / 43 figure is not sure (its V4 amber, never red; the autopilot drafts none), or None:
+	E ÷ F = 1 (every sale exempt: check how they are classified) or common credit the default estimated."""
+	parts = []
+	if row.get("ratio") is not None and flt(row["ratio"]) >= 1:
+		source = row.get("ratio_from") or row["period"]
+		months = months_of(gstin, source)
+		names = exempt_invoices(gstin, periods.to_date(months[0]), get_last_day(periods.to_date(months[-1])))
+		parts.append(
+			f"Check the classification of {names}: every sale of {source} is exempt (E ÷ F = 1), so the whole common "
+			"credit is reversed; an export or a taxable sale booked nil-rated, exempt or non-GST would make it so."
+		)
+	if row.get("estimated"):
+		parts.append(ESTIMATED)
+	return " ".join(parts) or None
+
+
+def year_doubt(gstin: str, found: dict) -> str | None:
+	"""doubt of a finished year's true-up (true_up's found)."""
+	parts = []
+	if found.get("ratio") is not None and flt(found["ratio"]) >= 1:
+		year = found["year"]
+		names = exempt_invoices(gstin, periods.to_date(f"04{year}"), get_last_day(periods.to_date(f"03{year + 1}")))
+		parts.append(
+			f"Check the classification of {names}: every sale of {found['fy']} is exempt (E ÷ F = 1), so the whole "
+			"common credit is reversed."
+		)
+	if found.get("estimated"):
+		parts.append(ESTIMATED)
+	return " ".join(parts) or None
+
+
+def tone(gstin: str, row: dict, today=None, period: str | None = None) -> tuple[str, str | None]:
+	"""(severity, doubt) of a period with more to reverse (row: a work_out row) or, with period, of a finished year's
+	true-up (row: true_up's found, period: its September return): amber whenever the figure is not sure, else red once
+	the return is filed or past its due date, amber before."""
+	why = year_doubt(gstin, row) if period else doubt(gstin, row)
+	return ("amber" if why else severity(gstin, period or row["period"], today)), why
 
 
 def _state(row, applicable, gstin) -> str:
@@ -571,7 +833,8 @@ STATUS = "Accounts Intelligence GSTIN Status"
 
 
 def issues(gstin: str | None = None, today=None) -> list[dict]:
-	"""V4 of the company's GSTINs (or one), for every year from the start period's that has exempt turnover."""
+	"""V4 of the company's GSTINs (or one), for every year from the start period's that has exempt turnover, and an
+	amber V4 for each likely export booked nil-rated, exempt or non-GST from the start period."""
 	if not gst.enabled():
 		return []
 	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
@@ -580,6 +843,7 @@ def issues(gstin: str | None = None, today=None) -> list[dict]:
 	out = []
 	with periods.cached():
 		for g in gstins:
+			out += _export_items(g, start)
 			cache = {}
 			for year in sorted(y for y in exempt_years(g) if y >= first):
 				result = work_out(g, year, cache, lazy=True)
@@ -594,22 +858,54 @@ def issues(gstin: str | None = None, today=None) -> list[dict]:
 	return out
 
 
+ANNUAL = "Accounts Intelligence GST Annual"
+
+
 def _true_up_item(gstin, found, today) -> dict:
 	"""V4 for a finished year's Rule 42(2) true-up with more to reverse, in the September return after the year. Its
-	reference is that return's GSTR-3B record (an explanation of it also covers that month's own V4)."""
+	reference is the year's GST Annual record ("<GSTIN>-<fy>", made by api.explain when not there yet): its own key, so
+	explaining the September return's own V4 (its GSTR-3B record) never hides it, nor the other way round."""
+	from accounts_intelligence.gst.annual import name_of
+
 	period = found["period_due"]
-	reference = _reference(gstin, period)
+	level, why = tone(gstin, found, today, period)
 	return issue(
 		"V4", gstin, period,
 		f"Rule 42(2) true-up of {found['fy']} for {gstin}: the year's exempt share of its common credit is more than the "
 		f"monthly reversals by {_heads_text(found['due'])}, to be reversed (with interest) in GSTR-3B {period} at the "
-		"latest.",
+		"latest." + (f" {why}" if why else "") + f" {NOTE}",
 		"Book the true-up as a Rules 42 & 43 reversal journal entry in a return up to September after the year, or "
 		"explain it.",
-		severity=severity(gstin, period, today), section=section(gstin, period),
-		reference_doctype=reference[0], reference_name=reference[1], amounts=found["due"],
+		severity=level, section=section(gstin, period),
+		reference_doctype=ANNUAL, reference_name=name_of(gstin, found["year"]), amounts=found["due"],
 		document=f"Rule 42(2) {found['fy']}", reversal_due=True,
 	)  # fmt: skip
+
+
+def _export_items(gstin, start) -> list[dict]:
+	"""An amber V4 per likely export booked nil-rated, exempt or non-GST (left_out, kind export) posted from the start
+	period: counted in F, not in E, here; its own reference (the invoice)."""
+	out = []
+	for month, rows in left_out(gstin).items():
+		if periods.key(month) < start:
+			continue
+		period = periods.return_period(gstin, month)
+		for r in rows:
+			if r["kind"] != EXPORT:
+				continue
+			out.append(
+				issue(
+					"V4", gstin, period,
+					f"Check the classification of {r['name']}: {r['why']}, but it is booked {r['treatments']} "
+					f"({gst.money(r['value'])}). An export is zero-rated: Rules 42 / 43 count it in total turnover (F), "
+					"not in exempt turnover (E); its GSTR-1 and GSTR-3B report it as booked.",
+					"Correct the invoice if it is an export (GST category Overseas, place of supply 96-Other Countries, "
+					"its items zero-rated), or explain it.",
+					severity="amber", section=section(gstin, period), reference_doctype="Sales Invoice",
+					reference_name=r["name"], document=r["name"],
+				)
+			)  # fmt: skip
+	return out
 
 
 def _items(gstin, row, today) -> list[dict]:
@@ -624,14 +920,16 @@ def _items(gstin, row, today) -> list[dict]:
 	)
 	if _short(row):  # over-reversed is the period's state "over", not an issue
 		reference = _reference(gstin, period)
+		level, why = tone(gstin, row, today)
 		return [
 			issue(
 				"V4", gstin, period,
 				f"{text}: Rules 42 / 43 reversal required {_heads_text(row['required'])}, booked "
-				f"{_heads_text(row['booked'])} (required − booked: {_heads_text(row['difference'])}).",
+				f"{_heads_text(row['booked'])} (required − booked: {_heads_text(row['difference'])})."
+				+ (f" {why}" if why else "") + f" {NOTE}",
 				"Book the difference on the Reversals page (Rules 42/43) and submit its journal entry, or correct the "
 				"common-credit marks; explain it if it is right.",
-				severity=severity(gstin, period, today), section=section(gstin, period),
+				severity=level, section=section(gstin, period),
 				reference_doctype=reference[0], reference_name=reference[1], amounts=row["difference"],
 				document="Rule 42/43", reversal_due=True,
 			)
