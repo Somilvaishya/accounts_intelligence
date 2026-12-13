@@ -41,11 +41,13 @@ NEVER = "The year is not worked out yet: Recompute works it out from the returns
 # Raise when stored years were worked out wrongly and must be worked out again (after_migrate does it):
 # 2 (2026-12-13): GSTR-3B 6.1's credit used read with GSTN's heads the right way round (Table 9, paid through ITC).
 # 3 (2026-12-13): section 17(5) reversal journal entries in 7E, not 7H.
-SHAPE = 3
-OUTDATED = ("The year was worked out before a correction (GSTR-3B 6.1's credit used in Table 9; section 17(5) reversal "
-			"journal entries in 7E) and is being worked out again: Recompute works it out now.")  # fmt: skip
-OUTDATED_KEPT = ("The year was worked out before a correction (GSTR-3B 6.1's credit used in Table 9; section 17(5) "
-				 "reversal journal entries in 7E). Its GSTR-9 due date has passed, so it is not worked out again on its "
+# 4 (2026-12-13): Table 7 by rule (7A1 Rule 37A, 7A2 Rule 38, 7C / 7D Rules 42 / 43 journal entries, 7I with them);
+#   wholly blocked bills in Table 6 and 7E as India Compliance's GSTR-3B puts them in 4(A) and 4(B)(1).
+SHAPE = 4
+OUTDATED = ("The year was worked out before a correction (GSTR-3B 6.1's credit used in Table 9; Table 7 by rule, with "
+			"section 17(5) reversals in 7E) and is being worked out again: Recompute works it out now.")  # fmt: skip
+OUTDATED_KEPT = ("The year was worked out before a correction (GSTR-3B 6.1's credit used in Table 9; Table 7 by rule, "
+				 "with section 17(5) reversals in 7E). Its GSTR-9 due date has passed, so it is not worked out again on its "
 				 "own (today's books may not be what was filed): Recompute works it out again from today's returns, "
 				 "register and books.")  # fmt: skip
 OUTDATED_CHECK = "The year was worked out before a correction: its checks are made once it is worked out again."

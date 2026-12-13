@@ -50,6 +50,19 @@ class TestAnnualShape(AnnualCase):
 		self.assertFalse(read["complete"])
 		self.assertTrue(any("being worked out again" in m for m in read["missing"]), read["missing"])
 
+	def test_a_year_of_shape_3_is_outdated(self):
+		"""Fresh review fix pass (2026-12-13): Table 7 split by rule (7A1 Rule 37A, 7A2 Rule 38, 7C / 7D Rules 42 / 43
+		journal entries, 7I with them) and the wholly blocked bills in Table 6 / 7E: a year stored at shape 3 lacks them
+		and is worked out again."""
+		self.worked_out()
+		stored = self.stored_tables()
+		stored["shape"] = 3
+		frappe.db.set_value(DOCTYPE, NAME, {"tables": json.dumps(stored), "complete": 1}, update_modified=False)
+		with patch("frappe.enqueue") as enqueue:
+			year.after_migrate()
+		enqueue.assert_called_once()
+		self.assertTrue(any("being worked out again" in m for m in year.view(COMPANY_GSTIN, FY)["missing"]))
+
 	def test_migrate_queues_nothing_without_an_outdated_year_and_never_fails(self):
 		self.worked_out()
 		with patch("frappe.enqueue") as enqueue:
