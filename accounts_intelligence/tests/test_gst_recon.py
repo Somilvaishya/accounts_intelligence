@@ -13,6 +13,7 @@ from accounts_intelligence.gst.sales import gstr1
 from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, returns_checked
 from accounts_intelligence.tests.test_gst_gstr3b import NOV, PERIOD, LiabilityCase
 from accounts_intelligence.tests.test_gst_home import HomeCase
+from accounts_intelligence.tests.test_gst_retsum import fixture as retsum_fixture
 
 HEADS = ("igst", "cgst", "sgst", "cess")
 STATEMENT_KEYS = {"key", "title", "start", "lines", "end", "unexplained", "state", "why"}
@@ -410,6 +411,22 @@ class TestLiabilityStatements(ReconAsserts, LiabilityCase):
 		self.assertEqual(s["end"]["heads"], H(4, 9))
 		self.assertEqual(s["state"], "nil")
 		self.drills_add_up(s)
+
+	def test_liability_credit_used_per_credit_head_as_gstn_files_it(self):
+		"""The owner's Delhi GSTR-3B of October 2026 (GSTN's pditc: <tax paid>_pd<credit used>): each "paid with ...
+		credit" line takes what that credit paid, head by head, and the statement is nil."""
+		self.file_3b()
+		self.store(retsum_fixture("delhi_oct_2026.json"))
+		s = self.one("liability")
+		self.walks(s)
+		lines = self.lines(s)
+		self.assertEqual(s["start"]["heads"], H(906413, 906413, 1816727))
+		self.assertEqual(lines["credit_igst"]["heads"], H(424639, 0, 1816727))
+		self.assertEqual(lines["credit_cgst"]["heads"], H(481774))
+		self.assertEqual(lines["credit_sgst"]["heads"], H(0, 906413))
+		self.assertNotIn("credit_cess", lines)  # a line of nothing is left out
+		self.assertEqual(s["end"]["heads"], H())
+		self.assertEqual(s["state"], "nil")
 
 	def test_liability_cash_short_is_a_difference(self):
 		self.sale(posting_date=NOV)

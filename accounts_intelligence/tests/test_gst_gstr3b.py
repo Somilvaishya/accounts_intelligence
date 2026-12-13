@@ -41,6 +41,9 @@ def books_return(period=PERIOD, interest=None, late_fee=None, credit=None):
 	for heads in (credit or {}).values():
 		for h, v in heads.items():
 			used[h] += v
+	def used_of(credit_head, tax_head):
+		return (credit or {}).get(credit_head, {}).get(tax_head, 0)
+
 	interest, late_fee = interest or {}, late_fee or {}
 	report["intr_ltfee"] = {"intr_details": _gstn(interest), "ltfee_details": _gstn(late_fee)}
 	other_cash = {h: owed["other"][h] - used[h] for h in used}
@@ -57,11 +60,12 @@ def books_return(period=PERIOD, interest=None, late_fee=None, credit=None):
 			{"trans_typ": 30003, "ipd": owed["rcm"]["igst"], "cpd": owed["rcm"]["cgst"], "spd": owed["rcm"]["sgst"],
 			 "cspd": owed["rcm"]["cess"]},
 		],
+		# GSTN's key is <tax paid>_pd<credit used>: i_pdc is IGST paid with CGST credit
 		"pditc": {
-			"i_pdi": (credit or {}).get("igst", {}).get("igst", 0), "i_pdc": (credit or {}).get("igst", {}).get("cgst", 0),
-			"i_pds": (credit or {}).get("igst", {}).get("sgst", 0), "c_pdi": (credit or {}).get("cgst", {}).get("igst", 0),
-			"c_pdc": (credit or {}).get("cgst", {}).get("cgst", 0), "s_pdi": (credit or {}).get("sgst", {}).get("igst", 0),
-			"s_pds": (credit or {}).get("sgst", {}).get("sgst", 0), "cs_pdcs": (credit or {}).get("cess", {}).get("cess", 0),
+			"i_pdi": used_of("igst", "igst"), "i_pdc": used_of("cgst", "igst"), "i_pds": used_of("sgst", "igst"),
+			"c_pdi": used_of("igst", "cgst"), "c_pdc": used_of("cgst", "cgst"),
+			"s_pdi": used_of("igst", "sgst"), "s_pds": used_of("sgst", "sgst"),
+			"cs_pdcs": used_of("cess", "cess"),
 		},
 	}  # fmt: skip
 	return report
@@ -341,6 +345,25 @@ class TestGSTR3B(LiabilityCase):
 		self.assertEqual(row["status"], "Ties")
 		self.assertEqual([i for i in missing.items(COMPANY_GSTIN, today="2027-01-25") if i["code"] == "D3"], [])
 		self.assertTrue(payment)
+
+	def test_hand_typed_6_1_credit_is_credit_head_then_the_tax_it_paid(self):
+		"""6.1 typed by hand: itc is {credit head: {head of the tax it paid}}, as read from the portal; a cell the
+		return cannot have (CGST credit for SGST tax, SGST credit for CGST tax, cess with any other) is refused."""
+		self.sale(posting_date=NOV)
+		self.file_3b()
+		data = self.filed_from_books()
+		data.pop("tx_pmt")
+		self.store(data)
+		owed = {"igst": 0, "cgst": 9, "sgst": 9, "cess": 0}
+		for credit, tax in (("cgst", "sgst"), ("sgst", "cgst"), ("cess", "igst"), ("igst", "cess")):
+			typed = {"liability": {"other": owed, "rcm": {}}, "cash": {"tax": owed}, "itc": {credit: {tax: 1}}}
+			with self.assertRaisesRegex(frappe.ValidationError, "section 49"):
+				gstr3b.set_hand_tables(COMPANY_GSTIN, PERIOD, {"6.1": typed})
+		typed = {"liability": {"other": owed, "rcm": {}}, "cash": {"tax": {"cgst": 4, "sgst": 9}},
+				 "itc": {"igst": {"cgst": 5}}}  # fmt: skip
+		gstr3b.set_hand_tables(COMPANY_GSTIN, PERIOD, {"6.1": typed})
+		hand = gstr3b._json(frappe.db.get_value(gstr3b.DOCTYPE, gstr3b.name_of(COMPANY_GSTIN, PERIOD), "hand_tables"))
+		self.assertEqual(hand["6.1"]["itc"]["igst"], {"igst": 0, "cgst": 5, "sgst": 0, "cess": 0})
 
 	def test_table_4_typed_by_hand_lists_the_other_tables_as_d3(self):
 		self.file_3b()

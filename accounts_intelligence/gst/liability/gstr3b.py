@@ -779,6 +779,15 @@ def set_hand_tables(gstin: str, period: str, tables: dict) -> dict:
 			checked[table] = retsum.hand_table(table, value)
 		except retsum.Unreadable:
 			frappe.throw(_("Table {0}: every figure must be a number.").format(table))
+		wrong = retsum.credit_not_allowed(checked[table]["itc"]) if table == "6.1" else []
+		if wrong:
+			from accounts_intelligence.gst.red import HEAD_LABEL
+
+			cells = ", ".join(f"{HEAD_LABEL[credit]} credit used against {HEAD_LABEL[tax]}" for credit, tax in wrong)
+			frappe.throw(
+				_("Table 6.1: {0} — no return has it (section 49(5)). Type each credit on its own row and the tax it "
+				  "paid in its column.").format(cells)
+			)  # fmt: skip
 	name = name_of(gstin, period)
 	if not frappe.db.exists(DOCTYPE, name):
 		_stub(gstin, period)

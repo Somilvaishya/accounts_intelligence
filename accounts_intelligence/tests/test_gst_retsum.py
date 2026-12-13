@@ -98,6 +98,34 @@ class TestRetsum(UnitTestCase):
 		self.assertEqual(parsed["liability"]["other"], heads(180, 810, 810))
 		self.assertEqual(parsed["itc"]["cgst"], heads(0, 590))
 
+	def test_6_1_credit_keys_name_the_liability_head_then_the_credit(self):
+		"""GSTN's pditc key is <tax paid>_pd<credit used>: i_pdc is IGST paid with CGST credit, c_pdi CGST paid with IGST
+		credit. 6.1's itc is {credit head: {head of the tax it paid}}."""
+		paid_with = {
+			"i_pdi": ("igst", "igst"), "i_pdc": ("cgst", "igst"), "i_pds": ("sgst", "igst"),
+			"c_pdi": ("igst", "cgst"), "c_pdc": ("cgst", "cgst"),
+			"s_pdi": ("igst", "sgst"), "s_pds": ("sgst", "sgst"),
+			"cs_pdcs": ("cess", "cess"),
+		}  # fmt: skip
+		for key, (credit, tax) in paid_with.items():
+			raw = fixture("full.json")
+			raw["data"]["tx_pmt"]["pditc"] = {"trans_typ": 30002, key: 7}
+			itc = retsum.parse(raw)["6.1"]["itc"]
+			expected = {head: heads() for head in ("igst", "cgst", "sgst", "cess")}
+			expected[credit][tax] = 7
+			self.assertEqual(itc, expected, key)
+
+	def test_6_1_delhi_october_2026_as_filed(self):
+		"""The owner's Delhi GSTR-3B of October 2026: IGST credit paid IGST 18,16,727 and CGST 4,24,639; CGST credit paid
+		CGST 4,81,774; SGST credit paid SGST 9,06,413 (not "CGST credit paid IGST 4,24,639")."""
+		parsed = retsum.parse(fixture("delhi_oct_2026.json"))["6.1"]
+		self.assertEqual(
+			parsed["itc"],
+			{"igst": heads(1816727, 424639), "cgst": heads(0, 481774), "sgst": heads(0, 0, 906413), "cess": heads()},
+		)
+		self.assertEqual(parsed["liability"]["other"], heads(1816727, 906413, 906413))
+		self.assertEqual(parsed["cash"]["tax"], heads())
+
 	def test_absent_lines_of_a_present_section_are_zero(self):
 		raw = fixture("full.json")
 		raw["data"]["sup_details"].pop("osup_nongst")

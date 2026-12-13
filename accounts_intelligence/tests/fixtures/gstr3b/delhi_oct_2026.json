@@ -1,0 +1,244 @@
+{
+ "status_cd": "1",
+ "data": {
+  "gstin": "07AAQCA8719H1ZB",
+  "ret_period": "102026",
+  "sup_details": {
+   "osup_det": {
+    "txval": 20164183.34,
+    "iamt": 1816727,
+    "camt": 906413,
+    "samt": 906413,
+    "csamt": 0
+   },
+   "osup_zero": {
+    "txval": 0,
+    "iamt": 0,
+    "csamt": 0
+   },
+   "osup_nil_exmp": {
+    "txval": 0
+   },
+   "isup_rev": {
+    "txval": 0,
+    "iamt": 0,
+    "camt": 0,
+    "samt": 0,
+    "csamt": 0
+   },
+   "osup_nongst": {
+    "txval": 0
+   }
+  },
+  "eco_dtls": {
+   "eco_sup": {
+    "txval": 0,
+    "iamt": 0,
+    "camt": 0,
+    "samt": 0,
+    "csamt": 0
+   },
+   "eco_reg_sup": {
+    "txval": 0
+   }
+  },
+  "inter_sup": {
+   "unreg_details": [],
+   "comp_details": [],
+   "uin_details": []
+  },
+  "itc_elg": {
+   "itc_avl": [
+    {
+     "ty": "IMPG",
+     "iamt": 0,
+     "camt": 0,
+     "samt": 0,
+     "csamt": 0
+    },
+    {
+     "ty": "IMPS",
+     "iamt": 0,
+     "camt": 0,
+     "samt": 0,
+     "csamt": 0
+    },
+    {
+     "ty": "ISRC",
+     "iamt": 0,
+     "camt": 0,
+     "samt": 0,
+     "csamt": 0
+    },
+    {
+     "ty": "ISD",
+     "iamt": 0,
+     "camt": 0,
+     "samt": 0,
+     "csamt": 0
+    },
+    {
+     "ty": "OTH",
+     "iamt": 2241366,
+     "camt": 481774,
+     "samt": 906413,
+     "csamt": 0
+    }
+   ],
+   "itc_rev": [
+    {
+     "ty": "RUL",
+     "iamt": 0,
+     "camt": 0,
+     "samt": 0,
+     "csamt": 0
+    },
+    {
+     "ty": "OTH",
+     "iamt": 0,
+     "camt": 0,
+     "samt": 0,
+     "csamt": 0
+    }
+   ],
+   "itc_net": {
+    "iamt": 2241366,
+    "camt": 481774,
+    "samt": 906413,
+    "csamt": 0
+   },
+   "itc_inelg": [
+    {
+     "ty": "RUL",
+     "iamt": 0,
+     "camt": 0,
+     "samt": 0,
+     "csamt": 0
+    },
+    {
+     "ty": "OTH",
+     "iamt": 0,
+     "camt": 0,
+     "samt": 0,
+     "csamt": 0
+    }
+   ]
+  },
+  "inward_sup": {
+   "isup_details": [
+    {
+     "ty": "GST",
+     "inter": 0,
+     "intra": 0
+    },
+    {
+     "ty": "NONGST",
+     "inter": 0,
+     "intra": 0
+    }
+   ]
+  },
+  "intr_ltfee": {
+   "intr_details": {
+    "iamt": 0,
+    "camt": 0,
+    "samt": 0,
+    "csamt": 0
+   },
+   "ltfee_details": {
+    "iamt": 0,
+    "camt": 0,
+    "samt": 0,
+    "csamt": 0
+   }
+  },
+  "tx_pmt": {
+   "tx_py": [
+    {
+     "trans_typ": 30002,
+     "trans_desc": "Other than reverse charge",
+     "liab_ldg_id": 101,
+     "igst": {
+      "tx": 1816727,
+      "intr": 0,
+      "fee": 0
+     },
+     "cgst": {
+      "tx": 906413,
+      "intr": 0,
+      "fee": 0
+     },
+     "sgst": {
+      "tx": 906413,
+      "intr": 0,
+      "fee": 0
+     },
+     "cess": {
+      "tx": 0,
+      "intr": 0,
+      "fee": 0
+     }
+    },
+    {
+     "trans_typ": 30003,
+     "trans_desc": "Reverse charge",
+     "liab_ldg_id": 102,
+     "igst": {
+      "tx": 0
+     },
+     "cgst": {
+      "tx": 0
+     },
+     "sgst": {
+      "tx": 0
+     },
+     "cess": {
+      "tx": 0
+     }
+    }
+   ],
+   "pdcash": [
+    {
+     "liab_ldg_id": 101,
+     "trans_typ": 30002,
+     "ipd": 0,
+     "cpd": 0,
+     "spd": 0,
+     "cspd": 0,
+     "i_intrpd": 0,
+     "c_intrpd": 0,
+     "s_intrpd": 0,
+     "cs_intrpd": 0,
+     "c_lfeepd": 0,
+     "s_lfeepd": 0
+    },
+    {
+     "liab_ldg_id": 102,
+     "trans_typ": 30003,
+     "ipd": 0,
+     "cpd": 0,
+     "spd": 0,
+     "cspd": 0,
+     "i_intrpd": 0,
+     "c_intrpd": 0,
+     "s_intrpd": 0,
+     "cs_intrpd": 0,
+     "c_lfeepd": 0,
+     "s_lfeepd": 0
+    }
+   ],
+   "pditc": {
+    "liab_ldg_id": 101,
+    "trans_typ": 30002,
+    "i_pdi": 1816727,
+    "i_pdc": 0,
+    "i_pds": 0,
+    "c_pdi": 424639,
+    "c_pdc": 481774,
+    "s_pdi": 0,
+    "s_pds": 906413,
+    "cs_pdcs": 0
+   }
+  }
+ }
+}

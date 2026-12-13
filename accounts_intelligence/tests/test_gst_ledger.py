@@ -7,7 +7,7 @@ import frappe
 from accounts_intelligence.gst.liability import ledger
 from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN
 from accounts_intelligence.tests.test_gst_gstr3b import LiabilityCase
-from accounts_intelligence.tests.test_gst_retsum import heads
+from accounts_intelligence.tests.test_gst_retsum import fixture, heads
 from accounts_intelligence.tests.test_gst_tieout import retsum
 
 
@@ -66,6 +66,17 @@ class TestLedger(LiabilityCase):
 		self.assertFalse(result["setoff_in_books"])
 		with self.assertRaises(frappe.ValidationError):
 			ledger.set_opening(COMPANY_GSTIN, {"cgst": "ten"})
+
+	def test_credit_used_per_credit_head_as_gstn_files_it(self):
+		"""The owner's Delhi GSTR-3B of October 2026: IGST credit used 18,16,727 (IGST) + 4,24,639 (CGST), CGST credit
+		4,81,774, SGST credit 9,06,413 — what its 4(C) brought in, so the ledger closes at nil per head."""
+		ledger.set_opening(COMPANY_GSTIN, heads(0, 0, 0))
+		self.file_3b("102026", filing_date="2026-11-20")
+		self.store(fixture("delhi_oct_2026.json"), "102026")
+		[october] = ledger.credit_ledger(COMPANY_GSTIN)["rows"]
+		self.assertEqual(october["itc_in"], heads(2241366, 481774, 906413))
+		self.assertEqual(october["itc_used"], heads(2241366, 481774, 906413))
+		self.assertEqual(october["closing"], heads(0, 0, 0))
 
 	def test_unreadable_6_1_stops_the_closing_never_zero(self):
 		self.file_3b("102026", filing_date="2026-11-20")

@@ -6,6 +6,7 @@ every line built from what was filed (GSTR-1 as India Compliance stores it, GSTR
 import copy
 import json
 import os
+from unittest.mock import patch
 
 import frappe
 
@@ -194,6 +195,60 @@ class TestOutwardAndTaxPaid(AnnualCase):
 		self.assertEqual(self.values(result, "9", "9-late-fee-payable"), self.heads(None, 0, 125, 125))
 		self.assertEqual(self.values(result, "9", "9-late-fee-paid"), self.heads(None, 0, 125, 125))
 		self.assertEqual({line["source"] for line in result["tables"]["9"]}, {"GSTR-3B filed"})
+
+	def test_table_9_paid_through_itc_by_the_head_of_the_tax_paid(self):
+		"""The owner's Delhi GSTR-3B of October 2026: IGST paid with IGST credit 18,16,727; CGST paid with IGST credit
+		4,24,639 and CGST credit 4,81,774; SGST paid with SGST credit 9,06,413 — nothing left unpaid."""
+		self.gstr3b("102026", data=fixture("gstr3b", "delhi_oct_2026.json"))
+		result = self.compute()
+		self.assertEqual(self.values(result, "9", "9-payable"), self.heads(None, 1816727, 906413, 906413))
+		self.assertEqual(self.values(result, "9", "9-cash"), self.heads(None))
+		self.assertEqual(self.values(result, "9", "9-itc"), self.heads(None, 1816727, 906413, 906413))
+		self.assertEqual(self.values(result, "9", "9-unpaid"), self.heads(None))
+
+	def stored_tables(self):
+		return json.loads(frappe.db.get_value(DOCTYPE, f"{COMPANY_GSTIN}-{FY}", "tables"))
+
+	def worked_out_before_the_6_1_fix(self):
+		"""The stored year as the code before the 6.1 fix left it: no shape, Table 9's ITC per credit head."""
+		stored = self.stored_tables()
+		stored.pop("shape", None)
+		stored["gstr9"]["lines"]["9-itc"].update(igst=1816727, cgst=481774, sgst=906413)
+		frappe.db.set_value(DOCTYPE, f"{COMPANY_GSTIN}-{FY}", {"tables": json.dumps(stored), "complete": 1},
+							update_modified=False)  # fmt: skip
+
+	def test_a_year_worked_out_before_the_6_1_fix_is_worked_out_again_on_migrate(self):
+		self.gstr3b("102026", data=fixture("gstr3b", "delhi_oct_2026.json"))
+		self.compute()
+		self.assertEqual(self.stored_tables()["shape"], year.SHAPE)
+		self.worked_out_before_the_6_1_fix()
+		stale = year.view(COMPANY_GSTIN, FY)
+		self.assertFalse(stale["complete"])
+		self.assertTrue(any("worked out again" in m for m in stale["missing"]), stale["missing"])
+		year.after_migrate()
+		read = year.view(COMPANY_GSTIN, FY)
+		self.assertEqual(self.values(read, "9", "9-itc"), self.heads(None, 1816727, 906413, 906413))
+		self.assertEqual(self.stored_tables()["shape"], year.SHAPE)
+		self.assertFalse(any("worked out again" in m for m in read["missing"]))
+		# a year of the current shape is left as it is
+		computed_on = read["computed_on"]
+		year.after_migrate()
+		self.assertEqual(year.view(COMPANY_GSTIN, FY)["computed_on"], computed_on)
+
+	def test_a_stale_year_that_cannot_be_worked_out_again_says_so_and_migrate_goes_on(self):
+		self.gstr3b("102026", data=fixture("gstr3b", "delhi_oct_2026.json"))
+		self.compute()
+		self.worked_out_before_the_6_1_fix()
+		with patch("accounts_intelligence.gst.annual.gstr9.build", side_effect=Exception("broken")):
+			year.after_migrate()
+		read = year.view(COMPANY_GSTIN, FY)
+		self.assertFalse(read["complete"])
+		self.assertTrue(any("worked out again" in m for m in read["missing"]), read["missing"])
+		# the daily job works it out again, though the year is not one it works out each day
+		with patch("frappe.db.commit"), patch.object(year, "years_due", return_value=[]):
+			year.scheduled_compute()
+		self.assertEqual(self.stored_tables()["shape"], year.SHAPE)
+		self.assertEqual(self.values(year.view(COMPANY_GSTIN, FY), "9", "9-itc"), self.heads(None, 1816727, 906413, 906413))
 
 	def test_table_9_none_when_6_1_cannot_be_read(self):
 		broken = copy.deepcopy(GSTR3B)

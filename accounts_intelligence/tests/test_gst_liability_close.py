@@ -2,14 +2,16 @@
 rule 88A), close steps 7 (GSTR-3B) and 8 (every table), and the GSTR-3B, credit ledger, due date and hand-typed
 table endpoints."""
 
+import random
 from unittest.mock import patch
 
 import frappe
 
 from accounts_intelligence.gst import api, close
-from accounts_intelligence.gst.liability import gstr3b, ledger
+from accounts_intelligence.gst.liability import gstr3b, ledger, retsum
 from accounts_intelligence.tests.gst_helpers import COMPANY_GSTIN, this_period
 from accounts_intelligence.tests.test_gst_gstr3b import NOV, PERIOD, LiabilityCase
+from accounts_intelligence.tests.test_gst_retsum import fixture as retsum_fixture
 from accounts_intelligence.tests.test_gst_retsum import heads
 
 PREPARE_KEYS = {"gstin", "period", "3.1", "3.1.1", "3.2", "4", "5", "6.1", "notes", "warnings", "drill"}  # drill: round 4
@@ -33,6 +35,30 @@ class TestUseCredit(LiabilityCase):
 		self.assertEqual(use["sgst"], heads(40, 0, 10))
 		self.assertEqual(use["cess"], heads(0, 0, 0, 5))
 		self.assertEqual(cash, heads(30))
+
+	def test_the_books_set_off_is_what_the_delhi_return_filed(self):
+		"""The owner's Delhi GSTR-3B of October 2026: tax 18,16,727 / 9,06,413 / 9,06,413 against credit 22,41,366 /
+		4,81,774 / 9,06,413 — the set-off worked out from the books is the one filed in its 6.1."""
+		filed = retsum.parse(retsum_fixture("delhi_oct_2026.json"))["6.1"]
+		use, cash = gstr3b.use_credit(filed["liability"]["other"], heads(2241366, 481774, 906413))
+		self.assertEqual(use, filed["itc"])
+		self.assertEqual(cash, heads())
+
+	def test_set_off_only_in_cells_a_return_has_and_igst_credit_first(self):
+		"""Sections 49(5) and 49A, rule 88A, over many figures: every cell is one GSTN's 6.1 has; CGST or SGST credit is
+		used only once IGST credit is used up; credit used plus cash is the tax, head by head."""
+		rng = random.Random(88)
+		for _ in range(300):
+			tax = heads(*(rng.choice((0, rng.randint(1, 500))) for _h in range(4)))
+			credit = heads(*(rng.choice((0, rng.randint(1, 500))) for _h in range(4)))
+			use, cash = gstr3b.use_credit(tax, credit)
+			cells = {(c, t) for c in use for t in use[c] if use[c][t]}
+			self.assertLessEqual(cells, retsum.CREDIT_CELLS, (tax, credit))
+			if any(sum(use[c].values()) for c in ("cgst", "sgst")):
+				self.assertAlmostEqual(sum(use["igst"].values()), credit["igst"], places=2, msg=(tax, credit))
+			for h in tax:
+				self.assertAlmostEqual(sum(use[c][h] for c in use) + cash[h], tax[h], places=2, msg=(tax, credit))
+				self.assertLessEqual(sum(use[h].values()), credit[h] + 0.001)
 
 
 class TestPrepare(LiabilityCase):

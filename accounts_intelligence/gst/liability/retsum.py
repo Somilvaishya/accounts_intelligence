@@ -9,7 +9,8 @@ Period record's filed_json) or from the Table 4 typed by hand (round 1).
 	5.1     intr_ltfee.{intr_details, ltfee_details}
 	6.1     tx_pmt: tax payable per kind (tx_py, trans_typ 30002 other than reverse charge, 30003 reverse charge),
 	        paid in cash (pdcash: tax ipd cpd spd cspd, interest i_intrpd c_intrpd s_intrpd cs_intrpd, late fee
-	        c_lfeepd s_lfeepd) and paid with credit (pditc: i_pdi i_pdc i_pds c_pdi c_pdc s_pdi s_pds cs_pdcs)
+	        c_lfeepd s_lfeepd) and paid with credit (pditc: i_pdi i_pdc i_pds c_pdi c_pdc s_pdi s_pds cs_pdcs, each
+	        <head of the tax paid>_pd<credit head used>), read as {credit head: {head of the tax it paid}}
 
 Each section is looked for at any depth of what was received. GSTN's documented keys for 5.1 and 6.1 are not in
 India Compliance's code, so they are read defensively: a table that is not there, or holds anything but numbers
@@ -34,13 +35,16 @@ TRANS_TYPES = {"30002": "other", "30003": "rcm"}
 CASH_TAX = {"ipd": "igst", "cpd": "cgst", "spd": "sgst", "cspd": "cess"}
 CASH_INTEREST = {"i_intrpd": "igst", "c_intrpd": "cgst", "s_intrpd": "sgst", "cs_intrpd": "cess"}
 CASH_LATE_FEE = {"c_lfeepd": "cgst", "s_lfeepd": "sgst"}
-# credit used: (credit head, liability head it paid)
+# credit used: GSTN's key is <head of the tax paid>_pd<credit head used> (i_pdc: IGST paid with CGST credit, c_pdi:
+# CGST paid with IGST credit); read as (credit head, head of the tax it paid). The keys follow section 49(5): IGST
+# tax takes any credit, CGST tax IGST or CGST credit, SGST tax IGST or SGST credit, cess only cess credit.
 CREDIT_USED = {
-	"i_pdi": ("igst", "igst"), "i_pdc": ("igst", "cgst"), "i_pds": ("igst", "sgst"),
-	"c_pdi": ("cgst", "igst"), "c_pdc": ("cgst", "cgst"),
-	"s_pdi": ("sgst", "igst"), "s_pds": ("sgst", "sgst"),
+	"i_pdi": ("igst", "igst"), "i_pdc": ("cgst", "igst"), "i_pds": ("sgst", "igst"),
+	"c_pdi": ("igst", "cgst"), "c_pdc": ("cgst", "cgst"),
+	"s_pdi": ("igst", "sgst"), "s_pds": ("sgst", "sgst"),
 	"cs_pdcs": ("cess", "cess"),
 }  # fmt: skip
+CREDIT_CELLS = frozenset(CREDIT_USED.values())  # the (credit head, head of the tax paid) a return can have
 HAND_TABLES = ("5.1", "6.1")
 DEPTH = 6
 
@@ -253,6 +257,13 @@ def hand_table(table: str, value) -> dict:
 			"itc": {head: hand_heads(itc.get(head)) for head in HEADS},
 		}
 	raise Unreadable
+
+
+def credit_not_allowed(itc: dict) -> list[tuple[str, str]]:
+	"""(credit head, head of the tax paid) of 6.1's credit used that no return can have (section 49(5): CGST credit
+	never pays SGST tax nor SGST credit CGST tax, cess credit only cess), where a figure is typed."""
+	return [(credit, tax) for credit in HEADS for tax in HEADS
+			if (credit, tax) not in CREDIT_CELLS and flt((itc.get(credit) or {}).get(tax))]  # fmt: skip
 
 
 def with_hand(parsed: dict, hand: dict | None) -> dict:
