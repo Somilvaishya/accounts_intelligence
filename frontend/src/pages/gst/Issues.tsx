@@ -32,7 +32,7 @@ const SHOWS: [Show, string, string][] = [
   ["explained", "Explained", "Items explained: still listed, never cleared"],
 ];
 /** Where an IMS rule's item is worked on: the IMS & matching page's view. */
-const IMS_VIEW: Record<string, string> = { R1: "decide", R2: "decide", R5: "all", R6: "unmatched", R7: "upload", R8: "decide", R11: "all" };
+const IMS_VIEW: Record<string, string> = { R1: "decide", R2: "decide", R5: "all", R6: "unmatched", R7: "upload", R8: "decide", R11: "all", B2: "decide" };
 const PERIOD_RULES = new Set(["R13", "R14"]);
 /** A tie-out gap is explained (and reopened) on its period, which locks it: not here. */
 const EXPLAINED_ON_PERIOD = "R13";
@@ -264,8 +264,20 @@ const PERIOD_CODES = new Set(["A1"]);
 /** The Reversals page's rule filter for a reversal issue. */
 const REVERSAL_RULE: Record<string, string> = { V1: "37", V2: "37", V3: "37A", V4: "42" };
 
-/** Where a liability issue is worked on: the GSTR-3B page's tab, or the credit ledger. */
-const LIABILITY_TAB: Record<string, string> = { L1: "3.1", L2: "3.1", L3: "5.1", L4: "5.1", S3: "3.1" };
+/** Where a liability issue is worked on: the GSTR-3B page's tab (Table 4 row by row, 2B and GSTN's auto-populated
+ * figures, Rule 86B in the payment, the DRC-01B / 01C notice risk), or the credit ledger (LEDGER_CODES). */
+const LIABILITY_TAB: Record<string, string> = {
+  L1: "3.1", L2: "3.1", L3: "5.1", L4: "5.1", S3: "3.1", L7: "6.1", L12: "4", L13: "4", L14: "4", L15: "3.1", L16: "4", N1: "3.1", N2: "4",
+};
+/** The credit ledger against the books (L5, L6) and the GST role accounts against the returns (L8–L11): the Credit
+ * ledger page. */
+const LEDGER_CODES = /^L([5689]|1[01])$/;
+/** Issues whose page is not their area's: [path, label, extra parameters, with the issue's period]. */
+const CODE_PAGE: Record<string, [string, string, Record<string, string>, boolean]> = {
+  R17: ["/gst/portal", "Portal data", {}, true],
+  B3: ["/gst/compare", "Branch transfers", { tab: "transfers" }, true],
+  V5: ["/gst/gstr3b", "GSTR-3B", { tab: "4" }, true],
+};
 
 function Block({ area, section, items, summary, shell, onDialog }: {
   area: string; section: "current" | "earlier"; items: RedItem[]; summary?: RedSummary; shell: GstShell; onDialog: (d: Dialog) => void;
@@ -406,7 +418,13 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
               Open in {OTHER_PAGE[areaOf(item)][1]} →
             </Link>
           )}
-          {areaOf(item) === "reversal" && (
+          {CODE_PAGE[item.code] && (
+            <Link className="text-xs font-medium text-accent hover:underline"
+              to={shell.link(CODE_PAGE[item.code][0], { gstin: item.gstin, ...CODE_PAGE[item.code][2], period: CODE_PAGE[item.code][3] ? item.period ?? undefined : undefined })}>
+              Open in {CODE_PAGE[item.code][1]} →
+            </Link>
+          )}
+          {areaOf(item) === "reversal" && !CODE_PAGE[item.code] && (
             <Link className="text-xs font-medium text-accent hover:underline"
               to={shell.link("/gst/reversals", {
                 gstin: item.gstin, rule: REVERSAL_RULE[item.code], tab: item.code === "V2" ? "reclaimed" : "due",
@@ -415,9 +433,11 @@ function Item({ item, shell, onDialog }: { item: RedItem; shell: GstShell; onDia
               Open in Reversals →
             </Link>
           )}
-          {areaOf(item) === "liability" && (/^L[56]$/.test(item.code) ? (
-            <Link className="text-xs font-medium text-accent hover:underline" to={shell.link("/gst/ledger", { gstin: item.gstin })}>
-              Open the credit ledger →
+          {(areaOf(item) === "liability" || /^N\d/.test(item.code)) && (LEDGER_CODES.test(item.code) ? (
+            // The role accounts (L8–L11) open at the period the issue names: the one to fix.
+            <Link className="text-xs font-medium text-accent hover:underline"
+              to={shell.link("/gst/ledger", { gstin: item.gstin, period: /^L[56]$/.test(item.code) ? undefined : item.period ?? undefined })}>
+              {/^L[56]$/.test(item.code) ? "Open the credit ledger →" : "Open the GST role accounts →"}
             </Link>
           ) : (
             <Link className="text-xs font-medium text-accent hover:underline"

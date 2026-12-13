@@ -18,6 +18,12 @@ import { useGst } from "../../gst/GstLayout";
 import { Badge, PageHead, periodChip, usePeriodFilter } from "../../gst/ui";
 
 const PORTAL_UNKNOWN = "GSTR-2A is off, or the month's GSTR-2A is not downloaded";
+/** Table 14(a) as filed is not known operator by operator (sales/tables.py filed_basis): the GSTR-1 is not filed, or
+ * its Table 14 is not downloaded (India Compliance's download of a filed GSTR-1 leaves it out), or only the return's
+ * total is known. Never nil. */
+const FILED_14A_UNKNOWN = "Not known operator by operator: GSTR-1 not filed yet, or Table 14 of the filed GSTR-1 not downloaded "
+  + "(India Compliance does not fetch it for a filed return; with \"Download GSTR-1 filed data\" on, the next pull does), or only "
+  + "its total is known (GSTR-1 page). Compared with the books meanwhile.";
 const rowKey = (r: TdsTcsRow) => `${r.gstin}|${r.period}|${r.kind}`;
 /** A row's totals: per head summed when compared head by head; null when not known. */
 const totalOf = (r: TdsTcsRow, side: "portal" | "books" | "difference") => r.total?.[side] ?? (r[side] ? taxOf(r[side]!) : null);
@@ -213,14 +219,14 @@ function Operators({ operators, period }: { operators: TdsTcsOperator[]; period:
         </thead>
         <tbody className="divide-y divide-line">
           {operators.map((o) => {
-            const against = o.filed_14a != null ? "the filed GSTR-1" : "the books (GSTR-1 not filed)";
+            const against = o.filed_14a != null ? "the filed GSTR-1" : "the books (filed Table 14(a) not known)";
             return (
               <tr key={o.etin}>
                 <td className="px-3 py-1.5 tabular-nums">{o.etin}</td>
                 <Num value={o.books_14a} drill={drillOf(o.drill, "books_14a")} label={`Table 14(a) in the books for ${o.etin}, ${period}`}
                   why="The GSTR-1 books computation has no Table 14(a) for this operator yet" />
                 <Num value={o.filed_14a} drill={drillOf(o.drill, "filed_14a")} label={`Table 14(a) in the filed GSTR-1 for ${o.etin}, ${period}`}
-                  why="GSTR-1 not filed, or its filed figures not downloaded" />
+                  why={FILED_14A_UNKNOWN} note="not filed, or Table 14 not downloaded" />
                 <Num value={o.reported} drill={drillOf(o.drill, "reported")} label={`${o.etin}'s GSTR-8, ${period}`}
                   why="The month's GSTR-2A is not downloaded" />
                 <Num value={o.difference} drill={drillOf(o.drill, "difference")} label={`GSTR-8 − Table 14(a) for ${o.etin}, ${period}`} strong={o.state === "differs"}
@@ -258,12 +264,15 @@ function Amount({ value, drill, label }: { value: number; drill?: DrillRef; labe
 }
 
 /** An operator's figure: the amount (opening its documents), or "not known" with why. */
-function Num({ value, drill, label, why, strong, title }: {
+function Num({ value, drill, label, why, strong, title, note }: {
   value: number | null | undefined; drill?: DrillRef; label: string; why: string; strong?: boolean; title?: string;
+  /** Said under "not known", in a few words (why says it all in the tooltip). */
+  note?: string;
 }) {
   return (
-    <td className={`whitespace-nowrap px-3 py-1.5 text-right tabular-nums ${strong ? "font-semibold text-rose-700 dark:text-rose-400" : ""}`} title={title}>
+    <td className={`px-3 py-1.5 text-right tabular-nums ${value == null && note ? "" : "whitespace-nowrap"} ${strong ? "font-semibold text-rose-700 dark:text-rose-400" : ""}`} title={title}>
       {value == null ? <NotKnown why={why} /> : <Amount value={value} drill={drill} label={label} />}
+      {value == null && note && <div className="ml-auto max-w-[9rem] text-[10px] leading-tight text-ink-3" title={why}>{note}</div>}
     </td>
   );
 }

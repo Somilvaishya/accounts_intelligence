@@ -540,6 +540,11 @@ export interface Gstr1TableRow {
   state?: "ties" | "differs" | "na" | (string & {});
   /** books, filed: the documents behind each. */
   drill?: Drill | DrillRef | null;
+  /** Table 14 (14(a), 14(b)) only: how the filed figure is known. "documents": line by line, per operator; "total": the
+   * return's summary total only; null: not known (filed is null, never nil). Absent on other tables. */
+  filed_basis?: "documents" | "total" | null;
+  /** Table 14 only: why the filed figure is not known, or is a total only. */
+  note?: string | null;
 }
 
 export interface Gstr1Detail {
@@ -869,6 +874,14 @@ export interface IsdRecipient {
 export interface Isd {
   distributor: IsdDistributor[];
   recipient: IsdRecipient[];
+  /** The company's ISD GSTINs and every GSTIN of its PAN that is not counted, each with why (address disabled, not
+   * linked, another company's, a supplier's address, another PAN's: then the GSTIN is null and the address named). */
+  registrations?: GstinSetup[];
+  /** Why no ISD registration is known: no address of the PAN carries one. Null when one is. */
+  note?: string | null;
+  /** The setup line "An ISD registration for common services" (key isd_registration): not done when the company has
+   * several regular GSTINs and no ISD (section 20 from 1-4-2025). */
+  setup?: SetupItem | null;
 }
 
 /** An e-commerce operator a TCS row's sales went through: its TCS credit, and its GSTR-8 against GSTR-1 Table 14(a).
@@ -1845,7 +1858,7 @@ export async function downloadExcel(name: string, rows: (string | number | boole
 // Round 6: setup checklist, GSTIN diagnostics, ITC bridge (gst/setup.py…), notices and applications, branch
 // transfers, reconciliation statements -------------------------------------------------------------------------------
 export type SetupKey = "otp" | "gstr1_filed" | "gstr3b_filed" | "gstr2a" | "ledger_opening" | "turnover_band" | "isd" | "supplier_status"
-  | "common_credit";
+  | "common_credit" | "account_roles" | "isd_registration";
 
 /** One thing to set up once: done or not, and its one action (a POST, confirmed first) or link. */
 export interface SetupItem {
@@ -1863,6 +1876,97 @@ export interface SetupItem {
 }
 
 export const getSetupChecklist = () => call<SetupItem[]>(m("setup_checklist"), {});
+
+// GST account roles (gst/account_roles.py): which ledger account plays which part in each GSTIN's GST --------------
+/** The roles of Accounts Intelligence Settings' GST account roles table, in its order. */
+export const ACCOUNT_ROLES = [
+  "Electronic credit ledger", "Unclaimed ITC", "Electronic cash ledger", "Tax payable", "RCM statement", "Negative liability",
+  "ITC reversed, reclaimable", "ITC reversed, permanent", "Interest", "Late fee", "Penalty", "Mismatch suspense",
+  "Internal non-GST transfer",
+] as const;
+/** IGST, CGST, SGST, Cess, or All (an account of every head). */
+export type RoleHead = "IGST" | "CGST" | "SGST" | "Cess" | "All";
+
+/** One row the account names suggest: the account plays the role, under the head, for the GSTIN. */
+export interface RoleRow {
+  gstin: string;
+  role: string;
+  tax_head: RoleHead | (string & {});
+  account: string;
+}
+
+export interface SuggestedRole extends RoleRow {
+  /** What in the name placed it ("Electronic credit ledger" in its name, Haryana (06…); head IGST). */
+  why: string;
+  /** Already in the settings' table, as suggested. */
+  mapped: boolean;
+  /** The account is in the table under another role, head or GSTIN: "Unclaimed ITC (IGST) of 06…". */
+  mapped_as: string | null;
+  gl_entries: number;
+  /** Debit − credit of its GL entries. */
+  balance: number;
+}
+
+export interface RoleSuggestion {
+  company: string;
+  gstins: { gstin: string; state: string | null; isd: boolean }[];
+  rows: SuggestedRole[];
+  /** Accounts whose GSTIN or head the name cannot tell: mapped by hand. */
+  unplaced: { account: string; role: string | null; tax_head: string; why: string; gstins: string[] }[];
+  /** Legacy, duplicate, rate-specific, unused or group accounts: move the balance, then disable (never delete). */
+  redundant: { account: string; why: string; advice: string; gl_entries: number; balance: number }[];
+  /** Accounts under the wrong root type (balance sheet side). */
+  classification: { account: string; root_type: string; expected: string; why: string }[];
+  /** India Compliance's own GST accounts by type ("Input", "Output"…): they stay in GST Settings. */
+  india_compliance: Record<string, string[]>;
+}
+
+/** The suggestion read from the account names; writes nothing. */
+export const getRoleSuggestion = () => call<RoleSuggestion>("gst.account_roles.suggest", {});
+/** Write the rows into Accounts Intelligence Settings (Accounts Manager, System Manager); rows already there are
+ * skipped, and a row that breaks the table's rules refuses the whole write. */
+export const applyRoleSuggestion = (rows: RoleRow[]) =>
+  call<{ added: number; rows: RoleRow[] }>("gst.account_roles.apply_suggestion", {
+    rows: JSON.stringify(rows.map(({ gstin, role, tax_head, account }) => ({ gstin, role, tax_head, account }))),
+  }, true);
+
+export type RoleLineKey = "credit_ledger" | "unclaimed" | "tax_payable" | "negative_liability" | "suspense";
+
+/** One line of the role statement: the role's accounts in the books against what the returns or the register say. */
+export interface RoleLine {
+  key: RoleLineKey | (string & {});
+  role: string;
+  label: string;
+  accounts: string[];
+  /** Every account has its head: compared per head. Else on the total (an account of every head). */
+  by_head: boolean;
+  books: Heads | null;
+  books_total: number | null;
+  expected: Heads | null;
+  expected_total: number | null;
+  /** Expected − books. */
+  difference: Heads | null;
+  difference_total: number | null;
+  /** ties, differs, not_known (with why), na (filed after the next period ended: not compared). */
+  state: "ties" | "differs" | "not_known" | "na" | (string & {});
+  why: string | null;
+  window?: { after: string | null; end: string; until: string } | null;
+  /** books, expected: the documents behind each. */
+  drill?: Drill;
+}
+
+export interface RoleStatement {
+  gstin: string;
+  tolerance?: number;
+  /** Per line, its accounts mapped for the GSTIN (none: the line is not known). */
+  mapped: Partial<Record<RoleLineKey, string[]>>;
+  /** Every filed GSTR-3B period, oldest first. */
+  rows: { period: string; filed_on: string | null; end: string | null; until: string | null; lines: RoleLine[] }[];
+}
+
+/** The GSTIN's role accounts against its filed GSTR-3B returns and the claim register, per filed period. */
+export const getRoleStatement = (gstin: string, period?: string) =>
+  call<RoleStatement>("gst.liability.roles.statement", { gstin, period });
 
 /** Every GSTIN on the company's addresses, and whether it is counted here: when not, why (another PAN, the address
  * disabled, not linked to the company, no PAN on Company). */
@@ -1942,7 +2046,8 @@ export interface CasePayment {
 export interface GstCase {
   name: string;
   kind: CaseKind | (string & {});
-  /** ASMT-10, DRC-01, DRC-01A, DRC-07, RFD-01, REG-14, LUT, APL-01, Other. */
+  /** ASMT-10, DRC-01, DRC-01A, DRC-01B, DRC-01C, DRC-07, GSTR-3A, REG-14, REG-31, RFD-01, LUT, APL-01… Other (the
+   * doctype's list: never hard-coded here). */
   form: string | null;
   reference_no: string | null;
   gstin: string | null;
@@ -1957,7 +2062,7 @@ export interface GstCase {
   /** The date the case is due by (state, days_left): Pending its due date; an order its due date while unpaid or open
    * to appeal; Replied / Hearing / Appeal its next date; closed none. */
   due_by?: string | null;
-  /** CGST Act section of the demand: 73, 74, 76, 122-125, Other. */
+  /** CGST Act section of the demand: 73, 74, 74A, 76, 122-125, 129, 130, Other. */
   section?: string | null;
   status: string;
   /** In favour, Against, Partly; null while open. */
