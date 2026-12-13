@@ -1453,7 +1453,9 @@ def isd(gstin: str | None = None) -> dict:
 	Invoices booked, per GSTIN and GSTR-2B period.
 	An ISD (Input Service Distributor) registration receives bills for common services and passes the credit
 	on to the company's other GSTINs. gstin: one of the company's own GSTINs; left out, every GSTIN.
-	Returns {distributor: [...], recipient: [...]}, with "drill" entries.
+	Returns {distributor: [...], recipient: [...]} with "drill" entries, registrations (the ISD GSTINs and every
+	GSTIN of the PAN not counted, each with why), note (why no ISD registration is known, or null) and setup (the
+	setup line "an ISD registration": done unless the company has several GSTINs and no ISD).
 	refresh=1 works the answer out now instead of serving the cached one.
 	"""
 	require(VIEW_ROLES)

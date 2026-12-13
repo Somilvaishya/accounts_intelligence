@@ -6,6 +6,8 @@ names the reason:
 - no PAN on the Company record: no GSTIN counts until it is set (owner, 2026-12-12);
 - another PAN: its address is named, never the GSTIN (owner, 2026-12-12);
 - every address carrying it is disabled;
+- its enabled, linked address stores it with a space or in small letters (written past India Compliance's check):
+  GST control reads a GSTIN exactly as stored;
 - its address is not linked to the company (Links table), is linked to another Company of the same PAN, or belongs
   to a supplier / customer only (an ISD set up as the units' supplier for its ISD invoices);
 - it is on no address at all: only on the Company record's GSTIN field, in GST Settings' portal credentials, or as the
@@ -73,6 +75,7 @@ def _addresses(company: str, pan: str | None) -> list[dict]:
 	):
 		links.setdefault(link.parent, []).append((link.link_doctype, link.link_name))
 	for row in rows:
+		row["typed"] = row.gstin or ""
 		row["gstin"] = _clean(row.gstin)
 		row["links"] = links.get(row.name, [])
 		row["linked"] = ("Company", company) in row["links"]
@@ -155,6 +158,11 @@ def _why_not(gstin: str, addresses: list[dict], company: str) -> str:
 			gstin, GSTIN_LENGTH, ", ".join(a.name for a in addresses)
 		)
 	linked = [a for a in addresses if a.linked]
+	mistyped = [a for a in linked if not a.disabled and a.typed != gstin]
+	if mistyped:
+		# counted GSTINs are read exactly as stored: one written past India Compliance's check (a space, small letters)
+		return _("Address {0} carries the GSTIN as \"{1}\": retype it as {2}, in capitals with no spaces (GST control "
+				 "reads it exactly as stored).").format(", ".join(a.name for a in mistyped), mistyped[0].typed, gstin)  # fmt: skip
 	if linked:
 		return _("Address {0} is disabled: enable it (or link an enabled address carrying {1} to {2}).").format(
 			", ".join(a.name for a in linked), gstin, company

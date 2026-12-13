@@ -2,10 +2,12 @@
 Invoices distributed that month (I1 once the month is over); as a recipient, ISD credit in GSTR-2B with no ISD
 Recipient Invoice (I2); nothing when the company neither distributes nor receives ISD credit."""
 
+from unittest.mock import patch
+
 import frappe
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import api
+from accounts_intelligence.gst import api, law
 from accounts_intelligence.gst.other import isd
 from accounts_intelligence.tests.gst_helpers import COMPANY, COMPANY_GSTIN, GSTTestCase
 
@@ -51,7 +53,8 @@ class TestIsd(GSTTestCase):
 		"""Review Focus 3: no ISD registration and no ISD credit received: empty sides, no issue."""
 		frappe.db.set_value("Address", ISD_ADDRESS, "disabled", 1)
 		self.received()
-		self.assertEqual(isd.view(None, TODAY), {"distributor": [], "recipient": []})
+		view = isd.view(None, TODAY)
+		self.assertEqual((view["distributor"], view["recipient"]), ([], []))
 		self.assertEqual(isd.issues(None, TODAY), [])
 		self.assertEqual(isd.isd_gstins(), [])
 
@@ -109,7 +112,8 @@ class TestIsd(GSTTestCase):
 		self.assertEqual(item["amounts"]["cgst"], 9)
 
 	def test_api_roles(self):
-		self.assertEqual(api.isd(COMPANY_GSTIN), {"distributor": [], "recipient": []})
+		found = api.isd(COMPANY_GSTIN)
+		self.assertEqual((found["distributor"], found["recipient"]), ([], []))
 		frappe.set_user("Guest")
 		try:
 			with self.assertRaises(frappe.PermissionError):
@@ -148,3 +152,138 @@ class TestIsd(GSTTestCase):
 		self.assertEqual([i["code"] for i in isd.issues(ISD_GSTIN, TODAY)], ["I1"])  # its own area stays
 		flags = {g["gstin"]: g["isd"] for g in views.boot()["gstins"]}
 		self.assertEqual((flags[ISD_GSTIN], flags[COMPANY_GSTIN]), (True, False))
+
+
+class TestSection20(GSTTestCase):
+	"""I3 (audit 2026-12-13, section 4): from 1-4-2025 input services received for the company's other registrations
+	(distinct persons, s.25(4)) come through an ISD (section 20 as substituted by the Finance Act, 2024; rule 39). A bill
+	at a regular GSTIN of a company with more than one is a common service by its SAC (legal / accounting / audit,
+	management and IT consulting, advertising, market research, software licences), by its line's words (audit, legal,
+	consultancy, software, advertising, head office ...), or when its service lines are split over cost centres; amber.
+	The company with several GSTINs and no ISD registration is one setup line; the ISD page says why an ISD GSTIN is not
+	counted."""
+
+	OWN_OTHER = "29AAQCA8719H1Z2"
+
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		# the class's rows roll back only at its end: the ISD address as India Compliance's fixtures have it
+		frappe.db.set_value("Address", ISD_ADDRESS, {"disabled": 0, "gstin": ISD_GSTIN, "is_your_company_address": 1})
+		if not frappe.db.exists("Dynamic Link", {"parent": ISD_ADDRESS, "link_doctype": "Company", "link_name": COMPANY}):
+			frappe.get_doc({"doctype": "Dynamic Link", "parent": ISD_ADDRESS, "parenttype": "Address",
+							"parentfield": "links", "link_doctype": "Company", "link_name": COMPANY,
+							"idx": 9}).db_insert()  # fmt: skip
+
+	def service(self, hsn, item_name="Professional services", supplier_gstin=None, **line):
+		bill = self.make_pi(item_code="_Test Trading Goods 1", rate=10000)
+		frappe.db.set_value("Purchase Invoice Item", {"parent": bill.name},
+							{"gst_hsn_code": hsn, "item_code": "_Test Non Stock Item", "item_name": item_name, **line})  # fmt: skip
+		if supplier_gstin:
+			frappe.db.set_value("Purchase Invoice", bill.name, "supplier_gstin", supplier_gstin)
+		return bill
+
+	def common(self, gstin=None):
+		return {i["reference_name"]: i for i in isd.issues(gstin, TODAY) if i["code"] == "I3"}
+
+	def test_common_services_at_a_regular_gstin_are_i3(self):
+		flagged = {hsn: self.service(hsn) for hsn in ("998221", "998212", "998311", "998314", "998361", "998371", "997331")}
+		by_words = self.service("", item_name="Statutory audit fee FY 2025-26")
+		freight = self.service("996511", item_name="Freight inward")
+		rent = self.service("997212", item_name="Godown rent")
+		goods = self.service("39269099", item_name="Plastic parts")
+		stock = self.service("998314", item_code="_Test Trading Goods 1")  # a stock item is not a service received
+		blocked = self.service("998221", is_ineligible_for_itc=1)
+		own = self.service("998311", supplier_gstin=self.OWN_OTHER)  # a cross-charge of the company's own GSTIN
+		found = self.common()
+		self.assertEqual({hsn for hsn, b in flagged.items() if b.name in found}, set(flagged))
+		self.assertIn(by_words.name, found)
+		for bill in (freight, rent, goods, stock, blocked, own):
+			self.assertNotIn(bill.name, found)
+		item = found[flagged["998221"].name]
+		self.assertEqual((item["severity"], item["area"], item["gstin"]), ("amber", "isd", COMPANY_GSTIN))
+		self.assertEqual(item["amounts"]["cgst"], 900)
+		self.assertIn("section 20", item["message"])
+		self.assertIn("1 April 2025", item["message"])
+		self.assertIn("audit", item["message"])
+		self.assertIn(ISD_GSTIN, item["action"])
+		self.assertIn("GSTR-6", item["action"])
+		self.assertEqual({i["gstin"] for i in self.common(COMPANY_GSTIN).values()}, {COMPANY_GSTIN})
+		self.assertIn("I3", law.LAW_CODES)  # Needs you counts it with the law checks
+
+	def test_service_lines_split_over_cost_centres(self):
+		from india_compliance.gst_india.utils.tests import create_purchase_invoice
+
+		abbr = frappe.get_cached_value("Company", COMPANY, "abbr")
+		branch = f"AI Test Branch - {abbr}"
+		if not frappe.db.exists("Cost Center", branch):
+			frappe.get_doc({"doctype": "Cost Center", "cost_center_name": "AI Test Branch", "company": COMPANY,
+							"parent_cost_center": frappe.db.get_value("Cost Center", {"company": COMPANY, "is_group": 1})}).insert(
+				ignore_permissions=True
+			)  # fmt: skip
+		lines = [{"item_code": "_Test Non Stock Item", "qty": 1, "rate": 5000, "gst_hsn_code": "998599",
+				  "cost_center": cc, "expense_account": f"Cost of Goods Sold - {abbr}"} for cc in (f"Main - {abbr}", branch)]  # fmt: skip
+		frappe.db.set_single_value("Buying Settings", "allow_multiple_items", 1)
+		split = create_purchase_invoice(items=lines, is_in_state=1)
+		single = self.service("998599", item_name="Security services")
+		found = self.common()
+		self.assertIn(split.name, found)
+		self.assertNotIn(single.name, found)
+		self.assertIn("cost centres", found[split.name]["message"])
+
+	def test_one_regular_gstin_needs_no_isd(self):
+		bill = self.service("998221")
+		with patch.object(gst, "company_gstins", return_value=[COMPANY_GSTIN, ISD_GSTIN]):
+			self.assertNotIn(bill.name, self.common())
+			self.assertTrue(isd.setup_item()["done"])
+
+	def test_from_1_april_2025(self):
+		frappe.db.set_single_value(gst.SETTINGS, "gst_start_period", "012025")
+		self.assertEqual(str(isd.section_20_from()), "2025-04-01")
+		frappe.db.set_single_value(gst.SETTINGS, "gst_start_period", "042026")
+		self.assertEqual(str(isd.section_20_from()), "2026-04-01")
+
+	def test_several_gstins_and_no_isd_registration_is_a_setup_line(self):
+		self.assertTrue(isd.setup_item()["done"])
+		frappe.db.set_value("Address", ISD_ADDRESS, "disabled", 1)
+		item = isd.setup_item()
+		self.assertEqual((item["key"], item["done"], item["gstin"]), ("isd_registration", False, None))
+		self.assertIn("Input Service Distributor", item["detail"])
+		self.assertIn("section 20", item["detail"])
+		self.assertEqual(isd.view(None, TODAY)["setup"], item)
+		bill = self.service("998221")
+		self.assertIn("register", self.common()[bill.name]["action"].lower())
+
+	def test_the_isd_page_says_why_an_isd_gstin_is_not_counted(self):
+		def why():
+			view = isd.view(None, TODAY)
+			return view, [r for r in view["registrations"] if r["gstin"] == ISD_GSTIN]
+
+		view, [row] = why()
+		self.assertTrue(row["counted"] and row["isd"])
+		self.assertIsNone(view["note"])
+		frappe.db.set_value("Address", ISD_ADDRESS, "disabled", 1)  # disabled
+		_view, [row] = why()
+		self.assertFalse(row["counted"])
+		self.assertIn("disabled", row["why"])
+		frappe.db.set_value("Address", ISD_ADDRESS, "disabled", 0)
+		frappe.db.delete("Dynamic Link", {"parent": ISD_ADDRESS, "parenttype": "Address", "link_doctype": "Company"})
+		_view, [row] = why()  # not linked to the company
+		self.assertFalse(row["counted"])
+		self.assertIn("Links", row["why"])
+		# the reviewer's Delhi ISD 07AAJCK9474A2ZC: of another PAN than the company's, on the company's ISD address
+		self.setUp()
+		frappe.db.sql("update `tabAddress` set gstin = '' where gstin = %s and name != %s", (ISD_GSTIN, ISD_ADDRESS))
+		frappe.db.set_value("Address", ISD_ADDRESS, "gstin", "07AAJCK9474A2ZC")
+		view, rows = why()
+		self.assertEqual(rows, [])
+		[other] = [r for r in view["registrations"] if r["address"] == ISD_ADDRESS]
+		self.assertIsNone(other["gstin"])  # another PAN's GSTIN is never shown, its address is
+		self.assertIn("another PAN", other["why"])
+		self.assertIn("No ISD registration", view["note"])
+		# on no address at all
+		frappe.db.delete("Dynamic Link", {"parent": ISD_ADDRESS, "parenttype": "Address"})
+		frappe.db.set_value("Address", ISD_ADDRESS, "is_your_company_address", 0)
+		view, rows = why()
+		self.assertEqual((rows, [r for r in view["registrations"] if r["address"] == ISD_ADDRESS]), ([], []))
+		self.assertIn("No ISD registration", view["note"])
+		self.assertIn("Input Service Distributor", view["note"])

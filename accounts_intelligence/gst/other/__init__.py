@@ -72,10 +72,10 @@ def close_data(gstin: str) -> dict:
 	if jobwork["challans"] or jobwork["itc04"]:
 		areas.append(JOBWORK)
 		found += itc04.issues(gstin, moved=moved)
-	distribution = isd.view(gstin)
-	if distribution["distributor"] or distribution["recipient"]:
+	distributed = isd.issues(gstin)  # I1, I2 and I3 (common services received here, not through the ISD)
+	if isd.distributor([gstin]) or isd.recipient([gstin]) or distributed:
 		areas.append(ISD)
-		found += isd.issues(gstin)
+		found += distributed
 	credits = tdstcs.work_out([gstin])  # worked out once for the area and the issues
 	if credits:
 		areas.append(TDSTCS)
