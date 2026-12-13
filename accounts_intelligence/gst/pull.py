@@ -18,7 +18,9 @@ and, only with a portal session valid for at least ten more minutes:
 	             data of every filed GSTR-1 from the start period not downloaded yet, at most once a day each,
 	             then the period's books are compared with it again (gst/sales/gstr1.py); with it, and for a period
 	             downloaded before whose Table 14 is not known operator by operator, at most once a day each, Table 14
-	             (SUPECO), which India Compliance's download of a filed return never fetches (P1-3, fetch_table14)
+	             (SUPECO), which India Compliance's download of a filed return never fetches (P1-3, fetch_table14).
+	             Table 14 failing never takes India Compliance's download back: it is recorded as its own step's
+	             failure ("gstr1 table 14 <period>") and asked for again the next day
 	autopilot    after any download step ran, the autopilot does the routine work on the new data at once (gst/autopilot.py)
 A call made with an expired session makes India Compliance wipe the saved login, so nothing that needs the
 session is called without it. Each step's failure is recorded and the next step runs; one GSTIN's failure
@@ -27,6 +29,8 @@ is refused before any portal call when GSTN's rule or the session does not allow
 at once, its refusal kept with GSTN's code, and followed by a job every two minutes for up to 35 minutes (India
 Compliance's own screen waits about as long).
 """
+
+from functools import partial
 
 import frappe
 from frappe import _
@@ -135,7 +139,9 @@ def pull(gstin: str, force: bool = False, today=None) -> dict:
 		step(f"gstr3b auto-populated {period}", autoliab.fetch, gstin, period, tried=autoliab.tried)
 	if cint(frappe.db.get_single_value(gst.SETTINGS, "gst_download_gstr1")) and _gstr1_api_enabled(gstin):
 		for period in _gstr1_to_fetch(gstin):
-			step(f"gstr1 {period}", _fetch_gstr1, gstin, period, tried=_tried_gstr1)
+			table14 = f"gstr1 table 14 {period}"
+			failed = partial(result["errors"].__setitem__, table14)  # Table 14 failing keeps the download
+			step(f"gstr1 {period}", partial(_fetch_gstr1, failed=failed), gstin, period, tried=_tried_gstr1)
 		for period in _table14_to_fetch(gstin):
 			step(f"gstr1 table 14 {period}", _fetch_gstr1_table14, gstin, period, tried=_tried_gstr1)
 
@@ -360,7 +366,16 @@ def _tried_gstr1(gstin, period):
 	frappe.db.set_value(gstr1.DOCTYPE, name, "last_fetch", now_datetime(), update_modified=False)
 
 
-def _fetch_gstr1(gstin, period):
+TABLE14_SAVEPOINT = "ai_gst_pull_table14"
+
+
+def _fetch_gstr1(gstin, period, failed=None):
+	"""India Compliance's download of the period's filed GSTR-1, then its Table 14 (fetch_table14), then the period
+	compared again. Table 14 queued, refused or not answered at GSTN takes back only its own writes (a savepoint of its
+	own: fetch_table14 writes nothing before GSTN's answer is read): India Compliance's download stays, the period is
+	compared without Table 14, the failure is logged and given to failed(message), and _table14_to_fetch asks for Table
+	14 again the next day. (Taking the download back with it lost the filed return every day, and left India
+	Compliance's file on disk without its record.)"""
 	from india_compliance.gst_india.utils.gstr_1.gstr_1_download import download_gstr1_json_data
 
 	from accounts_intelligence.gst.sales import gstr1
@@ -371,14 +386,24 @@ def _fetch_gstr1(gstin, period):
 		# remove_json_for takes it off, so its download attaches a new file instead of failing on the old one.
 		log.remove_json_for("filed")
 	download_gstr1_json_data(log)
+	frappe.db.savepoint(TABLE14_SAVEPOINT)
 	try:
 		fetch_table14(gstin, period)
-	finally:
-		gstr1.compute(gstin, period)  # the rest of the return compares, Table 14 fetched or not
+	except Exception as e:
+		# raises when the transaction itself is gone (a deadlock): then the whole step fails, as it must
+		frappe.db.rollback(save_point=TABLE14_SAVEPOINT)
+		frappe.clear_last_message()
+		frappe.log_error(title=f"Accounts Intelligence: GSTR-1 {period} Table 14 not fetched for {gstin}")
+		if failed:
+			failed(str(e) or type(e).__name__)
+	gstr1.compute(gstin, period)  # the rest of the return compares, Table 14 fetched or not
 
 
 SUPECO = "SUPECO"  # GSTN's GSTR-1 action for Table 14 (India Compliance's unfiled download asks for it too)
 SUPECO_KEY = "supeco"  # its section in GSTN's answer (India Compliance's JsonKey.SUPECOM)
+# GSTN's answers that Table 14 has nothing (India Compliance's error_type of the code): RETWEB_04 no documents; RTNECO-01
+# supplies through e-commerce operators not applicable to the return period (the periods before Table 14)
+NIL_ANSWERS = frozenset({"no_docs_found", "not_applicable"})
 
 
 def _table14_to_fetch(gstin) -> list[str]:
@@ -424,9 +449,10 @@ def fetch_table14(gstin, period) -> bool:
 	"""Table 14 (SUPECO) of a filed GSTR-1, added to the filed data India Compliance keeps on its GST Return Log (its own
 	update_json_for, merged as its download merges a queued section), where the GSTR-1 tables read it. Asked for only
 	when the filed data is there and a Table 14 line is not known operator by operator; mapped with India Compliance's
-	own mapper (convert_to_internal_data_format). Both Table 14 lines are written, empty when GSTN has none: a line
-	fetched is known, a line not fetched is not (sales/tables.py). A nil return has nothing in Table 14 (no call).
-	Queued or refused at GSTN: raised, nothing written (tried again the next day). Returns whether it wrote."""
+	own mapper (convert_to_internal_data_format). Both Table 14 lines are written, empty when GSTN has none (no
+	documents, or Table 14 not applicable to the period: NIL_ANSWERS): a line fetched is known, a line not fetched is
+	not (sales/tables.py). A nil return has nothing in Table 14 (no call). Queued or refused at GSTN: raised before
+	anything is written (tried again the next day). Returns whether it wrote."""
 	from india_compliance.gst_india.api_classes.taxpayer_returns import GSTR1API
 	from india_compliance.gst_india.utils.gstr_1.gstr_1_json_map import convert_to_internal_data_format
 
@@ -442,7 +468,7 @@ def fetch_table14(gstin, period) -> bool:
 		response = GSTR1API(log).get_gstr_1_data(SUPECO, period) or {}
 		if response.get("token") or response.get("error_type") == "queued":
 			raise frappe.ValidationError(f"GSTR-1 {period} Table 14: queued at GSTN; asked again the next day.")
-		if response.get("error_type") and response.get("error_type") != "no_docs_found":
+		if response.get("error_type") and response.get("error_type") not in NIL_ANSWERS:
 			raise frappe.ValidationError(f"GSTR-1 {period} Table 14: {response.get('error_type')}")
 		if response.get(SUPECO_KEY):
 			found = convert_to_internal_data_format({SUPECO_KEY: response.get(SUPECO_KEY)})

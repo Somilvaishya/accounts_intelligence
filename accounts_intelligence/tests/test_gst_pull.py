@@ -377,7 +377,11 @@ class TestPullGSTR1(PullCase):
 
 		stack, m = self.mocks()
 		download = download or MagicMock()
-		m["api1"].return_value.get_gstr_1_data.return_value = supeco if supeco is not None else frappe._dict()
+		answer = m["api1"].return_value.get_gstr_1_data
+		if isinstance(supeco, Exception):  # India Compliance raising GSTN's refusal (an error code it does not ignore)
+			answer.side_effect = supeco
+		else:
+			answer.return_value = supeco if supeco is not None else frappe._dict()
 		with (
 			stack,
 			patch(DOWNLOAD, download),
@@ -503,13 +507,51 @@ class TestPullTable14(PullCase):
 		self.assertEqual([data.get(s) for s in tables.TABLE_14.values()], [{}, {}])
 
 	def test_queued_at_gstn_is_not_known_and_asked_again_the_next_day(self):
+		"""Fresh review 2026-12-13: Table 14 queued at GSTN keeps India Compliance's download of the filed return (it
+		was rolled back with it, every day): the GSTR-1 is compared, Table 14 stays not known and is asked for again the
+		next day on its own."""
+		from accounts_intelligence.gst.sales import gstr1, tables
+
+		self.filed("102026")
+		result, _download, compute = self.run_pull(download=self.downloaded(self.as_ic_downloads()),
+												   supeco=frappe._dict(token="REQ1", est=5))  # fmt: skip
+		self.assertIn("gstr1 102026", result["done"])
+		self.assertIn("queued", result["errors"]["gstr1 table 14 102026"])
+		self.assertEqual(self.filed_json()["B2B Regular"]["S-1"]["total_taxable_value"], 10)  # the download is kept
+		self.assertEqual(tables.unknown_table14(self.filed_json()), list(tables.TABLE_14.values()))
+		compute.assert_called_once_with(COMPANY_GSTIN, "102026")
+		gstr1.compute(COMPANY_GSTIN, "102026")  # as the step does (mocked above)
+		frappe.db.set_value(gstr1.DOCTYPE, gstr1.name_of(COMPANY_GSTIN, "102026"), "last_fetch",
+							add_days(now_datetime(), -2))  # fmt: skip
+		self.assertEqual(pull._table14_to_fetch(COMPANY_GSTIN), ["102026"])
+
+	def test_a_table_14_refused_at_gstn_keeps_the_filed_return_downloaded(self):
+		"""A transient refusal (India Compliance raises GSTN's error) loses nothing India Compliance downloaded."""
+		from accounts_intelligence.gst.sales import gstr1, tables
+
+		self.filed("102026")
+		result, _download, compute = self.run_pull(
+			download=self.downloaded(self.as_ic_downloads()), supeco=frappe.ValidationError("System failure (RET191)")
+		)
+		self.assertIn("gstr1 102026", result["done"])
+		self.assertIn("RET191", result["errors"]["gstr1 table 14 102026"])
+		self.assertEqual(self.filed_json()["B2B Regular"]["S-1"]["total_taxable_value"], 10)
+		self.assertTrue(frappe.db.get_value("GST Return Log", gstr1.log_name(COMPANY_GSTIN, "102026"), "filed"))
+		self.assertEqual(tables.unknown_table14(self.filed_json()), list(tables.TABLE_14.values()))
+		compute.assert_called_once_with(COMPANY_GSTIN, "102026")
+
+	def test_table_14_not_applicable_to_the_period_is_nil(self):
+		"""GSTN answers RTNECO-01 (India Compliance's "not_applicable": supplies through e-commerce operators are not
+		applicable to the return period, the periods before Table 14): Table 14 is nil, known, never asked again."""
 		from accounts_intelligence.gst.sales import tables
 
 		self.filed("102026")
 		result, *_ = self.run_pull(download=self.downloaded(self.as_ic_downloads()),
-								   supeco=frappe._dict(token="REQ1", est=5))  # fmt: skip
-		self.assertIn("queued", result["errors"]["gstr1 102026"])
-		self.assertEqual(tables.unknown_table14(self.filed_json()), list(tables.TABLE_14.values()))
+								   supeco=frappe._dict(error_type="not_applicable"))  # fmt: skip
+		self.assertEqual(result["errors"], {})
+		data = self.filed_json()
+		self.assertEqual([data.get(s) for s in tables.TABLE_14.values()], [{}, {}])
+		self.assertEqual(tables.unknown_table14(data), [])
 
 	def test_a_table_14_already_known_is_not_asked_for(self):
 		data = self.as_ic_downloads(records=0)  # the return's summary: nothing in Table 14(a)
