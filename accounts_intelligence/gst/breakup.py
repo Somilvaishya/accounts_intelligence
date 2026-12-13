@@ -819,9 +819,9 @@ def gl_rows(company, gstin, accounts: dict, start, end, note, vouchers=None, sig
 	return [row(doctype, name, v["date"], v["values"], note, sign, line=tag) for (doctype, name), v in found.items()]
 
 
-def not_claimed_rows(gstin, period, end) -> list:
+def not_claimed_rows(gstin, period, end, sign=-1) -> list:
 	"""Bills of the register posted by end whose ITC no return up to period claims (unclaimed, or claimed later), as
-	negative rows: the Input account took their ITC when they were posted (ledger.register_bills, by name)."""
+	negative rows (sign): the Input account took their ITC when they were posted (ledger.register_bills, by name)."""
 	company, key, out = gst.site_company(), periods.key(period), []
 	for doctype in gst.DOCTYPES:
 		names = frappe.get_all(
@@ -841,7 +841,7 @@ def not_claimed_rows(gstin, period, end) -> list:
 		out += bill_rows(
 			doctype, names, pick,
 			note=lambda b: "Posted, not claimed up to this return" + (f" (claimed in {b.ai_itc_claimed_in})" if b.ai_itc_claimed_in else ""),
-			sign=-1, tag="not-claimed",
+			sign=sign, tag="not-claimed",
 		)  # fmt: skip
 	return out
 
@@ -861,6 +861,102 @@ def ledger_closing(ask):
 					   f"GSTR-3B {r['period']}: 4(C) in {_text(r['itc_in'])}, less 6.1 credit used {_text(r['itc_used'])}"))  # fmt: skip
 	return {"total": heads_of(total), "rows": out,
 			"reconcile": [line("Opening balance (entered on the Credit ledger page)", start or {}, kind=BRIDGE)]}  # fmt: skip
+
+
+# ── GST role accounts (gst/liability/roles.py) ──────────────────────────────
+
+
+def _role_line(ask, want=None):
+	"""(statement row, line) of the GSTIN's role statement for the period: the line want, else the one in extra."""
+	from accounts_intelligence.gst.liability import roles
+
+	key = ("roles", ask.gstin, ask.period)
+	if key not in ask.memo:
+		ask.memo[key] = roles.build(ask.gstin, ask.period)
+	rows = ask.memo[key]["rows"]
+	want = want or ask.args.get("line")
+	found = next((line for line in (rows[0]["lines"] if rows else []) if line["key"] == want), None)
+	if not found:
+		frappe.throw(_("{0} is not a line of the GST role accounts statement.").format(want or "''"))
+	return rows[0], found
+
+
+def _role_heads(line, side) -> dict:
+	"""The line's figure on its side as a breakup total: per head, or the amount alone (in the value column) when one of
+	its accounts holds every head."""
+	if line["by_head"]:
+		return heads_of(line[side])
+	return {"taxable": flt(line[f"{side}_total"], 2)}
+
+
+@figure("roles.books", "GST role accounts: books", BOOKS)
+def role_books(ask):
+	"""The books side of a line of the role statement: the accounts' entries of the period with the journal entries on
+	them up to the filing date, the balance carried from before as one line; tax payable: the set-off journal entries'
+	credits after the previous return's cut-off. Per head, or the amount alone when an account holds every head."""
+	from accounts_intelligence.gst import account_roles
+	from accounts_intelligence.gst.liability import roles
+
+	row, found = _role_line(ask)
+	total = _role_heads(_need(found if found["books_total"] is not None else None, found["label"]), "books")
+	company, gstin = gst.site_company(), ask.gstin
+	heads = account_roles.accounts(gstin, found["role"])
+	accounts = heads if found["by_head"] else dict.fromkeys(heads)
+	end, until = getdate(found["window"]["end"]), getdate(found["window"]["until"])
+	title = f"{found['role']} accounts of {gstin}: books"
+	if found["key"] == roles.PAYABLE:
+		after = getdate(found["window"]["after"])
+		vouchers = roles.setoff_vouchers(company, gstin, list(heads), after, until)
+		rows = gl_rows(company, gstin, accounts, add_days(after, 1), until, "Set-off credited to tax payable",
+					   vouchers=vouchers, field="credit - debit", tag="setoff")  # fmt: skip
+		return {"total": total, "rows": rows, "title": title}
+	first, _end = _months(gstin, ask.period)
+	carried = roles.closing(company, gstin, list(heads), add_days(first, -1))
+	carried_heads, carried_total = roles._sum(carried, heads)
+	rows = gl_rows(company, gstin, accounts, first, end, "Entry of the period")
+	later = roles.window_vouchers(company, gstin, list(heads), end, until)
+	if later:
+		rows += gl_rows(company, gstin, accounts, add_days(end, 1), until, "Booked after the period, by its filing",
+						vouchers=later, tag="after")  # fmt: skip
+	carried_values = carried_heads if found["by_head"] else {"taxable": carried_total}
+	return {"total": total, "rows": rows, "title": title,
+			"reconcile": [line(f"Balance carried from before {first.strftime('%d %b %Y')}", carried_values, kind=BRIDGE)]}  # fmt: skip
+
+
+@figure("roles.unclaimed", "GST role accounts: unclaimed ITC in the register", REGISTER)
+def role_unclaimed(ask):
+	"""The register's ITC booked and not claimed at the return: the bills posted by the period's end that no return up to
+	it claims (unclaimed, or claimed in a later return)."""
+	from accounts_intelligence.gst.liability import roles
+
+	_row, found = _role_line(ask, roles.UNCLAIMED)
+	total = heads_of(_need(found["expected"], found["label"]))
+	end = getdate(found["window"]["end"])
+	return {"total": total, "rows": not_claimed_rows(ask.gstin, ask.period, end, sign=1),
+			"title": f"Unclaimed ITC of {ask.gstin} in the register after GSTR-3B {ask.period}"}  # fmt: skip
+
+
+@figure("roles.payable", "GST role accounts: 6.1 tax paid in cash", FILED)
+def role_payable(ask):
+	"""6.1 tax paid in cash other than reverse charge, as filed: the portal gives the figure, not documents; the documents
+	are the period's output tax (3.1(a), (b)); the lines take them to the cash part: the filed liability against them
+	and the credit used."""
+	from accounts_intelligence.gst.liability import roles
+
+	found = _role_line(ask, roles.PAYABLE)[1]
+	total = heads_of(_need(found["expected"], found["label"]))
+	filed, _record = _filed(ask, ask.gstin, ask.period)
+	payment = _need((filed or {}).get("6.1"), f"6.1 of GSTR-3B {ask.period}")
+	docs, books = table_rows(ask, ask.gstin, ask.period, ("3.1a", "3.1b"), keys=HEADS)
+	other = heads_of(payment["liability"]["other"])
+	by_credit = {h: flt(sum(flt(payment["itc"][c][h]) for c in HEADS), 2) for h in HEADS}
+	lines = [
+		line(f"Tax payable filed in 6.1 other than reverse charge ({_text(other)}) less the tax of these documents: "
+			 f"{NOT_EXPLAINED}", plus(other, books, -1), kind=DIFFERENCE),
+		line(f"Paid with credit (6.1: {_application(payment['itc'])})", by_credit, -1, kind=BRIDGE),
+	]  # fmt: skip
+	return {"total": total, "rows": docs, "reconcile": lines,
+			"title": f"6.1 tax paid in cash of {ask.gstin}, GSTR-3B {ask.period}"}  # fmt: skip
 
 
 # ── GSTR-3B (gst/liability/gstr3b.py) ───────────────────────────────────────

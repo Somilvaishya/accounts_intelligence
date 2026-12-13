@@ -208,7 +208,7 @@ def _rows(gstin: str, books: bool | str = True, upto: str | None = None):
 	"""(opening, rows, set-off in books, per-period set-off facts) of the GSTIN's credit ledger. Without books, a row's
 	books_input is read only where it is compared (a closing is known and the return was not filed late): the issues
 	need nothing else. upto: only the returns of that period and before; books "last": books_input of the last row
-	only (Home)."""
+	only (Home); books None: no books_input at all (the role statement, roles.py, reads the closings only)."""
 	company = gst.site_company()
 	filed_periods = [p for p in gstr3b.return_periods(gstin) if periods.is_filed(gstin, p)
 					 and (upto is None or periods.key(p) <= periods.key(upto))]  # fmt: skip

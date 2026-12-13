@@ -1,7 +1,8 @@
 """GSTR-3B liability (spec round 2, sections 2.6 and 4, area "liability"): every table of each filed GSTR-3B against
 the books (gstr3b.py, issues L1 and S3), RCM credit never ahead of RCM tax paid (rcm.py, L2), interest and late
 fee due against paid (interest.py, L3, L4), the electronic credit ledger rebuilt from the filed returns
-(ledger.py, L5, L6), and the block on GST journal entries of a locked period (block.py).
+(ledger.py, L5, L6), the GSTIN's GST role accounts against the returns and the register (roles.py, L8–L11), and the
+block on GST journal entries of a locked period (block.py).
 
 The filed return is read from what the portal sent (retsum.py); every books figure is India Compliance's own (its
 GSTR 3B Report, by posting date) or the claim register's (Table 4).
@@ -52,6 +53,6 @@ def issue(code, gstin, period, message, action, **kwargs) -> dict:
 
 def issue_sources() -> list:
 	"""The liability area's issue sources, each (gstin=None) -> [issue]."""
-	from accounts_intelligence.gst.liability import gstr3b, ledger, rcm
+	from accounts_intelligence.gst.liability import gstr3b, ledger, rcm, roles
 
-	return [gstr3b.issues, rcm.issues, ledger.issues]
+	return [gstr3b.issues, rcm.issues, ledger.issues, roles.issues]

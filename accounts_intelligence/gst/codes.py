@@ -41,6 +41,11 @@ TITLES = {
 	"L5": "Credit ledger differs from the books' input tax",
 	"L6": "Output tax left in the books after the set-off",
 	"L7": "Rule 86B: less than 1% of output tax paid in cash",
+	# GST role accounts (liability/roles.py)
+	"L8": "Credit ledger accounts differ from the credit ledger rebuilt from the returns",
+	"L9": "Unclaimed ITC accounts differ from the register's unclaimed ITC",
+	"L10": "Tax payable accounts differ from 6.1 tax paid in cash",
+	"L11": "GST suspense account not nil",
 	# law checks (round 6, law.py)
 	"B1": "Section 17(5): bill may carry blocked credit",
 	"B2": "Supplier credit note pending in IMS: ITC to reduce",

@@ -14,7 +14,7 @@ from accounts_intelligence.tests.test_gst_api import _user
 
 KEYS = {"key", "gstin", "done", "title", "detail", "action", "link", "route"}
 ALL = {"otp", "gstr1_filed", "gstr3b_filed", "gstr2a", "ledger_opening", "turnover_band", "isd", "supplier_status",
-	   "common_credit"}  # fmt: skip
+	   "common_credit", "account_roles"}  # fmt: skip
 
 
 def item(code, gstin=COMPANY_GSTIN, period="102026", **kw):
@@ -119,6 +119,32 @@ class TestSetupChecklist(GSTTestCase):
 		self.assertFalse(row["done"])
 		self.assertIn("1 supplier", row["detail"])
 		self.assertEqual(row["link"]["page"], "suppliers")
+
+	def test_account_roles(self):
+		"""Audit 3.3: not done while an account that reads like a GST role account is not mapped; its action maps every
+		suggestion; an account the names cannot place is mapped by hand."""
+		from accounts_intelligence.gst import account_roles
+		from accounts_intelligence.tests.test_gst_account_roles import KA_GSTIN, kg_chart
+
+		frappe.db.delete(account_roles.DOCTYPE)
+		self.addCleanup(frappe.db.delete, account_roles.DOCTYPE)
+		chart = kg_chart()
+		row = self.one(self.items(), "account_roles")
+		self.assertFalse(row["done"])
+		self.assertEqual(row["action"], {"label": "Map the suggested roles", "method": "gst.account_roles.apply_suggestion",
+										 "args": {}})  # fmt: skip
+		self.assertIn("not mapped", row["detail"])
+		self.assertEqual(row["route"], checklist.SETTINGS_ROUTE)
+		account_roles.apply_suggestion()
+		row = self.one(self.items(), "account_roles")
+		self.assertFalse(row["done"])  # the Gujarat credit ledger account cannot be placed from its name
+		self.assertIsNone(row["action"])
+		self.assertIn("by hand", row["detail"])
+		account_roles.apply_suggestion([{"gstin": KA_GSTIN, "role": account_roles.CREDIT_LEDGER, "tax_head": "CGST",
+										 "account": chart["gujarat"]}])  # fmt: skip
+		row = self.one(self.items(), "account_roles")
+		self.assertTrue(row["done"])
+		self.assertIn("redundant", row["detail"])
 
 	def test_common_credit(self):
 		self.assertTrue(self.one(self.items(), "common_credit")["done"])
