@@ -82,6 +82,17 @@ class TdsTcsCase(GSTR1TestCase):
 		entry.submit()
 		return entry
 
+	def book_plain(self, rows, posting_date="2026-05-20", **header):
+		"""A journal entry with no Company GSTIN (rows: (account, debit, credit, extra row fields)), as the usual "Dr GST
+		TDS Receivable / Cr Debtors" is booked: India Compliance asks for a GSTIN only on its own GST accounts."""
+		entry = frappe.get_doc({"doctype": "Journal Entry", "company": COMPANY, "posting_date": posting_date, **header,
+								"accounts": [{"account": a, "debit_in_account_currency": d, "credit_in_account_currency": c,
+											  **extra} for a, d, c, extra in rows]}).insert()  # fmt: skip
+		entry.submit()
+		if not header.get("company_gstin"):
+			self.assertFalse(frappe.db.get_value("GL Entry", {"voucher_no": entry.name}, "company_gstin"))
+		return entry
+
 	def row(self, kind="TDS", period=MAY, today=TODAY):
 		return next((r for r in tdstcs.rows(COMPANY_GSTIN, today) if r["kind"] == kind and r["period"] == period), None)
 
@@ -144,6 +155,71 @@ class TestTdsTcs(TdsTcsCase):
 		[item] = self.codes("T1")
 		self.assertIn("not on the portal", item["message"])
 
+	def test_a_receivable_booked_with_no_gstin_is_the_invoices_gstin(self):
+		"""The usual "Dr GST TDS Receivable / Cr Debtors" carries no Company GSTIN: it is the GSTIN of the invoice it
+		settles (or of the customer's invoices), not left out of the books (books 0: a false red T1)."""
+		self.set_account("TDS", "GST TDS Receivable")
+		self.credit(cgst=1, sgst=1)
+		self.log(MAY, "2026-06-20 10:00:00")
+		invoice = self.sale(posting_date="2026-05-10")
+		self.book_plain([(account("GST TDS Receivable"), 2, 0, {}),
+						 (invoice.debit_to, 0, 2, {"party_type": "Customer", "party": invoice.customer,
+												   "reference_type": "Sales Invoice", "reference_name": invoice.name})])  # fmt: skip
+		row = self.row()
+		self.assertEqual(row["total"], {"portal": 2, "books": 2, "difference": 0})
+		self.assertEqual(self.codes("T1"), [])
+		# without the reference: the customer's invoices are all of this GSTIN
+		self.book_plain([(account("GST TDS Receivable"), 3, 0, {}),
+						 (invoice.debit_to, 0, 3, {"party_type": "Customer", "party": invoice.customer})], "2026-05-21")  # fmt: skip
+		self.assertEqual(self.row()["total"]["books"], 5)
+
+	def test_a_receivable_no_gstin_can_be_told_for_is_not_known(self):
+		"""Booked with no Company GSTIN, no invoice, no customer and an account whose name places it nowhere, on a
+		company of several GSTINs: the kind's books of the month are not known (never 0), with a note; no T1."""
+		self.set_account("TDS", "GST TDS Receivable")
+		self.credit()
+		self.log(MAY, "2026-08-02 10:00:00")
+		cash = frappe.get_cached_value("Company", COMPANY, "default_cash_account")
+		entry = self.book_plain([(account("GST TDS Receivable"), 200, 0, {}), (cash, 0, 200, {})])
+		row = self.row()
+		self.assertEqual((row["books"], row["total"]["books"], row["total"]["difference"]), (None, None, None))
+		self.assertFalse(row["books_known"])
+		self.assertIn(entry.name, row["books_note"])
+		self.assertIn("not known", row["books_note"])
+		self.assertEqual(self.codes("T1"), [])
+
+	def test_an_account_named_for_one_gstin_takes_its_entries(self):
+		karnataka = "29AAQCA8719H1Z2"  # the test company's one Karnataka registration
+		self.set_account("TDS", "GST TDS Receivable Karnataka")
+		cash = frappe.get_cached_value("Company", COMPANY, "default_cash_account")
+		self.book_plain([(account("GST TDS Receivable Karnataka"), 70, 0, {}), (cash, 0, 70, {})])
+		row = next(r for r in tdstcs.rows(karnataka, TODAY) if r["kind"] == "TDS" and r["period"] == MAY)
+		self.assertEqual(row["total"]["books"], 70)
+		self.assertIsNone(self.row())  # not this GSTIN's
+
+	def test_books_are_net_of_credits_and_leave_out_opening_entries(self):
+		"""The receivable's debits less its credits of the month (a booking corrected the same month counts once), never
+		an opening entry; moving the credit into the electronic cash ledger (the claim) is not a correction."""
+		from accounts_intelligence.gst import account_roles
+		from accounts_intelligence.tests.test_gst_account_roles import map_roles, role_row
+
+		self.set_account("TDS", "GST TDS Receivable")
+		self.credit()
+		self.log(MAY, "2026-08-02 10:00:00")
+		self.book({"GST TDS Receivable": 250})
+		cash = frappe.get_cached_value("Company", COMPANY, "default_cash_account")
+		self.book_plain([(cash, 50, 0, {}), (account("GST TDS Receivable"), 0, 50, {})], "2026-05-22",
+						company_gstin=COMPANY_GSTIN)  # fmt: skip
+		self.book_plain([(account("GST TDS Receivable"), 300, 0, {}), ("Temporary Opening - _TIRC", 0, 300, {})],
+						"2026-05-02", is_opening="Yes", company_gstin=COMPANY_GSTIN)  # fmt: skip
+		ecl = role_row(COMPANY_GSTIN, account_roles.CASH_LEDGER, "CGST", "Electronic Cash Ledger CGST Gujarat")
+		map_roles(ecl)
+		self.addCleanup(frappe.db.delete, account_roles.DOCTYPE)
+		self.book_plain([(ecl["account"], 200, 0, {}), (account("GST TDS Receivable"), 0, 200, {})], "2026-05-30",
+						company_gstin=COMPANY_GSTIN)  # fmt: skip
+		self.assertEqual(self.row()["total"], {"portal": 200, "books": 200, "difference": 0})
+		self.assertEqual(self.codes("T1"), [])
+
 	def test_credits_with_no_account_set_are_a_setup_item(self):
 		self.credit()
 		self.log(MAY, "2026-06-20 10:00:00")
@@ -181,6 +257,24 @@ class TestTdsTcs(TdsTcsCase):
 		])  # fmt: skip
 		with self.assertRaisesRegex(frappe.ValidationError, "both TDS and TCS"):
 			settings._check_gst()
+
+	def test_a_receivable_account_twice_a_group_or_another_companys_is_refused(self):
+		settings = frappe.get_doc(gst.SETTINGS)
+		cgst = account("GST TDS CGST Receivable")
+		settings.set("gst_tds_tcs_accounts", [{"kind": "TDS", "account": cgst, "tax_head": "CGST"},
+											  {"kind": "TDS", "account": cgst, "tax_head": "SGST"}])  # fmt: skip
+		with self.assertRaisesRegex(frappe.ValidationError, "two heads|more than once"):
+			settings._check_gst()
+		settings.set("gst_tds_tcs_accounts", [{"kind": "TDS", "account": "Tax Assets - _TIRC"}])
+		with self.assertRaisesRegex(frappe.ValidationError, "group"):
+			settings._check_gst()
+		other = frappe.db.get_value("Account", {"company": ["!=", COMPANY], "is_group": 0}, "name")
+		settings.set("gst_tds_tcs_accounts", [{"kind": "TDS", "account": other}])
+		with self.assertRaisesRegex(frappe.ValidationError, "not an account of"):
+			settings._check_gst()
+		settings.set("gst_tds_tcs_accounts", [{"kind": "TDS", "account": cgst, "tax_head": "CGST"},
+											  {"kind": "TDS", "account": account("GST TDS SGST Receivable"), "tax_head": "SGST"}])  # fmt: skip
+		settings._check_gst()  # one account per head, the company's ledgers: fine
 
 	def test_t2_operator_sales_with_no_tcs_once_settled(self):
 		self.set_account("TCS", "GST TCS Receivable")
@@ -298,7 +392,8 @@ class TestTable14(TdsTcsCase):
 		self.assertEqual((item["severity"], item["area"], item["period"], item["gstin"]), ("red", "tdstcs", MAY, COMPANY_GSTIN))
 		for text in (OPERATOR, gst.money(100), gst.money(90), gst.money(10), "Table 14(a)"):
 			self.assertIn(text, item["message"])
-		self.assertEqual(item["action"], "Correct Table 14(a) in the next GSTR-1 (Table 14A) or ask the operator to amend GSTR-8.")
+		self.assertTrue(item["action"].startswith("Correct Table 14(a) in the next GSTR-1 (Table 14A) or ask the operator "
+												  "to amend GSTR-8."))  # fmt: skip
 		self.assertEqual((item["reference_doctype"], item["document"]), ("GST Inward Supply", OPERATOR))
 
 	def test_filed_figure_wins_over_the_books(self):
@@ -319,7 +414,7 @@ class TestTable14(TdsTcsCase):
 		self.assertEqual((found["filed_14a"], found["difference"], found["state"]), (None, -30, "differs"))
 		[item] = self.codes("T3")
 		self.assertEqual(item["severity"], "amber")
-		self.assertIn("not filed", item["message"])
+		self.assertIn("GSTR-1 052026 not filed yet", item["message"])
 
 	def test_a_filed_table_14_not_downloaded_is_not_red(self):
 		"""P1-3 (audit 2026-12-13): India Compliance's download of a filed GSTR-1 has no Table 14 (it never fetches
@@ -333,6 +428,34 @@ class TestTable14(TdsTcsCase):
 						 (100, None, -30, "differs"))  # fmt: skip
 		[item] = self.codes("T3")
 		self.assertEqual(item["severity"], "amber")
+		# filed: the message says why the filed figure is not used, never "not filed"
+		self.assertNotIn("not filed", item["message"])
+		self.assertIn("filed", item["message"])
+		self.assertIn("Table 14(a) as filed is not known", item["message"])
+
+	def test_amber_t3_says_why_the_filed_figure_is_not_used(self):
+		row = {"gstin": COMPANY_GSTIN, "period": MAY}
+		base = {"etin": OPERATOR, "reported": 70, "books_14a": 100, "filed_14a": None, "difference": -30,
+				"return_period": MAY, "first_reported": None, "first_invoice": None}  # fmt: skip
+		for why, words in (("not_filed", "GSTR-1 052026 not filed yet"), ("not_downloaded", "figures not downloaded"),
+						   ("total", "a total only"), ("not_known", "Table 14(a) as filed is not known")):  # fmt: skip
+			item = tdstcs._t3(row, {**base, "filed_why": why}, "current")
+			self.assertEqual(item["severity"], "amber", why)
+			self.assertIn(words, item["message"], why)
+
+	def test_red_t3_says_an_amendment_shows_only_in_the_next_period_and_can_be_explained(self):
+		"""The amendments (GSTR-1 Table 14A, the operator's amended GSTR-8) are not downloaded here: a corrected
+		difference stays until the next period's return carries it; the issue can be explained meanwhile."""
+		self.ecom_sale()
+		self.compute(filed=lambda data: data[SUPECOM_52][OPERATOR].update(total_taxable_value=90))
+		self.credit("TCS", party=OPERATOR, cgst=0.5, sgst=0.5, taxable=100)
+		self.log(MAY, "2026-08-02 10:00:00")
+		[item] = self.codes("T3")
+		self.assertEqual(item["severity"], "red")
+		self.assertIn("amendment", item["action"])
+		self.assertIn("next", item["action"])
+		self.assertIn("explain", item["action"].lower())
+		self.assertRegex("T3", api.RULE)
 
 	def test_a_record_worked_out_before_the_filed_basis_has_no_filed_figure(self):
 		"""A record worked out before Table 14's filed basis was kept read a Table 14 never downloaded as nil: until the
@@ -411,6 +534,27 @@ class TestTable14(TdsTcsCase):
 		[item] = self.codes("T3", today="2026-12-12")
 		self.assertEqual((item["period"], item["severity"]), ("062026", "amber"))
 
+	def test_quarterly_filer_lists_an_operator_seen_in_any_month_of_the_quarter(self):
+		"""An operator whose GSTR-8 has the company only in the quarter's first or second month (no sale through it
+		booked) is still compared on the quarter's last month."""
+		for month in ("042026", "052026", "062026"):
+			frappe.get_doc({"doctype": "GST Return Log", "return_type": "GSTR1", "gstin": COMPANY_GSTIN, "company": COMPANY,
+							"return_period": month, "filing_preference": "Quarterly"}).insert(ignore_permissions=True)  # fmt: skip
+		self.ecom_sale("2026-06-15")
+		self.ecom_sale("2026-04-15", operator=OTHER_OPERATOR)
+		with patch("frappe.enqueue"):
+			gstr1.compute(COMPANY_GSTIN, "062026", today=TODAY)
+		self.credit("TCS", period="062026", party=OPERATOR, cgst=0.5, sgst=0.5, taxable=100)
+		self.credit("TCS", period="042026", party=OTHER_OPERATOR, cgst=0.5, sgst=0.5, taxable=60)
+		self.credit("TCS", period="052026", party="24AAACF0001A1Z1", cgst=0.5, sgst=0.5, taxable=40)  # only in May
+		for month in ("042026", "052026", "062026"):
+			self.log(month, "2026-09-02 10:00:00")
+		june = {o["etin"]: o for o in self.row("TCS", "062026")["operators"]}
+		self.assertEqual((june[OTHER_OPERATOR]["books_14a"], june[OTHER_OPERATOR]["reported"]), (100, 60))
+		self.assertEqual((june["24AAACF0001A1Z1"]["books_14a"], june["24AAACF0001A1Z1"]["reported"],
+						  june["24AAACF0001A1Z1"]["state"]), (0, 40, "differs"))  # fmt: skip
+		self.assertIn("24AAACF0001A1Z1", [i["document"] for i in self.codes("T3")])
+
 
 class TestHomeRow(TdsTcsCase):
 	"""Home's compare row "tdstcs" (books receivable · GSTR-2A credit), only when the company has TDS / TCS in the
@@ -448,6 +592,33 @@ class TestHomeRow(TdsTcsCase):
 			self.assertEqual(sum(drawer["total"].values()), row[side])
 		[need] = [n for n in result["needs_you"] if n["key"] == "issues"]
 		self.assertIn("T1", need["detail"])
+
+	def test_a_gap_t1_waits_for_is_not_settled_not_red(self):
+		"""T1 judges the books ahead only from a GSTR-2A downloaded after the period settled (a deductor may file late):
+		Home's row says the same — not known yet (amber), not a red gap."""
+		self.set_account("TDS", "GST TDS Receivable")
+		self.credit()
+		self.log(MAY, "2026-06-20 10:00:00")  # May settles on 31 July
+		self.book({"GST TDS Receivable": 260})
+		self.assertEqual(self.codes("T1"), [])
+		row = next(r for r in self.home()["compare"] if r["key"] == "tdstcs")
+		self.assertEqual((row["erp"], row["portal"], row["state"]), (260, 200, "unknown"))
+		self.assertIn("not settled", (row["note_detail"] or row["note"]).lower())
+		self.settle()
+		self.assertEqual(len(self.codes("T1")), 1)
+		row = next(r for r in self.home()["compare"] if r["key"] == "tdstcs")
+		self.assertEqual(row["state"], "gap")
+
+	def test_books_not_known_say_why(self):
+		self.set_account("TDS", "GST TDS Receivable")
+		self.credit()
+		self.log(MAY, "2026-08-02 10:00:00")
+		cash = frappe.get_cached_value("Company", COMPANY, "default_cash_account")
+		TdsTcsCase.book_plain(self, [(account("GST TDS Receivable"), 200, 0, {}), (cash, 0, 200, {})])
+		row = next(r for r in self.home()["compare"] if r["key"] == "tdstcs")
+		self.assertEqual((row["erp"], row["state"]), (None, "unknown"))
+		self.assertNotIn("No receivable account set", row["note_detail"] or row["note"])
+		self.assertIn("GSTIN", row["note_detail"] or row["note"])
 
 	def test_one_account_for_every_head_and_a_side_not_known(self):
 		self.set_account("TCS", "GST TCS Receivable")

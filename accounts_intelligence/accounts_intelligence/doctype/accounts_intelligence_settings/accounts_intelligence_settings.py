@@ -90,11 +90,17 @@ class AccountsIntelligenceSettings(Document):
 
 	def _check_tds_tcs_accounts(self):
 		"""A receivable account is either TDS's or TCS's: under both, every debit to it would count for one kind and
-		the other would show the portal's credit as missing from the books (gst/other/tdstcs.py, T1)."""
-		kinds = {}
-		for row in self.get("gst_tds_tcs_accounts") or []:
-			if row.account and row.kind:
+		the other would show the portal's credit as missing from the books (gst/other/tdstcs.py, T1). It is listed
+		once (under two heads its entries would count twice), a ledger (a group has no entries of its own) of the
+		site's company (another company's entries are never this company's books)."""
+		from accounts_intelligence import gst
+
+		rows = [row for row in self.get("gst_tds_tcs_accounts") or [] if row.account]
+		kinds, seen = {}, {}
+		for row in rows:
+			if row.kind:
 				kinds.setdefault(row.account, set()).add(row.kind)
+			seen[row.account] = seen.get(row.account, 0) + 1
 		shared = sorted(account for account, found in kinds.items() if len(found) > 1)
 		if shared:
 			frappe.throw(
@@ -102,6 +108,35 @@ class AccountsIntelligenceSettings(Document):
 					", ".join(shared)
 				)
 			)
+		twice = sorted(account for account, n in seen.items() if n > 1)
+		if twice:
+			frappe.throw(
+				_(
+					"{0} is listed more than once in the GST TDS / TCS receivable accounts (under two heads its entries "
+					"would count twice): list each account once, with its head, or with none when it holds every head."
+				).format(", ".join(twice))
+			)
+		if not rows:
+			return
+		company = gst.site_company()
+		details = {
+			a.name: a
+			for a in frappe.get_all("Account", filters={"name": ["in", list(seen)]}, fields=["name", "company", "is_group"])
+		}
+		for row in rows:
+			found = details.get(row.account)
+			if not found or (company and found.company != company):
+				frappe.throw(
+					_("GST TDS / TCS receivable accounts, row {0}: {1} is not an account of {2}.").format(
+						row.idx, row.account, company or _("this company")
+					)
+				)
+			if found.is_group:
+				frappe.throw(
+					_("GST TDS / TCS receivable accounts, row {0}: {1} is a group; give its ledger account.").format(
+						row.idx, row.account
+					)
+				)
 
 	def on_update(self):
 		if self.gst_enabled and self.has_value_changed("gst_enabled"):
