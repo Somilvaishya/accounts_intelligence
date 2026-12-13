@@ -20,7 +20,10 @@ Per GSTIN, period (month) and kind, from the start period:
 	           books_14a / filed_14a  the operator's Table 14(a) taxable value in the GSTR-1 books / as filed, read from
 	                                  the stored GSTR-1 record (sales/tables.py's per-operator split of India
 	                                  Compliance's "Liable to collect tax u/s 52(TCS)" rows, net of returns); None when
-	                                  the period is not worked out (or stale, for the books) / not filed with figures
+	                                  the period is not worked out (or stale, for the books) / not filed with figures;
+	                                  filed_14a also None unless Table 14(a) as filed is known operator by operator
+	                                  (tables.py filed_basis "documents"): India Compliance never downloads it for a
+	                                  filed return, and a line not downloaded is not known, never nil (P1-3)
 	           reported               the operator's net value in its GSTR-8: GSTR-2A TCS rows' taxable_value of the
 	                                  operator; None when GSTR-2A is off or not downloaded for each month
 	           difference             reported − (filed_14a, else books_14a); None when either is None
@@ -140,7 +143,9 @@ def _sales(gstins) -> dict:
 def table14(gstins) -> dict:
 	"""{(gstin, GSTR-1 period): {"stale", "filed", "operators"}} of the stored GSTR-1 records: operators {etin: {books,
 	filed}} from Table 14(a)'s per-operator split (sales/tables.py), {} when the record has no Table 14(a), None when
-	it was worked out with no tables or before the split. Only Table 14(a)'s records carry their tables here."""
+	it was worked out with no tables or before the split; filed: the record has the filed return's figures and its Table
+	14(a) as filed is known operator by operator (filed_basis "documents"; a record with no Table 14(a), or worked out
+	before the basis was kept, does not say so). Only Table 14(a)'s records carry their tables here."""
 	from accounts_intelligence.gst.sales import gstr1, tables
 
 	found = {}
@@ -154,12 +159,14 @@ def table14(gstins) -> dict:
 		{"type": gstr1.RETURN_TYPE, "gstins": list(gstins), "entry": f'%"{tables.KEY_14A}"%'},
 		as_dict=True,
 	):  # fmt: skip
-		operators = {} if r.has_tables else None
+		operators, by_operator = ({} if r.has_tables else None), False
 		if r.tables:
 			entry = next((e for e in json.loads(r.tables) or [] if e.get("key") == tables.KEY_14A), None)
 			if entry is not None:
 				operators = {o["etin"]: o for o in entry["operators"]} if "operators" in entry else None
-		found[(r.gstin, r.period)] = {"stale": bool(r.stale), "filed": bool(r.filed), "operators": operators}
+				by_operator = entry.get("filed_basis") == tables.DOCUMENTS
+		found[(r.gstin, r.period)] = {"stale": bool(r.stale), "filed": bool(r.filed) and by_operator,
+									  "operators": operators}  # fmt: skip
 	return found
 
 

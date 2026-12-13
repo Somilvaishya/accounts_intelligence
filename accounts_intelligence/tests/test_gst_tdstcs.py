@@ -321,6 +321,36 @@ class TestTable14(TdsTcsCase):
 		self.assertEqual(item["severity"], "amber")
 		self.assertIn("not filed", item["message"])
 
+	def test_a_filed_table_14_not_downloaded_is_not_red(self):
+		"""P1-3 (audit 2026-12-13): India Compliance's download of a filed GSTR-1 has no Table 14 (it never fetches
+		SUPECO): the filed figure is not known, never nil, so the operator's GSTR-8 is compared with the books (amber)."""
+		self.ecom_sale()
+		self.compute(filed=lambda data: [data.pop(SUPECOM_52, None), data.pop("Liable to pay tax u/s 9(5)", None)])
+		self.credit("TCS", party=OPERATOR, cgst=0.5, sgst=0.5, taxable=70)
+		self.log(MAY, "2026-08-02 10:00:00")
+		found = self.operator()
+		self.assertEqual((found["books_14a"], found["filed_14a"], found["difference"], found["state"]),
+						 (100, None, -30, "differs"))  # fmt: skip
+		[item] = self.codes("T3")
+		self.assertEqual(item["severity"], "amber")
+
+	def test_a_record_worked_out_before_the_filed_basis_has_no_filed_figure(self):
+		"""A record worked out before Table 14's filed basis was kept read a Table 14 never downloaded as nil: until the
+		daily job works it out again, its filed figure is not known."""
+		self.ecom_sale()
+		self.compute(filed=lambda data: [data.pop(SUPECOM_52, None), data.pop("Liable to pay tax u/s 9(5)", None)])
+		record = gstr1.load(COMPANY_GSTIN, MAY)
+		for entry in record["tables"]:
+			if entry.get("operators"):
+				entry.pop("filed_basis", None)
+				entry.pop("note", None)
+				entry["filed"] = {"taxable": 0}
+				for o in entry["operators"]:
+					o["filed"] = {"taxable": 0}
+		frappe.db.set_value(gstr1.DOCTYPE, gstr1.name_of(COMPANY_GSTIN, MAY), "tables", frappe.as_json(record["tables"]))
+		self.assertIsNone(self.operator()["filed_14a"])
+		self.assertIn(MAY, gstr1.due_for_compute(COMPANY_GSTIN))
+
 	def test_not_known_when_gstr_2a_is_not_downloaded(self):
 		self.ecom_sale()
 		self.compute()

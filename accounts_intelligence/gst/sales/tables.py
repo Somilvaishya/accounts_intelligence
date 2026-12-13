@@ -21,6 +21,16 @@ Table 14(a) (KEY_14A) also carries "operators": each e-commerce operator's own f
 filed as above; filed None before the return is filed with its figures), from India Compliance's per-operator rows (their
 ecommerce_gstin): gst/other/tdstcs.py compares them with each operator's GSTR-8 (T3). A record worked out before it was
 split this way has the entry without "operators": worked out again by the daily job (gstr1.due_for_compute).
+
+Table 14 as filed (P1-3, audit 2026-12-13): India Compliance's download of a filed GSTR-1 never fetches SUPECO (Table
+14), so its absence from the filed data says nothing. Each Table 14 entry (14(a), 14(b)) carries "filed_basis" and
+"note" (table14_basis):
+	documents  the filed data has the table's lines (our own SUPECO download, gst/pull.py), or the return's summary
+	           (RETSUM) shows the line nil: compared per operator
+	total      only the return's summary gives the line: compared as a total ("total only"), the operators' filed
+	           figures None
+	None       not known (never nil): filed, difference None, state na, the note says why; no S1 is raised from it
+A record worked out before the basis was kept is worked out again by the daily job.
 """
 
 import copy
@@ -28,7 +38,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import flt
+from frappe.utils import cint, flt
 
 from accounts_intelligence import gst
 
@@ -70,6 +80,17 @@ TABLES = (
 BY_KEY = {t[0]: t for t in TABLES}
 KEY_14A = "14-52"
 OPERATOR = "ecommerce_gstin"  # India Compliance's operator GSTIN on a Table 14 row (books and filed)
+TABLE_14 = {"14-52": "Liable to collect tax u/s 52(TCS)", "14-9-5": "Liable to pay tax u/s 9(5)"}  # key: subcategory
+DOCUMENTS, TOTAL = "documents", "total"  # how the filed Table 14 is known (table14_basis)
+NOT_DOWNLOADED = (
+	"Not known: Table 14 of the filed GSTR-1 is not downloaded (India Compliance does not fetch it for a filed return), "
+	"and the return's summary does not give this line. With \"Download GSTR-1 filed data\" on and a portal session, "
+	"the next pull fetches it."
+)
+TOTAL_ONLY = (
+	"Total only: the filed figure is the return's summary (RETSUM) total; the operator-wise lines are not downloaded, "
+	"so no operator is compared with the filed return."
+)
 
 
 def normalized(data) -> dict:
@@ -116,6 +137,36 @@ def figures(found: list[dict]) -> dict:
 	return result
 
 
+def summary_line(filed, subcategory) -> dict | None:
+	"""The filed return's summary (RETSUM, India Compliance's "summary": {description: line}) line of a subcategory."""
+	summary = (filed or {}).get("summary")
+	if isinstance(summary, list):  # a summary kept as rows
+		return next((r for r in summary if isinstance(r, dict) and r.get("description") == subcategory), None)
+	line = summary.get(subcategory) if isinstance(summary, dict) else None
+	return line if isinstance(line, dict) else None
+
+
+def table14_basis(filed, subcategory) -> str | None:
+	"""How a Table 14 line of the filed return is known (module docstring): DOCUMENTS, TOTAL or None (not known)."""
+	if filed is None:
+		return None
+	if subcategory in filed:
+		return DOCUMENTS
+	line = summary_line(filed, subcategory)
+	if line is None:
+		return None
+	if not cint(line.get("no_of_records")) and not any(abs(flt(line.get(f))) >= 0.005 for f in FIELDS.values()):
+		return DOCUMENTS  # the return's summary shows the line nil: nothing filed in it
+	return TOTAL
+
+
+def summary_figures(line: dict) -> dict:
+	"""{taxable, heads, count} of a summary line (count: its records)."""
+	result = {k: flt(line.get(f), 2) for k, f in FIELDS.items()}
+	result["count"] = cint(line.get("no_of_records"))
+	return result
+
+
 def compare(gstin: str, books, filed=None) -> list[dict]:
 	"""Every table entry either side has a document in (module docstring); filed None: not filed with figures."""
 	books_rows = normalized(copy.deepcopy(books))
@@ -123,21 +174,49 @@ def compare(gstin: str, books, filed=None) -> list[dict]:
 	tolerance = gst.tolerance()
 	out = []
 	for key, table, label, _subcategories, _split in TABLES:
+		basis = table14_basis(filed, TABLE_14[key]) if key in TABLE_14 else DOCUMENTS
+		known = filed_rows is not None and basis is not None  # filed, and the line is known
 		mine = documents(gstin, books_rows, key)
-		theirs = documents(gstin, filed_rows, key) if filed_rows is not None else []
-		if not mine and not theirs:
+		theirs = documents(gstin, filed_rows, key) if known and basis == DOCUMENTS else []
+		if not mine and not theirs and not (known and basis == TOTAL):
 			continue
 		entry = {"key": key, "table": table, "label": label, "books": figures(mine), "filed": None, "difference": None,
 				 "state": "na"}  # fmt: skip
-		if filed_rows is not None:
-			entry["filed"] = figures(theirs)
+		if known:
+			entry["filed"] = summary_figures(summary_line(filed, TABLE_14[key])) if basis == TOTAL else figures(theirs)
 			entry["difference"] = {k: flt(entry["filed"][k] - entry["books"][k], 2) for k in (*KEYS, "count")}
 			# amounts only: the filed return keeps B2C (Others) and Table 8 as summary rows, the books by invoice
 			off = any(abs(entry["difference"][k]) >= tolerance for k in KEYS)
 			entry["state"] = "differs" if off else "ties"
+		if key in TABLE_14:
+			entry["filed_basis"] = basis if filed_rows is not None else None
+			entry["note"] = None if filed_rows is None else {None: NOT_DOWNLOADED, TOTAL: TOTAL_ONLY}.get(basis)
 		if key == KEY_14A:
-			entry["operators"] = operators(mine, theirs if filed_rows is not None else None)
+			entry["operators"] = operators(mine, theirs if known and basis == DOCUMENTS else None)
 		out.append(entry)
+	return out
+
+
+def unknown_table14(filed) -> list[str]:
+	"""The Table 14 subcategories of a filed return not known operator by operator (basis not DOCUMENTS): left out of
+	India Compliance's document-by-document reconciliation (gstr1.compute), so a line never downloaded raises no S1."""
+	return [sub for sub in TABLE_14.values() if table14_basis(filed, sub) != DOCUMENTS]
+
+
+def total_only_rows(entries) -> list[dict]:
+	"""A differing row (gstr1's shape) for each Table 14 entry compared as a total only and differing: what S1 and the
+	period's Differs read, said to be a total."""
+	out = []
+	for e in entries or []:
+		if e.get("filed_basis") != TOTAL or e.get("state") != "differs":
+			continue
+		fields = [FIELDS[k].replace("_", " ").title() for k in KEYS if abs(e["difference"][k]) >= gst.tolerance()]
+		out.append({
+			"subcategory": TABLE_14[e["key"]], "key": f"Table {e['label'].split(' ')[0]}, total only", "document_number": None,
+			"document_date": None, "customer_gstin": None, "customer_name": None, "match_status": "Mismatch",
+			"differences": ", ".join(fields), "books": {k: e["books"][k] for k in KEYS},
+			"filed": {k: e["filed"][k] for k in KEYS}, "doctype": None, "name": None,
+		})  # fmt: skip
 	return out
 
 
@@ -175,6 +254,8 @@ def figure(ask) -> dict:
 	record = gstr1.load(ask.gstin, ask.period)
 	entry = next((e for e in (record or {}).get("tables") or [] if e["key"] == key), None)
 	stored = breakup._need((entry or {}).get(side), f"GSTR-1 {ask.period}: {BY_KEY[key][2]} ({side})")
+	if side == "filed" and entry.get("filed_basis") == TOTAL:
+		return _summary_figure(ask, key, stored, record)
 	if side == "books":
 		data = gstr1.books_data(ask.gstin, ask.period, gstr1.filing_preference(ask.gstin, ask.period))
 	else:
@@ -196,3 +277,25 @@ def figure(ask) -> dict:
 								  kind=breakup.DIFFERENCE))  # fmt: skip
 	label = "books" if side == "books" else "as filed"
 	return {"total": total, "rows": rows, "reconcile": lines, "title": f"GSTR-1: {BY_KEY[key][2]} — {label}"}
+
+
+def _summary_figure(ask, key, stored, record) -> dict:
+	"""The filed side of a Table 14 entry known as a total only: the return's summary line, as downloaded now."""
+	from accounts_intelligence.gst import breakup
+	from accounts_intelligence.gst.sales import gstr1
+
+	data = breakup._need(gstr1.attached_json(gstr1.log_name(ask.gstin, ask.period)),
+						 f"The filed GSTR-1 {ask.period} (India Compliance's download)")  # fmt: skip
+	line = summary_line(data, TABLE_14[key]) or {}
+	label = BY_KEY[key][2]
+	rows = [breakup.row("", f"GSTR-1 {ask.period} summary", None, {k: line.get(f) for k, f in FIELDS.items()},
+						f"{label}: total only, from the return's summary (RETSUM); the operator-wise lines are not "
+						"downloaded")]  # fmt: skip
+	total = {k: stored[k] for k in KEYS}
+	lines = []
+	moved = breakup.plus(total, breakup.total_of(rows), -1)
+	if any(abs(v) > breakup.tolerance_of(len(rows)) + 1e-9 for v in moved.values()):
+		lines.append(breakup.line(f"GSTR-1 summary as read on {breakup._moment(record.get('checked_on'))} less the "
+								  f"summary now: {breakup.NOT_EXPLAINED} (recompute the period)", moved,
+								  kind=breakup.DIFFERENCE))  # fmt: skip
+	return {"total": total, "rows": rows, "reconcile": lines, "title": f"GSTR-1: {label} — as filed, total only"}

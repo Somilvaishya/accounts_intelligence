@@ -371,7 +371,13 @@ def compute(gstin: str, period: str, save: bool = True, today=None) -> dict:
 	else:
 		filed_summary = summarize(filed, filing_from, True)
 		filed_totals = totals(filed_summary)
-		rows = _rows(reconcile(filed, books))
+		# P1-3: a Table 14 line not downloaded (India Compliance never fetches SUPECO for a filed return) is not
+		# reconciled operator by operator: it would read every operator as "Missing in GSTR-1"; one known as a total
+		# only differs as that total
+		unknown = tables.unknown_table14(filed)
+		rows = _rows(reconcile({k: v for k, v in filed.items() if k not in unknown},
+							   {k: v for k, v in books.items() if k not in unknown}))  # fmt: skip
+		rows += tables.total_only_rows(result["tables"])
 		counts = result["counts"]
 		for row in rows:
 			if row["match_status"] in COUNT_KEYS:
@@ -482,16 +488,19 @@ def _status_moved(record, log) -> bool:
 
 def due_for_compute(gstin: str) -> list[str]:
 	"""Periods to work out again: never computed, stale, filing status changed since, the latest two, and those whose
-	Table 14(a) was worked out before it was split per e-commerce operator (tables.py, for T3)."""
+	Table 14(a) was worked out before it was split per e-commerce operator (tables.py, for T3) or Table 14 before its
+	filed basis was kept (P1-3: a line never downloaded was read as nil)."""
 	from accounts_intelligence.gst.sales import tables
 
 	records = {
 		r.period: r
 		for r in frappe.db.sql(
 			f"""select period, status, stale, checked_on,
-				(tables like %(entry)s and tables not like %(split)s) as unsplit
+				((tables like %(entry)s and tables not like %(split)s)
+					or (tables like %(table14)s and tables not like %(basis)s)) as unsplit
 			from `tab{DOCTYPE}` where gstin = %(gstin)s and return_type = %(type)s""",
-			{"gstin": gstin, "type": RETURN_TYPE, "entry": f'%"{tables.KEY_14A}"%', "split": '%"operators"%'},
+			{"gstin": gstin, "type": RETURN_TYPE, "entry": f'%"{tables.KEY_14A}"%', "split": '%"operators"%',
+			 "table14": '%"14-%', "basis": '%"filed_basis"%'},
 			as_dict=True,
 		)
 	}
