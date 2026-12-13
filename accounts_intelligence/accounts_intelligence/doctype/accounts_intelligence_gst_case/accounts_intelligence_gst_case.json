@@ -9,12 +9,14 @@
   "title",
   "kind",
   "form",
+  "section",
   "reference_no",
   "gstin",
   "subject",
   "column_break_dates",
   "issued_on",
   "due_date",
+  "next_date",
   "period_from",
   "period_to",
   "status_section",
@@ -75,6 +77,14 @@
    "in_standard_filter": 1
   },
   {
+   "fieldname": "section",
+   "fieldtype": "Select",
+   "label": "Section",
+   "options": "\n73\n74\n76\n122-125\nOther",
+   "description": "The CGST Act section of the demand: tax paid under section 74 cannot be claimed as ITC (s.17(5)(i)).",
+   "in_standard_filter": 1
+  },
+  {
    "fieldname": "reference_no",
    "fieldtype": "Data",
    "label": "Reference No",
@@ -110,9 +120,16 @@
    "fieldname": "due_date",
    "fieldtype": "Date",
    "label": "Due Date",
-   "description": "Reply, hearing or payment due.",
+   "description": "Reply or payment due: a Pending case (or an order, while unpaid or open to appeal) is due by it.",
    "in_list_view": 1,
    "in_standard_filter": 1
+  },
+  {
+   "fieldname": "next_date",
+   "fieldtype": "Date",
+   "label": "Next Date",
+   "description": "Next hearing, reply or compliance date: a Replied, Hearing or Appeal case is due by it, not by the Due Date.",
+   "in_list_view": 1
   },
   {
    "fieldname": "period_from",
@@ -308,7 +325,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-13 12:00:00.000000",
+ "modified": "2026-12-13 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence GST Case",

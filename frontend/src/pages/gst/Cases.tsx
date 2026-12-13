@@ -27,12 +27,17 @@ const HEAD_WORD: [keyof CaseHeads, string][] = [["tax", "Tax"], ["interest", "In
 const perHead = (h: CaseHeads | null | undefined) => HEAD_WORD.filter(([k]) => h?.[k]).map(([k, w]) => `${w} ${rupees(h![k])}`).join(" · ");
 const totalOf = (h: CaseHeads | null | undefined) => h?.total ?? HEAD_WORD.reduce((t, [k]) => t + (h?.[k] ?? 0), 0);
 
-/** Days to the due date: the server's, else worked out from today. */
+/** The date the case is due by: the server's (a Replied, Hearing or Appeal case by its next date, never by a due date
+ * already replied to), else the due date. */
+const dueBy = (c: GstCase) => (c.due_by !== undefined ? c.due_by : c.due_date);
+
+/** Days to the date it is due by: the server's, else worked out from today. */
 function daysLeft(c: GstCase): number | null {
   if (c.days_left != null) return c.days_left;
-  if (!c.due_date) return null;
+  const when = dueBy(c);
+  if (!when) return null;
   const today = new Date(new Date().toISOString().slice(0, 10)).getTime();
-  return Math.round((new Date(c.due_date).getTime() - today) / 86_400_000);
+  return Math.round((new Date(when).getTime() - today) / 86_400_000);
 }
 
 const isOpen = (c: GstCase) => c.open ?? c.status !== "Closed";
@@ -165,15 +170,17 @@ function caseColumns(showGstin: boolean, place: (gstin: string) => string): Colu
     { key: "periods", label: "Periods", value: (c) => periodsOf(c), render: (c) => <span className="whitespace-nowrap">{periodsOf(c) || "—"}</span> },
     { key: "issued", label: "Issued / filed", value: (c) => c.issued_on, render: (c) => <span className="whitespace-nowrap">{c.issued_on ? date(c.issued_on) : "—"}</span> },
     {
-      key: "due", label: "Due", value: (c) => c.due_date, csv: (c) => c.due_date,
+      key: "due", label: "Due", value: (c) => dueBy(c) ?? c.due_date, csv: (c) => dueBy(c) ?? c.due_date,
       render: (c) => {
-        if (!c.due_date) return <span className="text-ink-3">—</span>;
+        const when = dueBy(c);
+        if (!when) return c.due_date ? <span className="whitespace-nowrap text-ink-3">{date(c.due_date)}</span> : <span className="text-ink-3">—</span>;
         const d = daysLeft(c);
         const open = isOpen(c);
         const tone = !open ? "text-ink-3" : d != null && d < 0 ? "text-rose-700 dark:text-rose-400" : d != null && d <= 7 ? "text-amber-700 dark:text-amber-400" : "text-ink-3";
         return (
           <div className="whitespace-nowrap">
-            <div>{date(c.due_date)}</div>
+            <div>{date(when)}</div>
+            {when !== c.due_date && c.next_date === when && <div className="text-[11px] text-ink-3">next date</div>}
             {open && d != null && (
               <div className={`text-xs font-medium ${tone}`}>{d < 0 ? `${count(-d)} ${d === -1 ? "day" : "days"} overdue` : d === 0 ? "due today" : `${count(d)} ${d === 1 ? "day" : "days"} left`}</div>
             )}

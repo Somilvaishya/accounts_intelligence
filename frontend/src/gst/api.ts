@@ -1896,6 +1896,13 @@ export interface GstCase {
   period_to?: string | null;
   issued_on?: string | null;
   due_date: string | null;
+  /** Next hearing, reply or compliance date: a Replied, Hearing or Appeal case is due by it. */
+  next_date?: string | null;
+  /** The date the case is due by (state, days_left): Pending its due date; an order its due date while unpaid or open
+   * to appeal; Replied / Hearing / Appeal its next date; closed none. */
+  due_by?: string | null;
+  /** CGST Act section of the demand: 73, 74, 76, 122-125, Other. */
+  section?: string | null;
   status: string;
   /** In favour, Against, Partly; null while open. */
   outcome?: string | null;

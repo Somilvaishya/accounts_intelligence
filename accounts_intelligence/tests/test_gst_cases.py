@@ -104,7 +104,8 @@ class TestList(CaseTest):
 	def setUp(self):
 		super().setUp()
 		self.overdue = case(reference_no="A1", due_date=add_days(self.today, -2), demand_tax=1000)
-		self.soon = case(reference_no="A2", due_date=add_days(self.today, 3), demand_penalty=500, status="Hearing")
+		self.soon = case(reference_no="A2", due_date=add_days(self.today, -30), next_date=add_days(self.today, 3),
+						 demand_penalty=500, status="Hearing")  # a hearing is due by its next date  # fmt: skip
 		self.later = case(reference_no="A3", due_date=add_days(self.today, 30), kind="Application", form="RFD-01",
 						  amount_applied=25000)  # fmt: skip
 		self.closed = case(reference_no="A4", due_date=add_days(self.today, -40), status="Closed", outcome="Against",
@@ -215,3 +216,98 @@ class TestDue(CaseTest):
 		answer = verdict.work_out(COMPANY_GSTIN)
 		self.assertEqual([ln["tone"] for ln in answer["lines"] if ln["kind"] == "cases"], ["red"])
 		self.assertFalse(answer["in_order"])
+
+
+class TestDueDates(CaseTest):
+	"""Round 6 fix: only a Pending case (and one with an order received, while the demand is unpaid or the appeal window
+	open) is due by its due date; a Replied, Hearing or Appeal case is due by its next date (next hearing, reply or
+	compliance date); a closed one never."""
+
+	def state(self, **kwargs):
+		doc = case(**kwargs)
+		return next(r for r in cases.listed()["rows"] if r["name"] == doc.name)
+
+	def test_replied_hearing_and_appeal_are_due_by_the_next_date(self):
+		past = add_days(self.today, -10)
+		for status in ("Replied", "Hearing", "Appeal"):
+			row = self.state(reference_no=f"{status}-1", status=status, due_date=past)
+			self.assertEqual((row["state"], row["tone"], row["due_by"]), ("open", None, None), status)
+			row = self.state(reference_no=f"{status}-2", status=status, due_date=past, next_date=add_days(self.today, 2))
+			self.assertEqual((row["state"], row["due_by"]), ("due_soon", str(add_days(self.today, 2))), status)
+			row = self.state(reference_no=f"{status}-3", status=status, next_date=add_days(self.today, -1))
+			self.assertEqual((row["state"], row["tone"], row["days_left"]), ("overdue", "red", -1), status)
+
+	def test_pending_is_due_by_the_due_date(self):
+		row = self.state(due_date=add_days(self.today, -1), next_date=add_days(self.today, 30))
+		self.assertEqual((row["state"], row["due_by"]), ("overdue", str(add_days(self.today, -1))))
+
+	def test_an_order_is_due_while_unpaid_or_appealable(self):
+		past = add_days(self.today, -5)
+		unpaid = self.state(reference_no="O1", kind="Order", form="DRC-07", status="Order received", due_date=past,
+							issued_on=add_days(self.today, -200), demand_tax=1000)  # fmt: skip
+		self.assertEqual(unpaid["state"], "overdue")
+		appealable = self.state(reference_no="O2", kind="Order", form="DRC-07", status="Order received", due_date=past,
+								issued_on=add_days(self.today, -30))  # fmt: skip
+		self.assertEqual(appealable["state"], "overdue")  # three months to appeal (s.107(1)) not over
+		settled = self.state(reference_no="O3", kind="Order", form="DRC-07", status="Order received", due_date=past,
+							 issued_on=add_days(self.today, -200), demand_tax=1000, tax_treatment="Expense",
+							 payments=[{"head": "Tax", "amount": 1000, "paid_on": self.today, "paid_from": "Cash ledger"}])  # fmt: skip
+		self.assertEqual((settled["state"], settled["due_by"]), ("open", None))
+
+	def test_closed_is_never_due(self):
+		row = self.state(status="Closed", due_date=add_days(self.today, -3), next_date=add_days(self.today, -1))
+		self.assertEqual((row["state"], row["tone"]), ("closed", None))
+		self.assertEqual(cases.due([COMPANY_GSTIN]), [])
+
+	def test_calendar_needs_you_and_verdict_follow_the_next_date(self):
+		heard = case(reference_no="H1", status="Hearing", due_date=add_days(self.today, -20))  # no next date: not due
+		self.assertFalse([n for n in home.home(COMPANY_GSTIN)["needs_you"] if n["key"] == "cases"])
+		self.assertFalse([ln for ln in verdict.work_out(COMPANY_GSTIN)["lines"] if ln["kind"] == "cases"])
+		with patch.object(calendar, "_monthly", return_value=[]), patch.object(calendar, "_quarterly", return_value=[]), \
+			patch.object(calendar, "_itc04", return_value=NA_ITEM), patch.object(calendar, "_yearly", return_value=[]):  # fmt: skip
+			self.assertFalse([i for i in calendar.calendar(COMPANY_GSTIN)["items"] if i["cycle"] == "notices"])
+			frappe.db.set_value(cases.DOCTYPE, heard.name, "next_date", add_days(self.today, 4))
+			[item] = [i for i in calendar.calendar(COMPANY_GSTIN)["items"] if i["cycle"] == "notices"]
+		self.assertEqual((item["state"], item["due_date"]), ("due", str(add_days(self.today, 4))))
+		[need] = [n for n in home.home(COMPANY_GSTIN)["needs_you"] if n["key"] == "cases"]
+		self.assertEqual(need["tone"], "amber")
+		self.assertIn(getdate(add_days(self.today, 4)).strftime("%d %b %Y"), need["detail"])
+
+
+class TestPaymentsAndTreatment(CaseTest):
+	"""Round 6 fix: only tax may be paid from the electronic credit ledger (s.49(4)); tax paid from it, or on a demand
+	under section 74, cannot be claimed as ITC (s.17(5)(i)); claiming it on a section 73 demand is warned of."""
+
+	def pay(self, head, paid_from="Cash ledger", amount=100):
+		return {"head": head, "amount": amount, "paid_on": self.today, "paid_from": paid_from}
+
+	def test_only_tax_may_be_paid_from_the_credit_ledger(self):
+		for head in ("Interest", "Penalty", "Late fee", "Other"):
+			with self.assertRaises(frappe.ValidationError) as caught:
+				case(reference_no=head, payments=[self.pay(head, "Credit ledger")])
+			self.assertIn("49(4)", str(caught.exception))
+		doc = case(reference_no="T1", tax_treatment="Expense", payments=[self.pay("Tax", "Credit ledger")])
+		self.assertEqual(doc.paid_tax, 100)
+
+	def test_tax_paid_from_the_credit_ledger_is_not_claimable(self):
+		with self.assertRaises(frappe.ValidationError) as caught:
+			case(tax_treatment="Claimable as ITC", payments=[self.pay("Tax", "Cash ledger"), self.pay("Tax", "Credit ledger")])
+		self.assertIn("credit ledger", str(caught.exception))
+
+	def test_section_74_tax_is_not_claimable(self):
+		self.assertIn("74", cases.options()["section"])
+		with self.assertRaises(frappe.ValidationError) as caught:
+			case(section="74", tax_treatment="Claimable as ITC", payments=[self.pay("Tax")])
+		self.assertIn("17(5)(i)", str(caught.exception))
+		self.assertEqual(case(reference_no="S74", section="74", tax_treatment="Expense", payments=[self.pay("Tax")]).section, "74")
+
+	def test_claimable_under_section_73_is_warned_not_blocked(self):
+		frappe.clear_messages()
+		doc = case(section="73", tax_treatment="Claimable as ITC", payments=[self.pay("Tax")])
+		self.assertEqual(doc.tax_treatment, "Claimable as ITC")
+		self.assertTrue(any("section 73" in str(m).lower() for m in frappe.get_message_log()))
+
+	def test_case_save_takes_the_section_and_next_date(self):
+		row = api.case_save({"kind": "Notice", "form": "DRC-01", "reference_no": "N-73", "gstin": COMPANY_GSTIN,
+							 "section": "73", "status": "Hearing", "next_date": str(add_days(self.today, 6))})  # fmt: skip
+		self.assertEqual((row["section"], row["next_date"], row["state"]), ("73", str(add_days(self.today, 6)), "due_soon"))

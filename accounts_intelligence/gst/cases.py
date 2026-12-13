@@ -4,15 +4,25 @@ interest, penalty, late fee) and what was paid against it (payments: date, head,
 / challan reference, the Journal Entry or Payment Entry that booked it), whether the tax paid is claimable as ITC or
 an expense, notes and Frappe's own attachments. A case is open until its status is Closed.
 
-Where a case stands (state): overdue (open, its due date past: red), due_soon (open, due within DUE_DAYS: amber), open
-(due later or no due date), closed (never on any list of things to do). Open cases with a due date are on the
+The date a case is due by (due_by, round 6 fix): a Pending case's due date; an order received, its due date while
+the demand is unpaid or the appeal window is open (three months from the order, s.107(1); open when the order's date
+is not recorded); a Replied, Hearing or Appeal case, its next date (next hearing, reply or compliance date — never
+its original due date, which has passed once it is replied to); a closed case, none.
+
+Where a case stands (state): overdue (open, due_by past: red), due_soon (open, due within DUE_DAYS: amber), open (due
+later or not due by any date), closed (never on any list of things to do). Open cases with a due_by are on the
 compliance calendar (cycle "notices"); overdue and due-soon ones are a line in Needs you and in the verdict.
+
+Payments (s.49(4)): only tax may be paid from the electronic credit ledger — interest, penalty, late fee and other
+amounts are refused there. Tax paid is claimable as ITC or an expense: claimable is refused when any of the tax was
+paid from the credit ledger (credit used once is not claimed again) or the demand is under section 74 (fraud,
+wilful misstatement or suppression: s.17(5)(i)); chosen on a section 73 demand it is warned of, not refused.
 Nothing here works anything out of the books: a case is what the accountant recorded.
 """
 
 import frappe
 from frappe import _
-from frappe.utils import flt, getdate
+from frappe.utils import add_months, flt, getdate
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import periods
@@ -23,7 +33,12 @@ ROUTE = "/app/accounts-intelligence-gst-case"
 DUE_DAYS = 7
 KINDS = ("Notice", "Order", "Application")
 STATUSES = ("Pending", "Replied", "Hearing", "Order received", "Closed", "Appeal")
-CLOSED = "Closed"
+CLOSED, PENDING, ORDER_RECEIVED = "Closed", "Pending", "Order received"
+BY_NEXT_DATE = ("Replied", "Hearing", "Appeal")  # due by the next hearing / reply / compliance date
+APPEAL_MONTHS = 3  # s.107(1): an appeal within three months of the order's communication
+SECTIONS = ("73", "74", "76", "122-125", "Other")
+CLAIMABLE = "Claimable as ITC"
+CREDIT_LEDGER = "Credit ledger"
 OUTCOMES = ("In favour", "Against", "Partly")
 TREATMENTS = ("Claimable as ITC", "Expense")
 # demand / paid heads: (key, the payment row's head)
@@ -31,9 +46,9 @@ HEADS = (("tax", "Tax"), ("interest", "Interest"), ("penalty", "Penalty"), ("lat
 OVERDUE, DUE_SOON, OPEN, STATE_CLOSED = "overdue", "due_soon", "open", "closed"
 STATE_ORDER = {OVERDUE: 0, DUE_SOON: 1, OPEN: 2, STATE_CLOSED: 3}
 # what api.case_save may set
-FIELDS = ("kind", "form", "reference_no", "gstin", "subject", "issued_on", "due_date", "period_from", "period_to",
-		  "status", "outcome", "closed_on", "authority", "demand_tax", "demand_interest", "demand_penalty",
-		  "demand_late_fee", "amount_applied", "amount_granted", "tax_treatment", "notes")  # fmt: skip
+FIELDS = ("kind", "form", "section", "reference_no", "gstin", "subject", "issued_on", "due_date", "next_date",
+		  "period_from", "period_to", "status", "outcome", "closed_on", "authority", "demand_tax", "demand_interest",
+		  "demand_penalty", "demand_late_fee", "amount_applied", "amount_granted", "tax_treatment", "notes")  # fmt: skip
 PAYMENT_FIELDS = ("paid_on", "head", "amount", "paid_from", "reference", "journal_entry", "payment_entry")
 
 
@@ -43,8 +58,8 @@ def _options(fieldname: str, doctype: str = DOCTYPE) -> list[str]:
 
 def options() -> dict:
 	"""The choices of each select, as the form has them (a page's dialog offers the same)."""
-	return {"kind": _options("kind"), "form": _options("form"), "status": _options("status"),
-			"outcome": _options("outcome"), "tax_treatment": _options("tax_treatment"),
+	return {"kind": _options("kind"), "form": _options("form"), "section": _options("section"),
+			"status": _options("status"), "outcome": _options("outcome"), "tax_treatment": _options("tax_treatment"),
 			"head": _options("head", PAYMENT), "paid_from": _options("paid_from", PAYMENT)}  # fmt: skip
 
 
@@ -52,8 +67,10 @@ def options() -> dict:
 
 
 def validate(doc):
-	"""The case's GSTIN is the company's, its periods MMYYYY in order, amounts not negative; demand and paid totalled
-	per head; tax paid needs its treatment; a closed case is dated."""
+	"""The case's GSTIN is the company's, its periods MMYYYY in order, amounts not negative; only tax paid from the
+	credit ledger (s.49(4)); demand and paid totalled per head; tax paid needs its treatment, claimable only when none
+	of it was paid from the credit ledger and the demand is not under section 74 (warned of under section 73); a closed
+	case is dated."""
 	doc.gstin = (doc.gstin or "").strip().upper()
 	if not gst.is_own_gstin(doc.gstin):
 		frappe.throw(_("{0} is not a GSTIN of this company.").format(doc.gstin or "''"))
@@ -74,9 +91,19 @@ def validate(doc):
 			frappe.throw(_("{0} cannot be negative.").format(doc.meta.get_label(field)))
 	paid = dict.fromkeys((key for key, _head in HEADS), 0.0)
 	heads = {head: key for key, head in HEADS}
+	from_credit = 0.0
 	for row in doc.get("payments") or []:
 		if flt(row.amount) <= 0:
 			frappe.throw(_("Row {0}: a payment's amount must be more than zero.").format(row.idx))
+		if row.paid_from == CREDIT_LEDGER and row.head != "Tax":
+			frappe.throw(
+				_(
+					"Row {0}: {1} cannot be paid from the electronic credit ledger — only tax can (s.49(4) of the "
+					"CGST Act); pay it from the cash ledger."
+				).format(row.idx, (row.head or "").lower() or _("this amount"))
+			)
+		if row.head == "Tax" and row.paid_from == CREDIT_LEDGER:
+			from_credit += flt(row.amount)
 		if row.head in heads:
 			paid[heads[row.head]] += flt(row.amount)
 	doc.demand_total = flt(sum(flt(doc.get(f"demand_{key}")) for key, _head in HEADS), 2)
@@ -85,6 +112,33 @@ def validate(doc):
 	doc.paid_total = flt(sum(flt(r.amount) for r in doc.get("payments") or []), 2)
 	if doc.paid_tax > 0 and doc.tax_treatment not in TREATMENTS:
 		frappe.throw(_("Tax is paid on this case: record whether it is claimable as ITC or an expense."))
+	doc.section = doc.section or None
+	if doc.tax_treatment == CLAIMABLE:
+		if from_credit:
+			frappe.throw(
+				_(
+					"{0} of the tax was paid from the electronic credit ledger: credit used once cannot be claimed as "
+					"ITC again. Choose Expense, or record the tax paid in cash on a case of its own."
+				).format(gst.money(from_credit))
+			)
+		if doc.section == "74":
+			frappe.throw(
+				_(
+					"Tax paid on a demand under section 74 (fraud, wilful misstatement or suppression) cannot be claimed "
+					"as ITC: section 17(5)(i). Choose Expense."
+				)
+			)
+		if doc.section == "73" and (doc.is_new() or doc.has_value_changed("tax_treatment")
+									or doc.has_value_changed("section")):  # fmt: skip
+			frappe.msgprint(
+				_(
+					"Section 73 demand marked claimable as ITC: tax paid on a demand is claimable only where you could "
+					"have claimed it in the first place (e.g. tax under reverse charge), with an invoice or challan and "
+					"within the time limit of section 16(4). Check before claiming it."
+				),
+				title=_("Claimable as ITC"),
+				indicator="orange",
+			)
 	if doc.status == CLOSED and not doc.closed_on:
 		doc.closed_on = getdate()
 	doc.title = " ".join(p for p in (doc.form, doc.kind.lower() if doc.kind else None, doc.reference_no) if p)
@@ -93,11 +147,26 @@ def validate(doc):
 # ── the list ────────────────────────────────────────────────────────────────
 
 
-def state_of(status, due_date, today) -> tuple[str, int | None]:
-	"""(state, days left to the due date: negative once past)."""
-	days = (getdate(due_date) - today).days if due_date else None
+def due_by(status, due_date, next_date, issued_on, outstanding, today):
+	"""The date the case is due by (module docstring), or None: a Pending case's due date; an order received, its due
+	date while the demand is unpaid or the appeal window is open; Replied / Hearing / Appeal, the next date; Closed,
+	none."""
 	if status == CLOSED:
-		return STATE_CLOSED, days
+		return None
+	if status in BY_NEXT_DATE:
+		return getdate(next_date) if next_date else None
+	if status == ORDER_RECEIVED:
+		appealable = not issued_on or today <= getdate(add_months(getdate(issued_on), APPEAL_MONTHS))
+		if flt(outstanding) <= 0 and not appealable:
+			return None
+	return getdate(due_date) if due_date else None
+
+
+def state_of(status, when, today) -> tuple[str, int | None]:
+	"""(state, days left to when — the date the case is due by, due_by —: negative once past)."""
+	days = (getdate(when) - today).days if when else None
+	if status == CLOSED:
+		return STATE_CLOSED, None
 	if days is None:
 		return OPEN, None
 	if days < 0:
@@ -130,16 +199,19 @@ def _payments(names) -> dict:
 
 
 def _row(d, today, payments, attachments) -> dict:
-	state, days = state_of(d.status, d.due_date, today)
 	demand = {key: flt(d.get(f"demand_{key}"), 2) for key, _head in HEADS}
 	paid = {key: flt(d.get(f"paid_{key}"), 2) for key, _head in HEADS}
 	demand["total"], paid["total"] = flt(d.demand_total, 2), flt(d.paid_total, 2)
+	when = due_by(d.status, d.due_date, d.get("next_date"), d.issued_on, demand["total"] - paid["total"], today)
+	state, days = state_of(d.status, when, today)
 	return {
-		"name": d.name, "kind": d.kind, "form": d.form, "reference_no": d.reference_no, "gstin": d.gstin,
-		"subject": d.subject, "period_from": d.period_from, "period_to": d.period_to,
-		"issued_on": str(d.issued_on) if d.issued_on else None, "due_date": str(d.due_date) if d.due_date else None,
-		"status": d.status, "outcome": d.outcome or None, "closed_on": str(d.closed_on) if d.closed_on else None,
-		"authority": d.authority, "demand": demand, "paid": paid,
+		"name": d.name, "kind": d.kind, "form": d.form, "section": d.get("section") or None,
+		"reference_no": d.reference_no, "gstin": d.gstin, "subject": d.subject, "period_from": d.period_from,
+		"period_to": d.period_to, "issued_on": str(d.issued_on) if d.issued_on else None,
+		"due_date": str(d.due_date) if d.due_date else None,
+		"next_date": str(d.get("next_date")) if d.get("next_date") else None,
+		"due_by": str(when) if when else None, "status": d.status, "outcome": d.outcome or None,
+		"closed_on": str(d.closed_on) if d.closed_on else None, "authority": d.authority, "demand": demand, "paid": paid,
 		"outstanding": flt(max(demand["total"] - paid["total"], 0), 2) if state != STATE_CLOSED else 0.0,
 		"amount_applied": flt(d.amount_applied, 2), "amount_granted": flt(d.amount_granted, 2),
 		"tax_treatment": d.tax_treatment or None, "notes": d.notes, "payments": payments.get(d.name, []),
@@ -149,8 +221,8 @@ def _row(d, today, payments, attachments) -> dict:
 
 
 def rows_of(gstins, kind=None, status=None, today=None) -> list[dict]:
-	"""The cases of the GSTINs, most urgent first (overdue, due soon, open by due date, closed). status: a status, or
-	"open" (every status but Closed)."""
+	"""The cases of the GSTINs, most urgent first (overdue, due soon, open by the date due, closed). status: a status,
+	or "open" (every status but Closed)."""
 	today = getdate(today) if today else periods.today()
 	if not gstins or not frappe.db.table_exists(DOCTYPE):  # a site not migrated yet has no cases
 		return []
@@ -170,7 +242,7 @@ def rows_of(gstins, kind=None, status=None, today=None) -> list[dict]:
 	names = [d.name for d in found]
 	payments, attachments = _payments(names), _attachments(names)
 	rows = [_row(d, today, payments, attachments) for d in found]
-	rows.sort(key=lambda r: (STATE_ORDER[r["state"]], r["due_date"] or "9999", r["issued_on"] or "", r["name"]))
+	rows.sort(key=lambda r: (STATE_ORDER[r["state"]], r["due_by"] or "9999", r["issued_on"] or "", r["name"]))
 	return rows
 
 
@@ -215,7 +287,7 @@ def _noun(rows) -> tuple[str, str]:
 
 def _named(r) -> str:
 	what = " ".join(p for p in (r["form"], r["reference_no"]) if p)
-	when = getdate(r["due_date"]).strftime("%d %b %Y")
+	when = getdate(r["due_by"]).strftime("%d %b %Y")
 	return f"{what} of {r['gstin']}: " + (f"{-r['days_left']} days past {when}" if r["days_left"] < 0 else f"due {when}")
 
 
@@ -240,13 +312,22 @@ def link(gstin=None) -> dict:
 # ── the compliance calendar ─────────────────────────────────────────────────
 
 
+NEXT_STEP = {
+	PENDING: "Reply or pay by the due date; then update its status.",
+	"Replied": "The next date of the reply: attend or answer by it; then update its status.",
+	"Hearing": "Attend the hearing on its next date; then update its status.",
+	ORDER_RECEIVED: "Pay the demand, or appeal within three months of the order (s.107); then update its status.",
+	"Appeal": "The appeal's next date: attend or answer by it; then update its status.",
+}
+
+
 def calendar_items(gstin: str, today) -> list[dict]:
-	"""Each open case of the GSTIN with a due date: overdue once past, else due (cycle "notices")."""
+	"""Each open case of the GSTIN due by a date (due_by): overdue once past, else due (cycle "notices")."""
 	from accounts_intelligence.gst import calendar
 
 	out = []
 	for r in rows_of([gstin], status="open", today=today):
-		if not r["due_date"]:
+		if not r["due_by"]:
 			continue
 		period = None
 		if r["period_from"]:
@@ -257,8 +338,8 @@ def calendar_items(gstin: str, today) -> list[dict]:
 		if r["demand"]["total"]:
 			detail = (detail + ". " if detail else "") + f"Demand {gst.money(r['demand']['total'])}, paid {gst.money(r['paid']['total'])}."
 		out.append(calendar._item(f"case.{r['name']}", "notices", gstin, f"{what}: {r['status'].lower()}, due",
-								  period, getdate(r["due_date"]), calendar.OVERDUE if r["state"] == OVERDUE else calendar.DUE,
-								  1, detail or "Reply, attend the hearing or pay by the due date; then update its status.",
+								  period, getdate(r["due_by"]), calendar.OVERDUE if r["state"] == OVERDUE else calendar.DUE,
+								  1, detail or NEXT_STEP.get(r["status"], NEXT_STEP[PENDING]),
 								  {"page": "cases", "params": {"gstin": gstin, "case": r["name"]}}, "cases"))  # fmt: skip
 	return out
 
