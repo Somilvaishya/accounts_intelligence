@@ -152,7 +152,7 @@ def rows_of(gstins, kind=None, status=None, today=None) -> list[dict]:
 	"""The cases of the GSTINs, most urgent first (overdue, due soon, open by due date, closed). status: a status, or
 	"open" (every status but Closed)."""
 	today = getdate(today) if today else periods.today()
-	if not gstins:
+	if not gstins or not frappe.db.table_exists(DOCTYPE):  # a site not migrated yet has no cases
 		return []
 	filters = {"gstin": ["in", list(gstins)]}
 	if kind:
