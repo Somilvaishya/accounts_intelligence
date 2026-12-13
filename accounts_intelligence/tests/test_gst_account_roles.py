@@ -175,7 +175,7 @@ class TestSuggest(RolesCase):
 		expect = {
 			"ecl": (account_roles.CREDIT_LEDGER, "IGST"), "ecal": (account_roles.CASH_LEDGER, "CGST"),
 			"unclaim": (account_roles.UNCLAIMED, "SGST"), "payable": (account_roles.TAX_PAYABLE, "CGST"),
-			"payable_i": (account_roles.TAX_PAYABLE, "IGST"), "payable_i_dup": (account_roles.TAX_PAYABLE, "IGST"),
+			"payable_i": (account_roles.TAX_PAYABLE, "IGST"),
 			"negative": (account_roles.NEGATIVE_LIABILITY, "All"), "ercm": (account_roles.RCM_STATEMENT, "IGST"),
 			"penalty": (account_roles.PENALTY, "All"),
 		}  # fmt: skip
@@ -189,6 +189,10 @@ class TestSuggest(RolesCase):
 		self.assertEqual({r["gstin"] for r in self.find(found, chart["interest"], role=account_roles.INTEREST)}, own)
 		self.assertEqual({r["gstin"] for r in self.find(found, chart["internal"], role=account_roles.INTERNAL)}, own)
 		self.assertEqual({r["gstin"] for r in self.find(found, chart["suspense"], role=account_roles.SUSPENSE)}, own)
+		# a duplicate of another account of the same registration's ledger is to be merged, not mapped: it is listed as
+		# redundant only, never as a row to map
+		self.assertEqual(self.find(found, chart["payable_i_dup"]), [])
+		self.assertIn(chart["payable_i_dup"], {r["account"] for r in found["redundant"]})
 		# nothing written
 		self.assertEqual(account_roles.rows(), [])
 
@@ -256,7 +260,19 @@ class TestApply(RolesCase):
 		stored = {(r.gstin, r.role, r.tax_head, r.account) for r in account_roles.rows()}
 		self.assertIn((KA_GSTIN, account_roles.CREDIT_LEDGER, "IGST", chart["ecl"]), stored)
 		self.assertFalse(any(r[3] == chart["gujarat"] for r in stored))  # not placed: not written
+		self.assertFalse(any(r[3] == chart["payable_i_dup"] for r in stored))  # flagged a duplicate: not written
 		self.assertEqual(account_roles.apply_suggestion()["added"], 0)
+
+	def test_rows_of_accounts_the_suggestion_flags_redundant_are_not_written(self):
+		"""A client that sends the duplicate's row anyway (an older page, a hand-made call): skipped, and said so."""
+		chart = kg_chart()
+		dup = {"gstin": KA_GSTIN, "role": account_roles.TAX_PAYABLE, "tax_head": "IGST", "account": chart["payable_i_dup"]}
+		kept = {**dup, "account": chart["payable_i"]}
+		result = account_roles.apply_suggestion([dup, kept])
+		self.assertEqual(result["added"], 1)
+		self.assertEqual([r.account for r in account_roles.rows()], [chart["payable_i"]])
+		self.assertEqual([r["account"] for r in result["skipped"]], [chart["payable_i_dup"]])
+		self.assertIn("duplicate", result["skipped"][0]["why"].lower())
 
 	def test_apply_chosen_rows(self):
 		import json
@@ -277,6 +293,7 @@ class TestApply(RolesCase):
 		clerk = _user("ai-gst-clerk@example.com", ["Accounts User"])
 		nobody = _user("ai-gst-nobody@example.com", ["Blogger"])
 		manager = _user("ai-gst-manager@example.com", ["Accounts Manager"])
+		ai_manager = _user("ai-gst-ai-manager@example.com", ["Accounts Intelligence Manager"])
 		frappe.set_user(clerk)
 		self.assertIn("rows", account_roles.suggest())
 		self.assertRaises(frappe.PermissionError, account_roles.apply_suggestion)
@@ -284,5 +301,10 @@ class TestApply(RolesCase):
 			account_roles.suggest("_Test Company")
 		frappe.set_user(nobody)
 		self.assertRaises(frappe.PermissionError, account_roles.suggest)
+		# the rows are the settings' own: whoever may write Accounts Intelligence Settings (System Manager, Accounts
+		# Intelligence Manager) maps them, and no one else — an Accounts Manager cannot change what drives the JE lock
 		frappe.set_user(manager)
+		self.assertRaises(frappe.PermissionError, account_roles.apply_suggestion)
+		self.assertEqual(account_roles.rows(), [])
+		frappe.set_user(ai_manager)
 		self.assertGreater(account_roles.apply_suggestion()["added"], 0)

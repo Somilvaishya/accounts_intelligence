@@ -32,8 +32,11 @@ the GSTIN besides India Compliance's Input accounts, P1-4), payable_accounts(gst
 suggest (GET) proposes rows from the account names (propose: role words, head words, and the state, state code or city
 of the company's addresses for the GSTIN; with one GSTIN every account is its), lists what it cannot place, what looks
 redundant or legacy (advice: move the balance, then disable; never delete) and accounts under the wrong root type; it
-writes nothing. apply_suggestion (POST) writes chosen rows (or every suggested one not mapped yet) into the table, under
-the same rules. The settings form has a "Suggest GST account roles" button for both.
+writes nothing; an account it lists as redundant (a duplicate included) is never one of its rows. apply_suggestion
+(POST) writes chosen rows (or every suggested one not mapped yet) into the table, under the same rules, never a row of
+an account the suggestion lists as redundant, and only for whoever may write the settings (their doctype's write
+permission: System Manager, Accounts Intelligence Manager). The settings form has a "Suggest GST account roles" button
+for both.
 """
 
 import re
@@ -440,7 +443,8 @@ def propose(company: str | None = None) -> dict:
 								"mapped": key in exact, "mapped_as": None if key in exact else mapped_as.get(name),
 								"gl_entries": entries, "balance": balance})  # fmt: skip
 
-	# two accounts for one registration's ledger: keep the busier, merge the other
+	# two accounts for one registration's ledger: keep the busier, merge the other (listed as redundant only: a row
+	# the suggestion would map is never one of an account it says to merge and disable)
 	groups = {}
 	for row in suggestions:
 		if row["role"] in BALANCE:
@@ -451,6 +455,7 @@ def propose(company: str | None = None) -> dict:
 			for row in group[1:]:
 				flag(row["account"], f"A duplicate of {group[0]['account']} ({row['role']}, {row['tax_head']} of "
 									 f"{row['gstin']}).", MOVE.format(group[0]["account"]))  # fmt: skip
+	suggestions = [row for row in suggestions if row["account"] not in redundant]
 
 	classification, seen = [], set()
 	for row in suggestions:
@@ -515,26 +520,32 @@ def apply_suggestion(rows: str | list | None = None) -> dict:
 
 	rows: a list (or its JSON) of {gstin, role, tax_head, account}, as suggest returns them; empty: every row suggest
 	proposes whose account is not mapped yet (accounts it cannot place are left for a person). Rows already in the
-	table are skipped; the table's rules apply (one role and one head per account, a GSTIN of the company, the heads a
-	role allows) and a row that breaks one refuses the whole write. Nothing else in the settings changes. Returns
-	{added, rows}. Roles: Accounts Manager, System Manager.
+	table are skipped, and so are rows of an account the suggestion lists as redundant (legacy, a duplicate...: move
+	its balance, then disable it), returned in skipped [{account, why}]; the table's rules apply (one role and one head
+	per account, a GSTIN of the company, the heads a role allows) and a row that breaks one refuses the whole write.
+	Nothing else in the settings changes. Returns {added, rows, skipped}. Roles: whoever may write Accounts
+	Intelligence Settings (System Manager, Accounts Intelligence Manager): the rows are the settings' own.
 	"""
-	from accounts_intelligence.gst.api import ACT_ROLES, require
-
-	require(ACT_ROLES)
+	# exactly the settings' own write permission: these rows drive the JE lock and the role checks (L5, L8-L11, 9C)
+	frappe.has_permission(gst.SETTINGS, "write", throw=True)
 	_company(None)
 	if isinstance(rows, str):
 		rows = frappe.parse_json(rows) if rows.strip() else None
+	suggestion = propose()
 	if rows is None:
-		rows = [r for r in propose()["rows"] if not r["mapped"] and not r["mapped_as"]]
+		rows = [r for r in suggestion["rows"] if not r["mapped"] and not r["mapped_as"]]
 	if not isinstance(rows, list):
 		frappe.throw(_("rows must be a list of {gstin, role, tax_head, account}."))
-	wanted = []
+	redundant = {r["account"]: r["why"] for r in suggestion["redundant"]}
+	wanted, skipped = [], {}
 	for row in rows:
 		if not isinstance(row, dict) or not all(row.get(k) for k in ("gstin", "role", "tax_head", "account")):
 			frappe.throw(_("Each row needs gstin, role, tax_head and account."))
-		wanted.append({k: row[k].strip() if isinstance(row[k], str) else row[k]
-					   for k in ("gstin", "role", "tax_head", "account")})  # fmt: skip
+		row = {k: row[k].strip() if isinstance(row[k], str) else row[k] for k in ("gstin", "role", "tax_head", "account")}
+		if row["account"] in redundant:
+			skipped.setdefault(row["account"], {"account": row["account"], "why": redundant[row["account"]]})
+			continue
+		wanted.append(row)
 	table = [dict(r) for r in _table()]
 	have = {(r["gstin"], r["role"], r["tax_head"], r["account"]) for r in table}
 	added = []
@@ -545,7 +556,7 @@ def apply_suggestion(rows: str | list | None = None) -> dict:
 			have.add(key)
 			added.append(row)
 	if not added:
-		return {"added": 0, "rows": []}
+		return {"added": 0, "rows": [], "skipped": list(skipped.values())}
 	# the table's rules on the whole table as it will be; the rest of the settings is not touched (a full save would
 	# also re-check the site's connection fields, which have nothing to do with these rows)
 	validate([*table, *added], gst.site_company())
@@ -561,4 +572,4 @@ def apply_suggestion(rows: str | list | None = None) -> dict:
 	from accounts_intelligence.gst import cache
 
 	cache.on_settings_change()
-	return {"added": len(added), "rows": added}
+	return {"added": len(added), "rows": added, "skipped": list(skipped.values())}
