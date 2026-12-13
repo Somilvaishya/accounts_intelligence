@@ -7,8 +7,12 @@ typed by hand (manual), which working the year out again leaves alone. Totals an
 out from them on every read: plain arithmetic on what is stored.
 
 The stored tables carry the SHAPE they were worked out at. A year of an older shape was worked out by code since
-corrected: every migrate works it out again (after_migrate), the daily job too if that failed, and until then a read
-says so (not complete, "missing" names it).
+corrected: a migrate queues one job (after_migrate: nothing is worked out inside bench migrate) that works out again
+each such year the daily job works out (years_due: the current year, and the one before until its GSTR-9 due date), the
+daily job too if that failed. A year past its due date is never worked out again on its own: it keeps what it was
+worked out from (today's books are not what was filed), and Recompute works it out when asked. Until worked out again a
+read says so (not complete, "missing" names it) and none of its checks is made from the old code's figures (each "not
+known", saying why).
 """
 
 import json
@@ -40,6 +44,13 @@ NEVER = "The year is not worked out yet: Recompute works it out from the returns
 SHAPE = 3
 OUTDATED = ("The year was worked out before a correction (GSTR-3B 6.1's credit used in Table 9; section 17(5) reversal "
 			"journal entries in 7E) and is being worked out again: Recompute works it out now.")  # fmt: skip
+OUTDATED_KEPT = ("The year was worked out before a correction (GSTR-3B 6.1's credit used in Table 9; section 17(5) "
+				 "reversal journal entries in 7E). Its GSTR-9 due date has passed, so it is not worked out again on its "
+				 "own (today's books may not be what was filed): Recompute works it out again from today's returns, "
+				 "register and books.")  # fmt: skip
+OUTDATED_CHECK = "The year was worked out before a correction: its checks are made once it is worked out again."
+SHAPE_JOB = "accounts_intelligence.gst.annual.year.recompute_outdated"
+SHAPE_JOB_ID = "ai-gst-annual-shape"
 
 
 def _today():
@@ -117,7 +128,7 @@ def _view(gstin: str, year: int, doc) -> dict:
 		checks=registry.with_reviews([registry.normalise(item) for item in found]),
 		check_states=states,
 		complete=bool(doc.complete) and not outdated,
-		missing=([OUTDATED] if outdated else []) + (_json(doc.missing) or []),
+		missing=([_outdated_text(year)] if outdated else []) + (_json(doc.missing) or []),
 	)
 	return result
 
@@ -128,14 +139,24 @@ def _outdated(doc) -> bool:
 	return bool(doc.get("computed_on")) and stored.get("shape", 1) < SHAPE
 
 
+def _outdated_text(year: int) -> str:
+	"""What an outdated year says: being worked out again (a year the daily job works out), or kept as it was."""
+	return OUTDATED if year in years_due() else OUTDATED_KEPT
+
+
 def _assembled(gstin: str, year: int, doc, with_states: bool = False) -> tuple:
-	"""(GSTR-9 tables, GSTR-9C tables, the year's checks[, every check's state]) of a stored year."""
+	"""(GSTR-9 tables, GSTR-9C tables, the year's checks[, every check's state]) of a stored year. A year of an older
+	SHAPE raises no check: its lines are the old code's, so each check is not known until it is worked out again."""
 	stored = _json(doc.tables) or {}
 	manual = _json(doc.manual) or {}
 	tables, values = gstr9.assemble(stored.get("gstr9"), manual)
 	gstr9c_tables = gstr9c.assemble(stored.get("gstr9c"), values, manual)
 	facts = (stored.get("gstr9") or {}).get("facts") or {}
-	found, states = judge(gstin, year, doc.name, values, gstr9c_tables, facts)
+	if _outdated(doc):
+		found = []
+		states = [{"code": code, "check": check, "state": "not known", "why": OUTDATED_CHECK} for code, check, _n in CHECKS]
+	else:
+		found, states = judge(gstin, year, doc.name, values, gstr9c_tables, facts)
 	return (tables, gstr9c_tables, found, states) if with_states else (tables, gstr9c_tables, found)
 
 
@@ -312,7 +333,7 @@ def state(gstin: str, year: int) -> dict:
 	outdated = _outdated(doc)
 	result.update(
 		computed=True, complete=bool(doc.complete) and not outdated,
-		missing=([OUTDATED] if outdated else []) + (_json(doc.missing) or []),
+		missing=([_outdated_text(year)] if outdated else []) + (_json(doc.missing) or []),
 		open=[i for i in found if not i["explained"]], not_known=[c for c in states if c["state"] == "not known"],
 	)  # fmt: skip
 	return result
@@ -396,38 +417,54 @@ def outdated_years() -> list[tuple[str, int]]:
 	return found
 
 
-def scheduled_compute():
-	"""Daily: every GSTIN's years due and every stored year of an older shape, each on its own (one that fails is
-	logged, the others go on)."""
-	if not gst.enabled():
-		return
-	gstins = gst.return_gstins()
-	wanted = [(gstin, year) for gstin in gstins for year in years_due()]
-	wanted += [key for key in outdated_years() if key[0] in gstins and key not in wanted]
+def _work_out_each(wanted, what: str):
+	"""Work each (GSTIN, year) out on its own, committed one by one (one that fails is logged, the others go on)."""
 	for gstin, year in wanted:
 		try:
 			compute(gstin, fy_label(year))
 			frappe.db.commit()
 		except Exception:
 			frappe.db.rollback()
-			frappe.log_error(title=f"Accounts Intelligence: GSTR-9 {fy_label(year)} of {gstin} could not be worked out")
+			frappe.log_error(title=f"Accounts Intelligence: GSTR-9 {fy_label(year)} of {gstin} could not be {what}")
+
+
+def _outdated_due() -> list[tuple[str, int]]:
+	"""(GSTIN, year) of every stored year of an older SHAPE that the daily job works out (years_due)."""
+	gstins, due = gst.return_gstins(), years_due()
+	return [(gstin, year) for gstin, year in outdated_years() if gstin in gstins and year in due]
+
+
+def scheduled_compute():
+	"""Daily: every GSTIN's years due (years_due; an outdated one among them is worked out again with them), each on its
+	own. A year past its GSTR-9 due date is left as it was worked out."""
+	if not gst.enabled():
+		return
+	_work_out_each([(gstin, year) for gstin in gst.return_gstins() for year in years_due()], "worked out")
+
+
+def recompute_outdated():
+	"""Background, queued by after_migrate (deduplicated): each stored year of an older SHAPE that the daily job works
+	out (years_due) is worked out again, each on its own. A year past its GSTR-9 due date is left as it was worked out
+	(it says so; Recompute works it out when asked)."""
+	if not gst.enabled():
+		return
+	_work_out_each(_outdated_due(), "worked out again")
 
 
 def after_migrate():
-	"""Every migrate: each stored year worked out at an older SHAPE (by code since corrected) is worked out again, so
-	no figure of the old code is shown after a deploy. One that fails is logged and keeps saying it is outdated (the
-	daily job tries again); the migrate goes on."""
+	"""Every migrate: when a stored year the daily job works out was worked out at an older SHAPE (by code since
+	corrected), one job is queued on the long queue after the migrate's commit (recompute_outdated, deduplicated) to work
+	it out again; nothing is worked out inside the migrate. Until then the year says it is being worked out again. A
+	failure to queue it is logged and the migrate goes on (the daily job works the years due out anyway)."""
 	if not frappe.db.table_exists(DOCTYPE) or not gst.enabled():
 		return
-	for gstin, year in outdated_years():
-		frappe.db.savepoint("ai_gst_annual_shape")
-		try:
-			compute(gstin, fy_label(year))
-		except Exception:
-			frappe.db.rollback(save_point="ai_gst_annual_shape")
-			frappe.log_error(
-				title=f"Accounts Intelligence: GSTR-9 {fy_label(year)} of {gstin} could not be worked out again"
-			)
+	try:
+		if not _outdated_due():
+			return
+		frappe.enqueue(SHAPE_JOB, queue="long", timeout=3600, enqueue_after_commit=True, deduplicate=True,
+					   job_id=SHAPE_JOB_ID)  # fmt: skip
+	except Exception:
+		frappe.log_error(title="Accounts Intelligence: the GSTR-9 years of an older shape could not be queued again")
 
 
 # ── lines typed by hand ─────────────────────────────────────────────────────
