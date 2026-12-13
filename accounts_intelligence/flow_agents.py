@@ -45,9 +45,12 @@ INTERCOMPANY_INSTRUCTIONS = (
 
 
 def flow_installed() -> bool:
-	"""This Frappe has Flow (v16.65 or later)."""
+	"""This Frappe has Flow at v16.65 or later. An older Flow (frappe.flow without the API used here) counts as
+	none, so the button says to update Frappe instead of failing on an import."""
 	try:
-		import frappe.flow  # noqa: F401
+		from frappe.flow import Agent  # noqa: F401
+		from frappe.flow.lib.model import is_enabled  # noqa: F401
+		from frappe.flow.lib.session import new_session  # noqa: F401
 	except ImportError:
 		return False
 	return True
