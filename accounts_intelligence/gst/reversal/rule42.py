@@ -453,6 +453,55 @@ def annual(rows, year, applicable) -> dict:
 	}
 
 
+def true_up(gstin: str, year: int, result: dict, cache: dict, today=None) -> dict | None:
+	"""Rule 42(2) of the finished financial year starting in year (result: its work_out) as Reversals rows read it (round
+	6): {"fy", "period_due" (the GSTIN's September return after the year), "due" (more to reverse, less what was booked
+	after the year beyond each month's own requirement up to that return: the true-up booked by hand), "back" (less to
+	reverse: claimed back as credit), "booked_after"}; None while the year is not over, when the rules do not apply or a
+	figure cannot be read. A claim back is not traced to its re-availment (a reclaim journal cannot say which rule it is
+	for): it stands until the September return after the year is filed, the last one it may be claimed in."""
+	from accounts_intelligence.gst.reversal.rule37 import _today
+
+	annual = result.get("annual") or {}
+	if not result.get("applicable") or annual.get("difference") is None:
+		return None
+	if _today(today) <= get_last_day(periods.to_date(f"03{year + 1}")):
+		return None
+	period_due = periods.return_period(gstin, f"09{year + 1}")
+	after = zero()
+	for row in work_out(gstin, year + 1, cache, lazy=True)["rows"]:
+		if periods.key(row["period"]) > periods.key(period_due):
+			continue
+		required = row.get("required") or zero()
+		for h in after:
+			after[h] += max(flt(row["booked"].get(h)) - flt(required.get(h)), 0.0)
+	difference = annual["difference"]
+	return {
+		"fy": fy_label(year),
+		"period_due": period_due,
+		"due": {h: flt(max(flt(difference[h]) - after[h], 0.0), 2) for h in difference},
+		"back": {h: flt(max(-flt(difference[h]), 0.0), 2) for h in difference},
+		"booked_after": {h: flt(v, 2) for h, v in after.items()},
+	}
+
+
+def true_ups(gstin: str, today=None) -> list[dict]:
+	"""true_up of every finished year from the start period's that has exempt sales (Reversals rows and V4). The year is
+	worked out in full (not lazy: the annual figure needs every period's turnover; the stored GSTR-3B books serve most)."""
+	from accounts_intelligence.gst.reversal.rule37 import _today
+
+	out = []
+	cache = {}
+	for year in sorted(y for y in exempt_years(gstin) if y >= fy_of(gst.start_period())):
+		if _today(today) <= get_last_day(periods.to_date(f"03{year + 1}")):
+			continue  # not over: nothing to work out
+		found = true_up(gstin, year, remembered(("rule42-year", gstin, year), lambda: work_out(gstin, year, cache)),
+						cache, today)  # fmt: skip
+		if found:
+			out.append(found)
+	return out
+
+
 def months(gstin: str, fy: str) -> dict:
 	"""The rule42 endpoint: {"months": [...], "annual": {...}, "applicable": bool, "why": str}."""
 	year = parse_fy(fy)
@@ -539,7 +588,28 @@ def issues(gstin: str | None = None, today=None) -> list[dict]:
 				for row in result["rows"]:
 					if periods.key(row["period"]) >= start:
 						out += _items(g, row, today)
+			for found in true_ups(g, today):
+				if any(v >= gst.tolerance() for v in found["due"].values()):
+					out.append(_true_up_item(g, found, today))
 	return out
+
+
+def _true_up_item(gstin, found, today) -> dict:
+	"""V4 for a finished year's Rule 42(2) true-up with more to reverse, in the September return after the year. Its
+	reference is that return's GSTR-3B record (an explanation of it also covers that month's own V4)."""
+	period = found["period_due"]
+	reference = _reference(gstin, period)
+	return issue(
+		"V4", gstin, period,
+		f"Rule 42(2) true-up of {found['fy']} for {gstin}: the year's exempt share of its common credit is more than the "
+		f"monthly reversals by {_heads_text(found['due'])}, to be reversed (with interest) in GSTR-3B {period} at the "
+		"latest.",
+		"Book the true-up as a Rules 42 & 43 reversal journal entry in a return up to September after the year, or "
+		"explain it.",
+		severity=severity(gstin, period, today), section=section(gstin, period),
+		reference_doctype=reference[0], reference_name=reference[1], amounts=found["due"],
+		document=f"Rule 42(2) {found['fy']}", reversal_due=True,
+	)  # fmt: skip
 
 
 def _items(gstin, row, today) -> list[dict]:

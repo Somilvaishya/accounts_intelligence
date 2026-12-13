@@ -223,7 +223,8 @@ class TestBook(Rule37Case):
 		due, booked = self.bill(), self.bill()
 		frappe.get_doc("Journal Entry", self.book(booked)["journal_entry"]).submit()
 		result = api.reversals(COMPANY_GSTIN)
-		self.assertEqual(set(result), {"rows", "counts", "notes", "totals"})  # totals: round 4 drill-down
+		# totals: round 4 drill-down; reclaimable: round 6 (owner point 3)
+		self.assertEqual(set(result), {"rows", "counts", "notes", "totals", "reclaimable"})
 		mine = [r for r in result["rows"] if r["reference_name"] in (due.name, booked.name)]
 		for row in mine:
 			self.assertTrue(ROW_KEYS <= set(row), ROW_KEYS - set(row))

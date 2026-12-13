@@ -157,6 +157,7 @@ def rule42_rows(gstins, today=None) -> list[dict]:
 				row = _row(RULE_42, gstin, month["period"], DUE, more, why)
 				row["severity"] = rule37.severity(gstin, month["period"], today)
 				rows.append(row)
+		rows += true_up_rows(gstin, today)
 	for register in frappe.get_all(
 		DOCTYPE, filters={"gstin": ["in", list(gstins)], "rule": ["in", [RULE_42, RULE_43]], "status": ["!=", "Cancelled"]},
 		fields=rule37.REGISTER_FIELDS,
@@ -165,6 +166,47 @@ def rule42_rows(gstins, today=None) -> list[dict]:
 		rows.append(_row(register.rule, register.gstin, register.due_period, state, register, register.note or "",
 						 register))  # fmt: skip
 	return rows
+
+
+def true_up_rows(gstin, today=None) -> list[dict]:
+	"""Round 6: a finished year's Rule 42(2) true-up (rule42.true_up): more to reverse is a due row, less a claim back
+	(reclaim due, until the September return after the year is filed); each {annual: True, fy}, period_due that return,
+	register None."""
+	rows = []
+	for found in rule42.true_ups(gstin, today):
+		period = found["period_due"]
+		if any(v >= gst.tolerance() for v in found["due"].values()):
+			why = (f"Rule 42(2): the year {found['fy']}'s exempt share of its common credit is more than the monthly "
+				   f"reversals by {rule37._heads_text(found['due'])}"
+				   + (f" (after {rule37._heads_text(found['booked_after'])} booked after the year)"
+					  if any(found["booked_after"].values()) else "")
+				   + f": reverse it, with interest, in GSTR-3B {period} at the latest.")  # fmt: skip
+			row = _row(RULE_42, gstin, period, DUE, found["due"], why, annual=True, fy=found["fy"])
+			row["severity"] = rule37.severity(gstin, period, today)
+			rows.append(row)
+		if any(v >= gst.tolerance() for v in found["back"].values()) and not periods.is_filed(gstin, period):
+			why = (f"Rule 42(2): the year {found['fy']}'s exempt share of its common credit is less than the monthly "
+				   f"reversals by {rule37._heads_text(found['back'])}: claim it back as credit in GSTR-3B {period} at the "
+				   "latest.")  # fmt: skip
+			rows.append(_row(RULE_42, gstin, period, STATE_RECLAIM_DUE, found["back"], why, annual=True, fy=found["fy"]))
+	return rows
+
+
+def reclaimable(rows) -> dict:
+	"""Round 6 (owner point 3): the reversals that can be claimed back now (state reclaim due), all periods, last year's
+	included: {count, amount (every head), by_fy: [{fy, count, amount}]}, a row's year being that of the period it was
+	reversed for (period_due, else the period it was reversed in; a Rule 42(2) true-up's own year)."""
+	by_fy = {}
+	for row in rows:
+		if row["state"] != STATE_RECLAIM_DUE:
+			continue
+		period = row["period_due"] if periods.is_valid(row["period_due"]) else row.get("period")
+		fy = row.get("fy") or (rule42.fy_label(rule42.fy_of(period)) if periods.is_valid(period) else "")
+		group = by_fy.setdefault(fy, {"fy": fy, "count": 0, "amount": 0.0})
+		group["count"] += 1
+		group["amount"] = flt(group["amount"] + sum(flt(row[h]) for h in ("igst", "cgst", "sgst", "cess")), 2)
+	listed = sorted(by_fy.values(), key=lambda g: g["fy"])
+	return {"count": sum(g["count"] for g in listed), "amount": flt(sum(g["amount"] for g in listed), 2), "by_fy": listed}
 
 
 def section_17_5(gstins) -> list[dict]:
@@ -211,15 +253,16 @@ def section_17_5(gstins) -> list[dict]:
 
 
 def reversals(gstin: str | None = None, rule: str | None = None, state: str | None = "all", today=None) -> dict:
-	"""{"rows": [...], "counts": {"due", "booked", "reclaim due", "reclaimed", "rules": {rule: n}}, "notes": [...]} of the
-	company's GSTINs (or one); counts are of every row of the GSTIN / rule filter, whatever the state filter."""
+	"""{"rows": [...], "counts": {"due", "booked", "reclaim due", "reclaimed", "rules": {rule: n}}, "notes": [...],
+	"reclaimable": {count, amount, by_fy}} of the company's GSTINs (or one); counts and reclaimable are of every row of
+	the GSTIN / rule filter, whatever the state filter."""
 	state = state or "all"
 	if state not in STATES:
 		frappe.throw(_("{0} is not a reversal state (due, booked, reclaim, all).").format(state))
 	if rule and rule not in (*RULES, RULE_17_5):
 		frappe.throw(_("{0} is not a reversal rule.").format(rule))
 	if not gst.enabled():
-		return {"rows": [], "counts": _counts([]), "notes": []}
+		return {"rows": [], "counts": _counts([]), "notes": [], "reclaimable": reclaimable([])}
 	gstins = [gstin] if gstin else gst.company_gstins(gst.site_company())
 	rows, notes = [], []
 	with periods.cached():
@@ -236,11 +279,12 @@ def reversals(gstin: str | None = None, rule: str | None = None, state: str | No
 		if rule in (None, RULE_17_5):
 			rows += section_17_5(gstins)
 	counts = _counts(rows)
+	claim_back = reclaimable(rows)
 	wanted = STATES[state]
 	if wanted:
 		rows = [r for r in rows if r["state"] in wanted]
 	rows.sort(key=lambda r: (r["state"] != DUE, periods.key(r["period_due"] or "000000"), r["rule"], r["reference_name"] or ""))
-	return {"rows": rows, "counts": counts, "notes": notes}
+	return {"rows": rows, "counts": counts, "notes": notes, "reclaimable": claim_back}
 
 
 def _counts(rows) -> dict:

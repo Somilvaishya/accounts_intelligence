@@ -297,3 +297,25 @@ class TestRule37(Rule37Case):
 		self.assertEqual(expected[(COMPANY_GSTIN, "112026")], 3)
 		self.assertTrue(all(i["reversal_due"] for i in found if i["code"] == "V1"))
 		self.assertIn(due.name, {r["reference_name"] for r in rows if r["state"] == "due"})
+
+
+class TestReclaimable(Rule37Case):
+	def test_reclaimable_by_financial_year_including_last_year(self):
+		"""Round 6, owner point 3: reversals made for last year (or any period) that can be claimed back, by year."""
+		old = self.bill(invoice_date="2025-08-01", claimed_in="082025")  # reversed for February 2026: last year
+		self.booked(old, due_period="022026", period="032026")
+		self.pay(old, 118, "2026-06-01")
+		new = self.bill()
+		self.booked(new)  # reversed for November 2026
+		self.pay(new, 118, "2026-12-01")
+		kept = self.bill()
+		self.booked(kept)  # still unpaid: not reclaimable
+		result = view.reversals(today=TODAY)
+		self.assertEqual(
+			result["reclaimable"],
+			{"count": 2, "amount": 36.0, "by_fy": [{"fy": "2025-2026", "count": 1, "amount": 18.0},
+												   {"fy": "2026-2027", "count": 1, "amount": 18.0}]},
+		)  # fmt: skip
+		# every row of the GSTIN / rule filter, whatever the state filter (as counts)
+		self.assertEqual(view.reversals(state="due", today=TODAY)["reclaimable"]["count"], 2)
+		self.assertEqual(view.reversals(rule="Rule 37A", today=TODAY)["reclaimable"]["count"], 0)

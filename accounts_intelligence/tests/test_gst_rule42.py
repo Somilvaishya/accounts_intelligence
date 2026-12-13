@@ -291,3 +291,81 @@ class TestRule42(Rule42Case):
 			api.rule42(COMPANY_GSTIN, "2026")
 		with self.assertRaises(frappe.ValidationError):
 			api.rule42("29AAAAA0000A1Z5", FY)
+
+
+class TestAnnualTrueUp(Rule42Case):
+	"""Round 6: the Rule 42(2) true-up of a finished year is a row of the Reversals page — more to reverse is due (a V4
+	reversal due in the September return after the year), less is a claim back (reclaim due, reclaimable) — once the
+	year is over."""
+
+	AFTER = "2027-04-15"
+
+	def rows(self, today=AFTER, state="all"):
+		from accounts_intelligence.gst.reversal import view
+
+		return [r for r in view.reversals(rule="Rule 42", state=state, today=today)["rows"] if r.get("annual")]
+
+	def test_more_to_reverse_is_due_after_the_year(self):
+		self.sales(exempt=0)  # November: taxable only, ratio 0
+		self.common()  # common credit 9 + 9 in November: nothing required that month
+		self.sales(taxable=100, exempt=100, posting_date="2026-12-10")  # December ratio 0.5, no common credit
+		self.assertEqual(self.rows(today="2026-12-13"), [])  # the year is not over
+		[row] = self.rows()
+		self.assertEqual((row["rule"], row["fy"], row["state"], row["period_due"]), ("Rule 42", FY, "due", "092027"))
+		self.assertEqual((row["cgst"], row["sgst"], row["severity"]), (3.0, 3.0, "amber"))  # 18 × 100 ÷ 300
+		self.assertIsNone(row["register"])
+		[item] = [i for i in rule42.issues(COMPANY_GSTIN, today=self.AFTER) if i["period"] == "092027"]
+		self.assertEqual((item["code"], item["amounts"]["cgst"], item["reversal_due"]), ("V4", 3.0, True))
+		self.assertIn("Rule 42(2)", item["message"])
+
+	def test_booked_after_the_year_settles_it(self):
+		from unittest.mock import patch
+
+		self.sales(exempt=0)
+		self.common()
+		self.sales(taxable=100, exempt=100, posting_date="2026-12-10")
+		real = rule42.work_out
+
+		def next_year(gstin, year, cache=None, lazy=False):
+			if year == 2027:  # 3 + 3 booked by hand in May 2027 with nothing required that month: the true-up
+				z = {"igst": 0.0, "cgst": 0.0, "sgst": 0.0, "cess": 0.0}
+				return {"rows": [{"period": "052027", "required": z, "booked": {**z, "cgst": 3.0, "sgst": 3.0}}],
+						"applicable": False, "annual": None}  # fmt: skip
+			return real(gstin, year, cache, lazy)
+
+		with patch.object(rule42, "work_out", side_effect=next_year):
+			self.assertEqual(self.rows(), [])
+
+	def test_less_to_reverse_is_reclaimable(self):
+		self.sales()  # November ratio 0.5
+		self.common()  # 9 + 9: 4.5 + 4.5 required in November
+		self.sales(taxable=300, exempt=0, posting_date="2026-12-10")  # December ratio 0
+		[row] = self.rows()  # the year: 9 × 100 ÷ 500 = 1.8 a head, against 4.5 reversed in November
+		self.assertEqual((row["state"], row["cgst"], row["sgst"], row["period_due"]), ("reclaim due", 2.7, 2.7, "092027"))
+		from accounts_intelligence.gst.reversal import view
+
+		result = view.reversals(today=self.AFTER)
+		self.assertEqual(result["reclaimable"]["by_fy"], [{"fy": FY, "count": 1, "amount": 5.4}])
+
+	def test_true_up_rows_open_their_bills_and_add_up(self):
+		"""Round 4 rule kept: every figure drills to its documents and adds up — the true-up row too."""
+		import datetime
+		from unittest.mock import patch
+
+		from accounts_intelligence.gst import breakup
+		from accounts_intelligence.gst.reversal import rule37
+		from accounts_intelligence.tests.test_gst_breakup import Checks
+
+		self.sales(exempt=0)
+		bill = self.common()
+		self.sales(taxable=100, exempt=100, posting_date="2026-12-10")
+		with patch.object(rule37, "_today", return_value=datetime.date(2027, 4, 15)):
+			result = api.reversals(COMPANY_GSTIN, "Rule 42")
+			[row] = [r for r in result["rows"] if r.get("annual")]
+			entry = row["drill"]["amounts"]
+			found = breakup.breakup(entry["figure"], entry["gstin"], entry["period"], extra=entry.get("extra"))
+		checks = Checks()
+		checks.assertEqual, checks.assertNotIn, checks.assertIn = self.assertEqual, self.assertNotIn, self.assertIn
+		checks.assertTrue, checks.assertIsNone = self.assertTrue, self.assertIsNone
+		checks.adds_up(found, {h: row[h] for h in ("igst", "cgst", "sgst", "cess")})
+		self.assertEqual([r["name"] for r in found["rows"]], [bill.name])
