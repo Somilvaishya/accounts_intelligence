@@ -9,11 +9,14 @@ an end — and what is left: the unexplained difference, nil within the toleranc
 	             supplier, not reverse charge): documents with no bill, bills with no document or a document of another
 	             period, tax that differs, items not eligible
 	3b_2b        ITC in GSTR-2B → 4(A)(5) of GSTR-3B as filed (before it is filed: the claim register's 4(A)(5) to file):
-	             documents not claimed, bills claimed without GSTR-2B or with an earlier period's, reclaims, and what the
-	             return reported in 4(A)(5) and reversed in 4(B)(2) beyond the register's reversals
+	             documents not claimed, bills claimed without GSTR-2B or with an earlier period's, reclaims, and 4(B)(2)
+	             as filed against the reversals booked, both ways (Circular 170/02/2022: beyond them, reported in
+	             4(A)(5) and reversed in 4(B)(2); short of them, booked and netted off 4(A)(5)), each by the filed 4(B)(2)
+	             and the reversal journal entries
 	gstr1_3b     GSTR-1 tax as filed → 3.1(a) + 3.1(b) tax of GSTR-3B as filed (the DRC-01B comparison): the GSTR-1
-	             documents not filed as in the books, amendments reported in this GSTR-1, and the sales as India
-	             Compliance's GSTR-3B report counts them less as its GSTR-1 counts them
+	             documents not filed as in the books, amendments reported in this GSTR-1, and the documents India
+	             Compliance's GSTR-3B report (3.1(a) / (b)) and its GSTR-1 books count differently (in one only, or with
+	             other figures); a report total beyond its documents is in the unexplained difference
 	rcm_cash     reverse-charge tax in the books (3.1(d)) → reverse-charge tax paid in cash (6.1 as filed; the portal's
 	             cash ledger is not imported): reverse-charge bills submitted after the return was filed
 	liability    tax payable (6.1 as filed) → paid with each head's credit → paid in cash (6.1 as filed)
@@ -533,14 +536,34 @@ def three_b_two_b(ctx) -> dict:
 		end = side(end_label, _plus(table4["4A"]["OTH"], reclaim),
 				   drill=breakup.drill("3b.prepare", ctx.gstin, ctx.period, path="4.A.OTH"))  # fmt: skip
 		return statement("3b_2b", _start_2b(ctx, docs), lines, end)
-	beyond = {h: max(flt(filed_4["4B"]["OTH"].get(h)) - flt(table4["4B"]["OTH"].get(h)), 0.0) for h in HEADS}
-	lines.append(line(
-		"reversed_4b2", "Add: reported in 4(A)(5) and reversed in 4(B)(2) as filed, beyond the reversals booked (Circular "
-		"170/02/2022)", beyond,
-		[_record_row(ctx.gstin, ctx.period, beyond, "4(B)(2) as filed less the reversal journal entries booked (4(B)(2))")],
-	))  # fmt: skip
+	lines += _reversal_lines(ctx, filed_4["4B"]["OTH"], table4["4B"]["OTH"])
 	end = side(end_label, filed_4["4A"]["OTH"], drill=breakup.drill("table4.filed", ctx.gstin, ctx.period, part="4A:OTH"))
 	return statement("3b_2b", _start_2b(ctx, docs), lines, end)
+
+
+def _reversal_lines(ctx, filed, booked) -> list:
+	"""4(B)(2) as filed against the reversals booked (the register's 4(B)(2)), head by head and both ways (Circular
+	170/02/2022): beyond them, ITC reported in 4(A)(5) at GSTR-2B and reversed in 4(B)(2) (added); short of them,
+	reversals booked and netted off 4(A)(5) instead of reported in 4(B)(2) (taken away). Each line's documents, of its
+	heads: the filed 4(B)(2) and, taken away, the reversal journal entries booked — never what 4(A)(5) leaves."""
+	from accounts_intelligence.gst import breakup
+
+	gap = _plus(filed, booked, -1)
+	booked_rows = breakup.register_rows(ctx.gstin, ctx.period, "4B:OTH")
+	out = []
+	for key, label, wanted in (
+		("reversed_4b2", "Add: reported in 4(A)(5) and reversed in 4(B)(2) as filed, beyond the reversals booked "
+		 "(Circular 170/02/2022)", lambda v: v >= 0.005),
+		("netted_4b2", "Less: reversals booked, not reported in 4(B)(2) as filed: netted off 4(A)(5)", lambda v: v <= -0.005),
+	):  # fmt: skip
+		heads = {h for h in HEADS if wanted(gap[h])}
+		if not heads:
+			continue
+		only = lambda values, sign=1: {h: flt(sign * flt((values or {}).get(h)), 2) if h in heads else 0.0 for h in HEADS}  # noqa: E731
+		rows = [_record_row(ctx.gstin, ctx.period, only(filed), "4(B)(2) others, as filed")]
+		rows += [dict(r, **only(r, -1), note=f"{r['note']}: booked") for r in booked_rows if _nonzero(only(r))]
+		out.append(line(key, label, only(gap), rows))
+	return out
 
 
 # ── 4: GSTR-1 tax → GSTR-3B 3.1(a) + 3.1(b) tax ─────────────────────────────
@@ -562,6 +585,54 @@ def _gstr3b_known(ctx, tables=("3.1a", "3.1b"), sides=("books", "filed")) -> str
 		names = ", ".join(dict.fromkeys(missing))
 		return f"GSTR-3B {ctx.label}: {names} cannot be read from the filed return or the books."
 	return None
+
+
+REPORT_LINES = (
+	("reports_3b_only", "Add: sales in India Compliance's GSTR-3B report (3.1(a) / (b)), not in its GSTR-1 books"),
+	("reports_gstr1_only", "Less: sales in India Compliance's GSTR-1 books, not in its GSTR-3B report (3.1(a) / (b))"),
+	("reports_differ", "Add / less: sales in both reports with other figures (GSTR-3B report − GSTR-1 books)"),
+)
+
+
+def _report_parts(ctx) -> dict:
+	"""{part: rows} of the documents India Compliance's GSTR-3B report (3.1(a) + 3.1(b)) and its GSTR-1 books count
+	differently, by document number, each with what it moves from the GSTR-1 books to the GSTR-3B report: in the
+	GSTR-3B report only, in the GSTR-1 books only, in both with other figures. What no document carries (a report's
+	total beyond its documents) is not a line: it is in the unexplained difference."""
+	from accounts_intelligence.gst import breakup
+	from accounts_intelligence.gst.sales import gstr1
+
+	three_b, _raw = breakup.table_rows(ctx.ask(), ctx.gstin, ctx.period, ("3.1a", "3.1b"), HEADS)
+	data = gstr1.books_data(ctx.gstin, ctx.period, gstr1.filing_preference(ctx.gstin, ctx.period))
+
+	def by_number(rows) -> dict:
+		found = {}
+		for r in rows:
+			doc = found.setdefault(r.get("name") or r.get("document_no") or "", {"row": r, "heads": dict.fromkeys(HEADS, 0.0)})
+			for h in HEADS:
+				doc["heads"][h] += flt(r.get(h))
+		return found
+
+	report, books = by_number(three_b), by_number(breakup.gstr1_docs(data, None))
+	parts = {key: [] for key, _label in REPORT_LINES}
+	for number in sorted(set(report) | set(books), key=lambda n: (str((report.get(n) or books[n])["row"].get("date")), n)):
+		in_3b, in_1 = report.get(number), books.get(number)
+		moves = _plus(in_3b and in_3b["heads"], in_1 and in_1["heads"], -1)
+		if not _nonzero(moves):
+			continue
+		if in_3b and in_1:
+			part = "reports_differ"
+			note = (f"GSTR-3B report {gst.money(sum(in_3b['heads'].values()))}, GSTR-1 books "
+					f"{gst.money(sum(in_1['heads'].values()))}")  # fmt: skip
+		elif in_3b:
+			part, note = "reports_3b_only", f"In the GSTR-3B report ({in_3b['row'].get('note') or '3.1'}), not in the GSTR-1 books"
+		else:
+			part, note = "reports_gstr1_only", f"In the GSTR-1 books ({in_1['row'].get('note') or 'GSTR-1'}), not in the GSTR-3B report"
+		ref = (in_3b or in_1)["row"]
+		parts[part].append(breakup.row(ref.get("doctype") or "", ref.get("name") or number, ref.get("date"), moves, note,
+									   party=ref.get("party"), party_gstin=ref.get("party_gstin"),
+									   document_no=ref.get("document_no"), keys=HEADS))  # fmt: skip
+	return parts
 
 
 def gstr1_3b(ctx) -> dict:
@@ -591,19 +662,7 @@ def gstr1_3b(ctx) -> dict:
 									 amendments, "Net liability from amendments, as the filed GSTR-1's summary gives it",
 									 keys=HEADS)],
 		))  # fmt: skip
-	books_3b = _plus(tables["3.1a"]["books"], tables["3.1b"]["books"])
-
-	def report_rows():
-		docs, _raw = breakup.table_rows(ctx.ask(), ctx.gstin, ctx.period, ("3.1a", "3.1b"), HEADS)
-		data = gstr1.books_data(ctx.gstin, ctx.period, gstr1.filing_preference(ctx.gstin, ctx.period))
-		# the report's rows keep their unrounded amounts: its sums are rounded as a table (breakup's exact rounding)
-		return docs + [dict(r, **{h: flt(-flt(r[h]), 2) for h in ("taxable", *HEADS)}, line="gstr1-books")
-					   for r in breakup.gstr1_docs(data, None)]  # fmt: skip
-
-	lines.append(line(
-		"reports", "Add / less: the period's sales as India Compliance's GSTR-3B report counts them, less as its GSTR-1 "
-		"counts them (the books of both returns)", _plus(books_3b, record["books"], -1), report_rows,
-	))  # fmt: skip
+	lines += _lines(_report_parts(ctx), REPORT_LINES)
 	start = side(start_label, record["filed"], drill=breakup.drill("gstr1.filed", ctx.gstin, ctx.period))
 	filed_3b = _plus(tables["3.1a"]["filed"], tables["3.1b"]["filed"])
 	end = side(end_label, filed_3b, [_record_row(ctx.gstin, ctx.period, filed_3b, "3.1(a) + 3.1(b) tax as filed")])

@@ -4,11 +4,15 @@ the branch transfers between the company's own GSTINs matched sender against rec
 By type (Compare, group_by "type"): every item line of the period's documents (posting date in the return period's
 months, opening entries left out) is of one type, the first that applies, so the types add up to the books:
 
-	purchases  branch_in      the supplier's GSTIN carries the company's PAN (another registration of the company)
-	           import         a supplier of GST category Overseas or SEZ, or a Bill of Entry (its tax; its taxable value
-	                          only when it is not linked to a purchase invoice line, which carries the goods' value)
-	           rcm            a reverse-charge bill
-	           capital_goods  the line's item is a fixed asset
+	purchases  branch_in        the supplier's GSTIN carries the company's PAN (another registration of the company)
+	           import           imports of goods: a Bill of Entry (its tax; its taxable value only when it is not
+	                            linked to a purchase invoice line, which carries the goods' value), or a goods line of
+	                            a supplier of GST category Overseas or SEZ
+	           import_services  a services line of a supplier of GST category Overseas or SEZ (imports of services,
+	                            paid under reverse charge; an SEZ unit's services)
+	           rcm              a reverse-charge bill of a registered supplier (with a GSTIN)
+	           rcm_unregistered a reverse-charge bill of a supplier with no GSTIN
+	           capital_goods    the line's item is a fixed asset
 	           services       the line's HSN / SAC starts with 99 (SAC); with no HSN, an item that is not a stock item
 	           goods          every other line
 	sales      branch_out     the customer's GSTIN carries the company's PAN
@@ -17,10 +21,13 @@ months, opening entries left out) is of one type, the first that applies, so the
 	           exempt         the line's GST treatment is Nil-Rated, Exempted or Non-GST
 	           services, goods  as for purchases
 Each type has the books' taxable value and tax per head, and the portal's side where the portal tells the type:
-GSTR-2B (every document of the period's GSTR-2B: a supplier GSTIN of the company's PAN, IMPG / IMPGSEZ, reverse charge)
-and the filed GSTR-1 as downloaded (a customer GSTIN of the company's PAN, exports, SEZ, nil-rated / exempt / non-GST);
-GSTR-2B and GSTR-1 do not say goods, services or capital goods (portal None; totals.portal_not_typed). Every figure
-drills to its documents (breakup "compare.type") and adds up.
+GSTR-2B (every document of the period's GSTR-2B: a supplier GSTIN of the company's PAN, IMPG / IMPGSEZ — imports of
+goods only —, reverse charge — registered suppliers only) and the filed GSTR-1 as downloaded (a customer GSTIN of the
+company's PAN, exports, SEZ, nil-rated / exempt / non-GST), so each is compared like with like; GSTR-2B and GSTR-1 do
+not say goods, services or capital goods (portal None; totals.portal_not_typed). Imports of services and reverse charge
+from unregistered suppliers have no GSTR-2B document at all, an SEZ unit's services are in its B2B part (not typed):
+those rows have no portal side either and say "not in GSTR-2B" (why), never an amber gap. Every figure drills to its
+documents (breakup "compare.type") and adds up.
 
 Branch transfers (branch_transfers): per pair of the company's GSTINs (sender, receiver) and month, the sender's sales
 invoices to the receiver against the receiver's purchase invoices from the sender. A bill matches the sales invoice
@@ -43,12 +50,14 @@ INWARD = "GST Inward Supply"
 HEADS = ("igst", "cgst", "sgst", "cess")
 KEYS = ("taxable", *HEADS)
 TYPES = {
-	"purchases": ("goods", "services", "capital_goods", "branch_in", "rcm", "import"),
+	"purchases": ("goods", "services", "capital_goods", "branch_in", "rcm", "rcm_unregistered", "import", "import_services"),
 	"sales": ("goods", "services", "branch_out", "exempt", "export", "sez"),
 }
 LABELS = {
 	"goods": "Goods", "services": "Services", "capital_goods": "Capital goods", "branch_in": "Branch transfers in",
-	"rcm": "Reverse charge", "import": "Imports and SEZ", "branch_out": "Branch transfers out",
+	"rcm": "Reverse charge, registered suppliers", "rcm_unregistered": "Reverse charge, unregistered suppliers",
+	"import": "Imports of goods", "import_services": "Imports of services and SEZ services",
+	"branch_out": "Branch transfers out",
 	"exempt": "Nil-rated, exempt and non-GST", "export": "Exports", "sez": "Supplies to SEZ",
 }  # fmt: skip
 OVERSEAS, SEZ = "Overseas", "SEZ"
@@ -104,10 +113,12 @@ def _service(line) -> bool:
 def purchase_type(line, gstin, pan) -> str:
 	if is_branch(line.party_gstin, gstin, pan):
 		return "branch_in"
-	if line.doctype == "Bill of Entry" or line.gst_category in (OVERSEAS, SEZ):
+	if line.doctype == "Bill of Entry":
 		return "import"
+	if line.gst_category in (OVERSEAS, SEZ):
+		return "import_services" if _service(line) else "import"
 	if cint(line.is_reverse_charge):
-		return "rcm"
+		return "rcm" if (line.party_gstin or "").strip() else "rcm_unregistered"
 	if cint(line.is_fixed_asset):
 		return "capital_goods"
 	return "services" if _service(line) else "goods"
@@ -351,10 +362,10 @@ def by_type(kind, gstin=None, period=None, supplier=None) -> dict:
 			side = _shown(_sum(portal.get(t, [])))
 		gap = flt(erp["tax"] - side["tax"], 2) if side else None
 		tone = "amber" if gap is not None and abs(gap) >= tolerance else "ok"
+		why = f"Books and {PORTAL_NAME[kind]} differ by {gst.money(gap)} tax." if tone == "amber" else NOT_IN_PORTAL.get(t)
 		rows.append({
 			"key": t, "type": t, "label": LABELS[t], "documents": len({(d["doctype"], d["name"]) for d in docs}),
-			"erp": erp, "portal": side, "gap": gap, "tone": tone,
-			"why": (f"Books and {PORTAL_NAME[kind]} differ by {gst.money(gap)} tax." if tone == "amber" else None),
+			"erp": erp, "portal": side, "gap": gap, "tone": tone, "why": why,
 			"drill": {"erp": drill("erp", t), "portal": drill("portal", t) if side else None},
 		})  # fmt: skip
 	totals = {"erp": _shown(_total(data["books"])), "portal": None, "portal_not_typed": None,
@@ -378,6 +389,14 @@ def by_type(kind, gstin=None, period=None, supplier=None) -> dict:
 
 
 PORTAL_TYPES = {"purchases": ("branch_in", "import", "rcm"), "sales": ("branch_out", "exempt", "export", "sez")}
+# types with no portal side of their kind: said on the row, never a gap
+NOT_IN_PORTAL = {
+	"rcm_unregistered": "Not in GSTR-2B: an unregistered supplier files no return, so reverse charge on its supplies has "
+	"no GSTR-2B document (3.1(d) and 4(A)(3) come from the books).",
+	"import_services": "Not in GSTR-2B as imports: imports of services are paid under reverse charge with no supplier "
+	"document (4(A)(2) comes from the books); an SEZ unit's services are in GSTR-2B as B2B documents, under the total "
+	"not typed.",
+}
 
 
 def figure(ask) -> dict:

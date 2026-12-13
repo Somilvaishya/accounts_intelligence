@@ -127,6 +127,39 @@ class TestSetupChecklist(GSTTestCase):
 		self.assertFalse(row["done"])
 		self.assertEqual(row["link"]["page"], "reversals")
 
+	def test_the_portal_session_is_read_live_the_rest_from_the_cache(self):
+		"""A session runs out by the hour with no record changing: the endpoint's cached answer (up to a day old) carries
+		each GSTIN's session as it is now; the rest is not worked out again."""
+		from accounts_intelligence.gst import cache, fresh
+
+		frappe.db.set_single_value(gst.SETTINGS, "gst_pull_enabled", 1)
+		frappe.flags.ai_gst_cache_in_test = True
+		fresh.clear()
+		cache.bump()
+		self.addCleanup(fresh.clear)
+		self.addCleanup(setattr, frappe.flags, "ai_gst_cache_in_test", False)
+		suppliers = patch.object(checklist, "_suppliers", return_value={"gstr2a_on": True, "rows": []}).start()
+		for name in ("enqueue", "publish_realtime"):
+			patch.object(frappe, name).start()
+		self.addCleanup(patch.stopall)
+
+		def otp():
+			return self.one(api.setup_checklist(), "otp", COMPANY_GSTIN)
+
+		self.assertFalse(otp()["done"])
+		frappe.get_doc(
+			{"doctype": "GST Credential", "parent": "GST Settings", "parenttype": "GST Settings",
+			 "parentfield": "credentials", "company": COMPANY, "service": "Returns", "gstin": COMPANY_GSTIN,
+			 "username": "x", "auth_token": "t", "session_expiry": add_to_date(now_datetime(), hours=5)}
+		).db_insert()  # fmt: skip
+		logged_in = otp()
+		self.assertEqual((logged_in["done"], logged_in["action"]), (True, None))
+		frappe.db.set_value("GST Credential", {"parenttype": "GST Settings", "gstin": COMPANY_GSTIN}, "session_expiry",
+							add_to_date(now_datetime(), minutes=-1))  # fmt: skip
+		self.assertFalse(otp()["done"])
+		self.assertEqual(suppliers.call_count, 1)  # worked out once: the rest is the cached answer
+		self.assertEqual([r["key"] for r in api.setup_checklist()][0], "otp")  # in its place, first
+
 	def test_endpoint(self):
 		clerk, nobody = _user("ai-gst-clerk@example.com", ["Accounts User"]), _user("ai-gst-nobody@example.com", ["Blogger"])
 		frappe.set_user(clerk)

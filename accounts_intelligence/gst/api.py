@@ -15,6 +15,7 @@ the request, never stored): table4 (Claim all ready), ims_rows (the IMS upload's
 (the opening its form starts from).
 """
 
+import functools
 import re
 
 import frappe
@@ -292,11 +293,26 @@ def dashboard_boot() -> dict:
 	return views.boot()
 
 
+def _session_live(endpoint):
+	"""The cached checklist with each GSTIN's portal session read at request time (checklist.with_live_session): a
+	session runs out by the hour with no record changing, the rest only when records change."""
+
+	@functools.wraps(endpoint)
+	def wrapper(*args, **kwargs):
+		from accounts_intelligence.gst import checklist
+
+		return checklist.with_live_session(endpoint(*args, **kwargs))
+
+	return wrapper
+
+
 @frappe.whitelist(methods=["GET"])
+@_session_live
 @fresh.cached(_view_any)
 def setup_checklist() -> list:
 	"""What stops the app from comparing (round 6, G1–G7), one item each, done or not, with what to do
-	(gst/checklist.py): [{key, gstin, done, title, detail, action, link, route}]."""
+	(gst/checklist.py): [{key, gstin, done, title, detail, action, link, route}]. Cached, except the portal session
+	items (G1): read at request time."""
 	require(VIEW_ROLES)
 	from accounts_intelligence.gst import checklist
 

@@ -492,7 +492,7 @@ def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls, purchase
 		items.append(_need("issues", f"{_plural(len(issues), 'red issue')} to fix or explain", len(issues), None, RED,
 						   ", ".join(f"{c} ({n})" for c, n in sorted(codes.items())) + ".", None,
 						   _link("issues", gstin=gstin)))  # fmt: skip
-	watch = law.need(found, gstin)  # round 6: amber law checks (Rule 86B, 17(5), credit notes in IMS, interest)
+	watch = law.need(found, gstin, period)  # round 6: amber law checks (Rule 86B, 17(5), credit notes in IMS), up to the period
 	if watch:
 		items.append(_need("law_checks", watch["title"], watch["count"], watch["amount"], AMBER, watch["detail"], None,
 						   watch["link"]))  # fmt: skip

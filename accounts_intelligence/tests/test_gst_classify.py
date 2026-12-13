@@ -155,6 +155,57 @@ class TestPurchasesByType(ClassifyCase):
 			api.compare("reversals", COMPANY_GSTIN, self.period, group_by="type")
 
 
+class TestPurchasesLikeWithLike(ClassifyCase):
+	"""GSTR-2B's import part is imports of goods (IMPG / IMPGSEZ) and its reverse charge part registered suppliers'
+	documents: imports of services, an SEZ unit's services and reverse charge from unregistered suppliers have no
+	GSTR-2B side of their type, so they are their own rows, "not in GSTR-2B", never an amber gap."""
+
+	def setUp(self):
+		super().setUp()
+		self.goods_in = self.pi([(GOODS, 400)])
+		frappe.db.set_value("Purchase Invoice", self.goods_in.name, "gst_category", "Overseas")
+		self.service_in = self.pi([(SERVICE, 600)], is_in_state=0, is_in_state_rcm=1, is_reverse_charge=1)
+		frappe.db.set_value("Purchase Invoice", self.service_in.name, "gst_category", "Overseas")
+		self.sez_service = self.pi([(SERVICE, 700)])  # the heads do not matter here: the supplier's category does
+		frappe.db.set_value("Purchase Invoice", self.sez_service.name, "gst_category", "SEZ")
+		self.rcm = self.pi([(SERVICE, 300)], is_in_state=0, is_in_state_rcm=1, is_reverse_charge=1)
+		self.urd = self.pi([(SERVICE, 800)], is_in_state=0, is_in_state_rcm=1, is_reverse_charge=1)
+		frappe.db.set_value("Purchase Invoice", self.urd.name, {"supplier_gstin": None, "gst_category": "Unregistered"})
+
+	def rows(self):
+		return {r["type"]: r for r in compare.compare("purchases", COMPANY_GSTIN, self.period, group_by="type")["rows"]}
+
+	def test_each_import_and_reverse_charge_line_to_its_like(self):
+		rows = self.rows()
+		self.assertEqual(figures(rows["import"]["erp"]), amounts("Purchase Invoice", [self.goods_in.name]))
+		self.assertEqual(figures(rows["import_services"]["erp"]),
+						 amounts("Purchase Invoice", [self.service_in.name, self.sez_service.name]))  # fmt: skip
+		self.assertEqual(figures(rows["rcm"]["erp"]), amounts("Purchase Invoice", [self.rcm.name]))
+		self.assertEqual(figures(rows["rcm_unregistered"]["erp"]), amounts("Purchase Invoice", [self.urd.name]))
+		for key in ("import_services", "rcm_unregistered"):
+			self.assertTrue(opened(rows[key]["drill"]["erp"])["adds_up"], key)
+
+	def test_no_gstr2b_side_is_not_in_gstr2b_never_a_gap(self):
+		frappe.db.delete(INWARD, {"company_gstin": COMPANY_GSTIN})
+		self.make_inward(self.goods_in, return_period_2b=self.period, is_downloaded_from_2b=1, classification="IMPG",
+						 sup_return_period=self.period, items=[{"taxable_value": 400, "rate": 18, "cgst": 36, "sgst": 36}],
+						 document_value=472)  # fmt: skip
+		self.make_inward(self.rcm, return_period_2b=self.period, is_downloaded_from_2b=1, is_reverse_charge=1,
+						 sup_return_period=self.period, items=[{"taxable_value": 300, "rate": 18, "cgst": 27, "sgst": 27}],
+						 document_value=354)  # fmt: skip
+		self.downloaded(self.period)
+		rows = self.rows()
+		for key in ("import_services", "rcm_unregistered"):
+			self.assertIsNone(rows[key]["portal"], key)
+			self.assertIsNone(rows[key]["gap"], key)
+			self.assertEqual(rows[key]["tone"], "ok", key)
+			self.assertIn("not in gstr-2b", rows[key]["why"].lower(), key)
+		# like with like: imports of goods against IMPG, registered reverse charge against GSTR-2B's reverse charge
+		self.assertEqual((rows["import"]["gap"], rows["import"]["tone"]), (0, "ok"))
+		self.assertEqual((rows["rcm"]["gap"], rows["rcm"]["tone"]), (0, "ok"))
+		self.assertEqual([r["type"] for r in rows.values() if r["tone"] != "ok"], [])
+
+
 class TestSalesByType(ClassifyCase):
 	def setUp(self):
 		super().setUp()

@@ -148,6 +148,64 @@ class TestPurchaseStatements(ReconAsserts, HomeCase):
 		self.assertEqual(s["state"], "nil")
 		self.walks(s)
 
+	def file_table4(self, figures):
+		frappe.get_doc({"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR3B", "company": COMPANY,
+						"return_period": self.period, "filing_status": "Filed", "acknowledgement_number": "AA1",
+						"filing_date": getdate()}).insert(ignore_permissions=True)  # fmt: skip
+		tieout.store_filed(COMPANY_GSTIN, self.period, tieout.to_gstn(figures))
+
+	def booked_reversal(self, amount):
+		"""A reversal journal entry of 4(B)(2) (others) posted this month: the register's 4(B)(2)."""
+		from india_compliance.gst_india.utils.tests import create_itc_reversal_journal_entry
+
+		journal = create_itc_reversal_journal_entry(posting_date=getdate(), ineligibility_reason="Others",
+													tax_amount=amount, company_gstin=COMPANY_GSTIN)  # fmt: skip
+		# the class's rows stay until its rollback: out of the register for the next test
+		self.addCleanup(frappe.db.set_value, "Journal Entry", journal.name, "docstatus", 2, update_modified=False)
+		return journal
+
+	def test_3b_against_2b_4b2_beyond_the_reversals_booked_by_its_documents(self):
+		self.seed()
+		journal = self.booked_reversal(2)
+		self.file_table4({"4A": {"OTH": H(43, 43)}, "4B": {"OTH": H(9, 9)}})
+		s = self.one("3b_2b")
+		self.walks(s)
+		self.assertEqual(s["state"], "nil")
+		lines = self.lines(s)
+		self.assertEqual((lines["reversed_4b2"]["sign"], lines["reversed_4b2"]["heads"]), ("+", H(7, 7)))
+		self.assertNotIn("netted_4b2", lines)
+		drawer = opened(lines["reversed_4b2"]["drill"])
+		self.assertTrue(drawer["adds_up"])
+		self.assertIn(journal.name, {r["name"] for r in drawer["rows"]})  # the reversal booked, taken away
+		self.drills_add_up(s)
+
+	def test_3b_against_2b_reversals_booked_and_netted_off_4a5(self):
+		"""The other side: a reversal booked, not reported in 4(B)(2) but netted off 4(A)(5)."""
+		self.seed()
+		journal = self.booked_reversal(2)
+		self.file_table4({"4A": {"OTH": H(34, 34)}})
+		s = self.one("3b_2b")
+		self.walks(s)
+		self.assertEqual(s["state"], "nil")
+		lines = self.lines(s)
+		self.assertNotIn("reversed_4b2", lines)
+		self.assertEqual((lines["netted_4b2"]["sign"], lines["netted_4b2"]["heads"]), ("-", H(2, 2)))
+		drawer = opened(lines["netted_4b2"]["drill"])
+		self.assertTrue(drawer["adds_up"])
+		self.assertIn(journal.name, {r["name"] for r in drawer["rows"]})
+		self.drills_add_up(s)
+
+	def test_3b_against_2b_no_line_is_what_is_left(self):
+		"""A 4(A)(5) filed beyond what the documents and 4(B)(2) explain stays unexplained: no line takes the rest."""
+		self.seed()
+		self.file_table4({"4A": {"OTH": H(47, 45)}, "4B": {"OTH": H(9, 9)}})
+		s = self.one("3b_2b")
+		self.walks(s)
+		self.assertEqual(self.lines(s)["reversed_4b2"]["heads"], H(9, 9))
+		self.assertEqual((s["state"], s["unexplained"]), ("difference", H(2)))
+		for x in s["lines"]:
+			self.assertTrue(opened(x["drill"])["adds_up"], x["key"])
+
 	def test_not_known_while_gstr_2b_is_not_downloaded(self):
 		self.bill(claimed=True)
 		for key in ("2b_books", "3b_2b"):
@@ -220,23 +278,59 @@ class TestGSTR1Statements(ReconAsserts, GSTR1Case):
 		self.assertEqual(s["state"], "nil")
 		self.drills_add_up(s)
 
-	def test_gstr1_against_gstr3b_report_line_opens_both_reports_documents(self):
-		"""The line between the two reports lists the GSTR-3B report's documents and, taken away, GSTR-1's."""
+	def test_gstr1_against_gstr3b_names_the_documents_the_reports_count_differently(self):
+		"""Between the two reports, each line is documents: in the GSTR-3B report only, in the GSTR-1 books only, in both
+		with other figures; what no document carries is left in the unexplained difference, never a line."""
 		first = self.sale(posting_date=NOV)
+		second = self.sale(posting_date=NOV)
+		self.gstr1_filed(copy.deepcopy(self.books()))
+		self.file_3b()
+		self.store(self.filed_from_books())
+		original = breakup.ic_rows
+
+		def report(ask, gstin, period):
+			found = copy.deepcopy(original(ask, gstin, period))
+			rows = []
+			for base, values in found["3.1a"]:
+				if base["name"] == second.name:
+					continue  # not in the GSTR-3B report
+				if base["name"] == first.name:
+					values = dict(values, cgst=flt(values["cgst"]) + 1)  # counted one rupee more there
+				rows.append((base, values))
+			rows.append((dict(rows[0][0], name="SINV-3B-ONLY"), {"taxable": 50, "cgst": 3, "sgst": 3}))
+			found["3.1a"] = rows
+			return found
+
+		with patch.object(breakup, "ic_rows", report):
+			s = self.one("gstr1_3b")
+			lines = self.lines(s)
+			self.assertNotIn("reports", lines)
+			self.assertEqual((lines["reports_differ"]["sign"], lines["reports_differ"]["heads"]), ("+", H(1)))
+			self.assertEqual((lines["reports_3b_only"]["sign"], lines["reports_3b_only"]["heads"]), ("+", H(3, 3)))
+			self.assertEqual((lines["reports_gstr1_only"]["sign"], lines["reports_gstr1_only"]["heads"]), ("-", H(9, 9)))
+			named = {key: {r["name"] for r in opened(lines[key]["drill"])["rows"]}
+					 for key in ("reports_differ", "reports_3b_only", "reports_gstr1_only")}  # fmt: skip
+			for key in named:
+				self.assertTrue(opened(lines[key]["drill"])["adds_up"], key)
+			self.walks(s)
+		self.assertEqual(named, {"reports_differ": {first.name}, "reports_3b_only": {"SINV-3B-ONLY"},
+								 "reports_gstr1_only": {second.name}})  # fmt: skip
+		self.assertEqual((s["state"], s["unexplained"]), ("difference", H(5, 6)))  # the filed 3B is the books'
+
+	def test_gstr1_against_gstr3b_a_report_total_no_document_carries_is_unexplained(self):
+		"""The GSTR-3B report counting a rupee more than its documents, filed so: no line equals that rest."""
+		self.sale(posting_date=NOV)
 		self.gstr1_filed(copy.deepcopy(self.books()))
 		self.file_3b()
 		self.store(self.filed_from_books())
 		row = copy.deepcopy(recon.Context(COMPANY_GSTIN, PERIOD).gstr3b_row())
-		row["tables"]["3.1a"]["books"]["cgst"] += 1  # the GSTR-3B report counting one rupee more
+		for side in ("books", "filed"):
+			row["tables"]["3.1a"][side]["cgst"] += 1
 		with patch.object(recon.Context, "gstr3b_row", lambda ctx: row):
 			s = self.one("gstr1_3b")
-			line = self.lines(s)["reports"]
-			self.assertEqual((line["sign"], line["heads"]), ("+", H(1)))
-			drawer = opened(line["drill"])
-		self.assertEqual(sorted(r["cgst"] for r in drawer["rows"]), [-9, 9])
-		self.assertEqual({r["name"] for r in drawer["rows"]}, {first.name})
-		self.assertEqual(drawer["total"]["cgst"], 1)
-		self.assertFalse(drawer["adds_up"])  # the rupee no document carries
+		self.walks(s)
+		self.assertEqual([x["key"] for x in s["lines"]], [])
+		self.assertEqual((s["state"], s["unexplained"]), ("difference", H(1)))
 
 	def test_gstr1_against_gstr3b_differs_when_3b_is_filed_short(self):
 		self.sale(posting_date=NOV)

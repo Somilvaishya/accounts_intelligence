@@ -16,6 +16,9 @@ POST of api.py the page may call), link PageLink | null (a GST page), route | nu
 
 An ISD registration files no GSTR-1 / GSTR-3B and has no GSTR-2A (round 3, R7): the per-GSTIN items are of the GSTINs
 that file returns. Nothing here writes; nothing reaches the GST portal.
+
+api.setup_checklist serves the list from the GST pages' cache (up to a day old), except G1: a portal session runs out
+by the hour with no record changing, so its items are read at request time (with_live_session) in their place.
 """
 
 import frappe
@@ -59,6 +62,31 @@ def _periods_text(found) -> str:
 	return f"{len(listed)} period{'' if len(listed) == 1 else 's'} ({shown})"
 
 
+def session_items(filing=None) -> list[dict]:
+	"""G1, as it is now: Pull from GST Portal off (one company item), else each filing GSTIN's portal session."""
+	if not _setting("gst_pull_enabled"):
+		return [_item("otp", "Turn on pulls from the GST portal", False,
+					  "Pull from GST Portal is off in Accounts Intelligence Settings: GSTR-2B, IMS, filing status and "
+					  "filed returns are not downloaded, and IMS decisions are not uploaded.", route=SETTINGS_ROUTE)]  # fmt: skip
+	from accounts_intelligence.gst import pull
+
+	out = []
+	for g in gst.return_gstins() if filing is None else filing:
+		valid = pull.session_valid(g)
+		out.append(_item("otp", f"GST portal session of {g}", valid,
+						 "Logged in: pulls run." if valid else "No valid GST portal session: send an OTP and enter "
+						 "it to log in; until then nothing of this GSTIN is downloaded or uploaded.", g,
+						 action=None if valid else {"label": "Send OTP", "method": "request_otp", "args": {"gstin": g}}))  # fmt: skip
+	return out
+
+
+def with_live_session(found: list[dict]) -> list[dict]:
+	"""The checklist (a cached answer) with its G1 items read now, first, in place of the ones it was worked out with."""
+	if not gst.enabled() or not found:
+		return found
+	return session_items() + [i for i in found if i["key"] != "otp"]
+
+
 def items() -> list[dict]:
 	"""The checklist of the site's company (module docstring), in the order above."""
 	if not gst.enabled():
@@ -72,22 +100,7 @@ def items() -> list[dict]:
 		if not issue.get("explained"):
 			by.setdefault((issue["code"], issue.get("gstin")), []).append(issue)
 	pulls = _setting("gst_pull_enabled")
-	out = []
-
-	# G1: a portal session
-	if not pulls:
-		out.append(_item("otp", "Turn on pulls from the GST portal", False,
-						 "Pull from GST Portal is off in Accounts Intelligence Settings: GSTR-2B, IMS, filing status and "
-						 "filed returns are not downloaded, and IMS decisions are not uploaded.", route=SETTINGS_ROUTE))  # fmt: skip
-	else:
-		from accounts_intelligence.gst import pull
-
-		for g in filing:
-			valid = pull.session_valid(g)
-			out.append(_item("otp", f"GST portal session of {g}", valid,
-							 "Logged in: pulls run." if valid else "No valid GST portal session: send an OTP and enter "
-							 "it to log in; until then nothing of this GSTIN is downloaded or uploaded.", g,
-							 action=None if valid else {"label": "Send OTP", "method": "request_otp", "args": {"gstin": g}}))  # fmt: skip
+	out = session_items(filing)  # G1: a portal session
 
 	# G2: filed GSTR-1 figures
 	if not _setting("gst_download_gstr1"):
