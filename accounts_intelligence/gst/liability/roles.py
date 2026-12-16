@@ -377,6 +377,6 @@ def statement(gstin: str, period: str | None = None) -> dict:
 	accounts against nil (L11). Each line has books, expected and difference per head (or totals when an account holds
 	every head), a state (ties, differs, not_known, na) with why, and a drill per figure. period (MMYYYY): that return
 	period only. Accounts come from Accounts Intelligence Settings, GST account roles. Served from the cache (refresh=1
-	works it out now). Roles: Accounts User, Accounts Manager, Accounts Intelligence User / Manager, System Manager.
+	works it out now). Roles: Accounts User, Accounts Manager, GST Manager, Accounts Intelligence User / Manager, System Manager.
 	"""
 	return build(gstin, period or None)

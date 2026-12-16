@@ -1,8 +1,9 @@
 """Endpoints of the GST section. Every endpoint checks roles on the server (spec section 12):
 
-view                         Accounts User, Accounts Manager, Accounts Intelligence User / Manager, System Manager
-explain / reopen a red item  Accounts Manager, Accounts Intelligence Manager, System Manager
-claim, IMS, pulls            Accounts Manager, System Manager (plus India Compliance's own checks)
+view                         Accounts User, Accounts Manager, GST Manager, Accounts Intelligence User / Manager,
+                             System Manager
+explain / reopen a red item  Accounts Manager, GST Manager, Accounts Intelligence Manager, System Manager
+claim, IMS, pulls            Accounts Manager, GST Manager, System Manager (plus India Compliance's own checks)
 register correction          both of the above (apply_fix)
 
 Every GET a GST page loads is served cache-first (gst/fresh.py, @fresh.cached: its check runs before the cache is
@@ -23,17 +24,20 @@ from frappe import _
 from frappe.utils import now_datetime
 
 from accounts_intelligence.gst import fresh, register
+from accounts_intelligence.gst.role import GST_MANAGER
 
 REVIEW = "Accounts Intelligence GST Review"
+# GST Manager (gst/role.py): every GST action here, read only on the documents behind them
 VIEW_ROLES = (
 	"Accounts User",
 	"Accounts Manager",
+	GST_MANAGER,
 	"Accounts Intelligence User",
 	"Accounts Intelligence Manager",
 	"System Manager",
 )
-EXPLAIN_ROLES = ("Accounts Manager", "Accounts Intelligence Manager", "System Manager")
-ACT_ROLES = ("Accounts Manager", "System Manager")
+EXPLAIN_ROLES = ("Accounts Manager", GST_MANAGER, "Accounts Intelligence Manager", "System Manager")
+ACT_ROLES = ("Accounts Manager", GST_MANAGER, "System Manager")
 # Issues a review can explain: every code of every area (R, S, E, H and later ones) but missing data (D), which
 # cannot be explained away, and the tie-out gap R13, explained on its period (explain_period).
 RULE = re.compile(r"^(R([1-9]|1[0-24-6])|[A-CE-QS-Z][0-9]{1,2})$")
@@ -48,7 +52,7 @@ def require(roles):
 @frappe.whitelist(methods=["POST"])
 def explain(rule: str, reference_doctype: str, reference_name: str, reason: str, note: str, gstin: str | None = None,
 			period: str | None = None) -> str:  # fmt: skip
-	"""Explain an issue (reason and note): it stays listed, marked Explained, no longer red. Accounts Manager, Accounts Intelligence Manager or System Manager.
+	"""Explain an issue (reason and note): it stays listed, marked Explained, no longer red. Accounts Manager, GST Manager, Accounts Intelligence Manager or System Manager.
 
 	Take the arguments from an item of red_list: rule is its code (R1-R12, R14-R16 or another area's code;
 	never a D code, missing data, nor R13, the tie-out gap: explain that with explain_period);
@@ -124,7 +128,7 @@ def _make_reference(doctype: str, name: str) -> bool:
 
 @frappe.whitelist(methods=["POST"])
 def reopen(review: str) -> None:
-	"""Take an explanation back: its issue counts as red again. Accounts Manager, Accounts Intelligence Manager or System Manager.
+	"""Take an explanation back: its issue counts as red again. Accounts Manager, GST Manager, Accounts Intelligence Manager or System Manager.
 
 	review: the name of an Accounts Intelligence GST Review (the "review" of a red_list item). Sets it
 	Reopened and writes a GST Log row "Reopen". Returns nothing.
@@ -138,7 +142,7 @@ def reopen(review: str) -> None:
 
 @frappe.whitelist(methods=["POST"])
 def set_filed_figures(gstin: str, period: str, figures: str | dict) -> str:
-	"""Enter a filed GSTR-3B's Table 4 by hand and tie the period out again; returns its status. Accounts Manager, Accounts Intelligence Manager or System Manager.
+	"""Enter a filed GSTR-3B's Table 4 by hand and tie the period out again; returns its status. Accounts Manager, GST Manager, Accounts Intelligence Manager or System Manager.
 
 	GSTR-3B is the monthly (or quarterly) return in which input tax credit (ITC: GST paid on purchases, set
 	off against GST due) is claimed; its Table 4 is the ITC table: 4A available, 4B reversed, 4C net. The
@@ -169,7 +173,7 @@ def set_filed_figures(gstin: str, period: str, figures: str | dict) -> str:
 
 @frappe.whitelist(methods=["POST"])
 def explain_period(gstin: str, period: str, note: str) -> None:
-	"""Accept a filed period's tie-out gap (R13) with a note: it locks, the gap stays listed. Accounts Manager, Accounts Intelligence Manager or System Manager.
+	"""Accept a filed period's tie-out gap (R13) with a note: it locks, the gap stays listed. Accounts Manager, GST Manager, Accounts Intelligence Manager or System Manager.
 
 	Only a period in Gap, or Reopened with a gap, can be explained. gstin: one of the company's own GSTINs.
 	period: "MMYYYY". note: required. Locked, no claim moves into or out of the period. Writes the period
@@ -204,7 +208,7 @@ def explain_period(gstin: str, period: str, note: str) -> None:
 
 @frappe.whitelist(methods=["POST"])
 def reopen_period(gstin: str, period: str) -> None:
-	"""Unlock a tied or explained GSTR-3B period and tie it out again (Reopened until lock_period). Accounts Manager, Accounts Intelligence Manager or System Manager.
+	"""Unlock a tied or explained GSTR-3B period and tie it out again (Reopened until lock_period). Accounts Manager, GST Manager, Accounts Intelligence Manager or System Manager.
 
 	Reopened, its claims and filed figures can be corrected (fix_suggestion, apply_fix, set_filed_figures); a
 	gap meanwhile shows as R13. gstin: one of the company's own GSTINs. period: "MMYYYY". Sets its R13 review
@@ -267,7 +271,7 @@ def _pulls_on():
 
 @frappe.whitelist(methods=["POST"])
 def pull_now(gstin: str) -> None:
-	"""Queue a pull of the GSTIN's GST portal data now, as a background job; returns nothing. Accounts Manager or System Manager.
+	"""Queue a pull of the GSTIN's GST portal data now, as a background job; returns nothing. Accounts Manager, GST Manager or System Manager.
 
 	Refused unless "Pull from GST Portal" is on in Accounts Intelligence Settings. gstin: one of the
 	company's own GSTINs. The job (gst/pull.py, forced) downloads IMS, GSTR-2B, GSTR-2A and filed returns as
@@ -287,7 +291,7 @@ def pull_now(gstin: str) -> None:
 
 @frappe.whitelist(methods=["POST"])
 def regenerate_2b(gstin: str, period: str) -> None:
-	"""Ask the GST portal to regenerate the GSTIN's GSTR-2B of a month; a scheduled job downloads it when ready. Accounts Manager or System Manager.
+	"""Ask the GST portal to regenerate the GSTIN's GSTR-2B of a month; a scheduled job downloads it when ready. Accounts Manager, GST Manager or System Manager.
 
 	GSTR-2B is the portal's monthly statement of the supplier documents whose ITC the company may take;
 	regenerating it takes in IMS actions uploaded since it was made. Check first with regenerate_2b_check.
@@ -306,7 +310,7 @@ def regenerate_2b(gstin: str, period: str) -> None:
 
 @frappe.whitelist(methods=["GET"])
 def regenerate_2b_check(gstin: str, period: str | None = None) -> dict:
-	"""Say whether the GSTIN's GSTR-2B can be regenerated now, and why not, without any portal call. Writes nothing; Accounts Manager or System Manager.
+	"""Say whether the GSTIN's GSTR-2B can be regenerated now, and why not, without any portal call. Writes nothing; Accounts Manager, GST Manager or System Manager.
 
 	gstin: one of the company's own GSTINs. period: a month "MMYYYY"; left out, every month from the GST
 	start period is checked. Returns {"ok", "why", "period"}; without a period also "months" ([{"period",
@@ -322,23 +326,38 @@ def regenerate_2b_check(gstin: str, period: str | None = None) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def request_otp(gstin: str) -> dict | None:
-	"""Ask the GST portal to send the GSTIN's login OTP to its registered contact (India Compliance's own call). Accounts Manager or System Manager.
+	"""Ask the GST portal to send the GSTIN's login OTP to its registered contact (India Compliance's own call). Accounts Manager, GST Manager or System Manager.
 
-	Refused unless "Pull from GST Portal" is on; India Compliance also needs GST Settings permission. gstin:
+	Refused unless "Pull from GST Portal" is on; India Compliance also needs read on Company and on GST Inward Supply for the GSTIN's company. gstin:
 	one of the company's own GSTINs. Then call authenticate_otp with the OTP the user reads out: never guess
 	one. Returns India Compliance's answer: {"error_type": "otp_requested", "gstin"} when the OTP was sent.
 	"""
 	require(ACT_ROLES)
 	_pulls_on()
 	_own_gstin(gstin)
-	from india_compliance.gst_india.utils.gstr_utils import request_otp as ic_request_otp
+	return _start_portal_login(gstin)
 
-	return ic_request_otp(gstin)
+
+def _start_portal_login(gstin: str) -> dict | None:
+	"""India Compliance's own start of a login (TaxpayerAuthenticate.autheticate_with_otp without an OTP): fetch
+	this server's public IP, store it on the GSTIN's credential (the portal's ip-usr header, kept for the OTP
+	and the session) and ask for the OTP, under India Compliance's permission check and OTP answer handling.
+	Its request_otp alone is its resend: it sends the stored IP, none before a first login or after a session
+	reset, and the portal refuses it (412 GEN5001 "Missing Mandatory Params")."""
+	from india_compliance.gst_india.api_classes.taxpayer_base import TaxpayerBaseAPI, otp_handler
+	from india_compliance.gst_india.utils import validate_gstin_permission
+
+	@validate_gstin_permission
+	@otp_handler
+	def start(company_gstin: str):
+		return TaxpayerBaseAPI(company_gstin).autheticate_with_otp()
+
+	return start(gstin)
 
 
 @frappe.whitelist(methods=["POST"])
 def authenticate_otp(gstin: str, otp: str) -> dict | None:
-	"""Log the GSTIN in to the GST portal with the OTP the user received (India Compliance's own call), starting a portal session. Accounts Manager or System Manager.
+	"""Log the GSTIN in to the GST portal with the OTP the user received (India Compliance's own call), starting a portal session. Accounts Manager, GST Manager or System Manager.
 
 	Refused unless "Pull from GST Portal" is on. gstin: one of the company's own GSTINs. otp: the code from
 	request_otp, exactly as the user gives it. The session lets pulls, IMS upload and download and GSTR-2B
@@ -364,7 +383,7 @@ def dashboard_boot() -> dict:
 	"company", "gstins": [{"gstin", "state", "isd", "location"}], "start_period", "latest_period" (the
 	current month, "MMYYYY"), "can_explain", "can_act" (this user's rights), "pull_enabled", "pulls_enabled",
 	"codes" {issue code: title}, "pan_missing", "server_url", "settings_route"}. Read live, never cached. GST
-	viewers: Accounts User, Accounts Manager, Accounts Intelligence User or Manager, System Manager.
+	viewers: Accounts User, Accounts Manager, GST Manager, Accounts Intelligence User or Manager, System Manager.
 	"""
 	require(VIEW_ROLES)
 	from accounts_intelligence.gst import views
@@ -396,7 +415,7 @@ def setup_checklist() -> list:
 	"route" | None}]; keys otp, gstr1_filed, gstr3b_filed, gstr2a, ledger_opening, turnover_band, isd,
 	supplier_status, common_credit. Cached: refresh=1 works the answer out now instead of serving the stored
 	one (up to a day old). The portal session items (key "otp") are read at request time. GST viewers:
-	Accounts User, Accounts Manager, Accounts Intelligence User or Manager, System Manager.
+	Accounts User, Accounts Manager, GST Manager, Accounts Intelligence User or Manager, System Manager.
 	"""
 	require(VIEW_ROLES)
 	from accounts_intelligence.gst import checklist
@@ -411,7 +430,7 @@ def gstin_setup() -> list:
 	Returns [{"gstin" (None for an address carrying another PAN's GSTIN), "address", "addresses", "state",
 	"location", "category" (Regular, ISD, Composition, SEZ, ...), "isd", "counted", "why" (why it is not
 	counted), "note"}], counted ones first. Read live, like dashboard_boot: a setup screen read right after
-	an address is fixed. GST viewers: Accounts User, Accounts Manager, Accounts Intelligence User or Manager,
+	an address is fixed. GST viewers: Accounts User, Accounts Manager, GST Manager, Accounts Intelligence User or Manager,
 	System Manager.
 	"""
 	require(VIEW_ROLES)
@@ -433,7 +452,7 @@ def overview(gstin: str | None = None, from_period: str | None = None, to_period
 	explained}, missing, session_valid, last_pull, last_pull_result, last_ims_received, last_download}],
 	"overall" {tiles, red, missing}, "missing" [missing-data items], "setup" [addresses with another PAN's
 	GSTIN]}; tiles.drill holds each tile's request for breakup. Cached: refresh=1 works the answer out now
-	instead of serving the stored one (up to a day old). GST viewers: Accounts User, Accounts Manager,
+	instead of serving the stored one (up to a day old). GST viewers: Accounts User, Accounts Manager, GST Manager,
 	Accounts Intelligence User or Manager, System Manager.
 	"""
 	require(VIEW_ROLES)
@@ -456,7 +475,7 @@ def verdict(gstin: str | None = None) -> dict:
 	order only when no line is red and no return's status is unknown; amber lines are to watch. A line's link
 	names the page that shows it (close, portal, issues, reversals); drill.amount is a breakup request.
 	Cached: refresh=1 works the answer out now instead of serving the stored one (up to a day old). GST
-	viewers: Accounts User, Accounts Manager, Accounts Intelligence User or Manager, System Manager.
+	viewers: Accounts User, Accounts Manager, GST Manager, Accounts Intelligence User or Manager, System Manager.
 	"""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -482,7 +501,7 @@ def claims(
 	defer_reason, document (its GST Inward Supply), ims_action, period_2b, igst, cgst, sgst, cess, taxable,
 	ready_for, ready_kind "open" | "filed", step, why, late_period, late_ok, late_why, ...}], "totals"
 	{count, igst, cgst, sgst, cess}}. Cached: refresh=1 works the answer out now instead of serving the
-	stored one (up to a day old). GST viewers: Accounts User, Accounts Manager, Accounts Intelligence User or
+	stored one (up to a day old). GST viewers: Accounts User, Accounts Manager, GST Manager, Accounts Intelligence User or
 	Manager, System Manager.
 	"""
 	require(VIEW_ROLES)
@@ -501,7 +520,7 @@ def bill_detail(doctype: str, name: str) -> dict:
 	first period it can be claimed in), "controlled", "steps" (B2B bills: [{step 1-4, ok, why}]), "refusal"
 	(why it cannot be claimed in target_period, unclaimed bills only), "document" (the linked GST Inward
 	Supply), "tax", "document_amounts" and "log". Read live, not cached (read just before a write). GST
-	viewers: Accounts User, Accounts Manager, Accounts Intelligence User or Manager, System Manager.
+	viewers: Accounts User, Accounts Manager, GST Manager, Accounts Intelligence User or Manager, System Manager.
 	"""
 	require(VIEW_ROLES)
 	from accounts_intelligence import gst
@@ -551,7 +570,7 @@ def red_list(gstin: str | None = None) -> dict:
 	review}. An explained item stays listed, marked explained (explain, reopen). Returns {"items": [...],
 	"summary": {code: {section: {count, explained, red, amber, igst, cgst, sgst, cess, gross}}}}. Cached:
 	refresh=1 works the answer out now instead of serving the stored one (up to a day old). GST viewers:
-	Accounts User, Accounts Manager, Accounts Intelligence User or Manager, System Manager.
+	Accounts User, Accounts Manager, GST Manager, Accounts Intelligence User or Manager, System Manager.
 	"""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -571,7 +590,7 @@ def missing_data(gstin: str | None = None) -> list:
 	GSTINs; left out, every GSTIN and also D8 (an address carrying another PAN's GSTIN). Returns [{"code",
 	"area" "data", "severity", "gstin", "period", "message", "action", ...}]. Missing data cannot be
 	explained away: an item goes when the data arrives. Cached: refresh=1 works the answer out now instead of
-	serving the stored one (up to a day old). GST viewers: Accounts User, Accounts Manager, Accounts
+	serving the stored one (up to a day old). GST viewers: Accounts User, Accounts Manager, GST Manager, Accounts
 	Intelligence User or Manager, System Manager.
 	"""
 	require(VIEW_ROLES)
@@ -591,7 +610,7 @@ def filed_periods(gstin: str | None = None) -> list:
 	Manual), "difference" (JSON per head: filed net ITC less the register's), "drift", "explanation",
 	"last_checked"}] by GSTIN and period. A tied or explained period is locked: no claim moves into or out of
 	it. Cached: refresh=1 works the answer out now instead of serving the stored one (up to a day old). GST
-	viewers: Accounts User, Accounts Manager, Accounts Intelligence User or Manager, System Manager.
+	viewers: Accounts User, Accounts Manager, GST Manager, Accounts Intelligence User or Manager, System Manager.
 	"""
 	require(VIEW_ROLES)
 	_gstin_arg(gstin)
@@ -611,7 +630,7 @@ def portal_status(gstin: str | None = None) -> list:
 	missing, not due), "gstr3b" (filed, not verified, unknown, not filed, not due), "figures" (the tie-out
 	status), "missing" [codes]}], "items" [missing-data items]}], months from the GST start period to the
 	current one. Cached: refresh=1 works the answer out now instead of serving the stored one (up to a day
-	old). GST viewers: Accounts User, Accounts Manager, Accounts Intelligence User or Manager, System
+	old). GST viewers: Accounts User, Accounts Manager, GST Manager, Accounts Intelligence User or Manager, System
 	Manager.
 	"""
 	require(VIEW_ROLES)
@@ -626,11 +645,11 @@ def portal_status(gstin: str | None = None) -> list:
 
 @frappe.whitelist(methods=["POST"])
 def claim(doctype: str, names: str | list, period: str) -> dict:
-	"""Claim the ITC of the given bills in a GSTR-3B period; a bill failing a check is refused and left as it is. Accounts Manager or System Manager.
+	"""Claim the ITC of the given bills in a GSTR-3B period; a bill failing a check is refused and left as it is. Accounts Manager, GST Manager or System Manager.
 
 	doctype: "Purchase Invoice", "Bill of Entry" or "ISD Recipient Invoice". names: bill names, a JSON string
 	or a list. period: the GSTR-3B period to claim in, "MMYYYY". The user also needs submit permission on the
-	doctype and must see each bill. Each bill is checked against the claim chain (matched to its supplier
+	doctype (read for a GST Manager) and must see each bill. Each bill is checked against the claim chain (matched to its supplier
 	document, accepted in IMS, uploaded, in GSTR-2B; the period open, not locked). Writes each bill's ITC
 	Status (Claimed), ITC Claimed In and India Compliance's ITC Claim Period, an Info comment on it and a GST
 	Log row "Claim"; a filed period is tied out again. A claim goes into the return: call it only on the
@@ -642,7 +661,7 @@ def claim(doctype: str, names: str | list, period: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def claim_late(doctype: str, names: str | list) -> dict:
-	"""Claim bills missed in a filed GSTR-3B in the first open period after the filed ones, as "Missed in an earlier return". Accounts Manager or System Manager.
+	"""Claim bills missed in a filed GSTR-3B in the first open period after the filed ones, as "Missed in an earlier return". Accounts Manager, GST Manager or System Manager.
 
 	doctype: "Purchase Invoice", "Bill of Entry" or "ISD Recipient Invoice". names: bill names, a JSON string
 	or a list. The period is chosen per bill (a quarter's last month for a quarterly filer). A bill that
@@ -657,10 +676,10 @@ def claim_late(doctype: str, names: str | list) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def unclaim(doctype: str, names: str | list) -> dict:
-	"""Take back the ITC claims of the given bills: they become Unclaimed and India Compliance's ITC Claim Period "Deferred". Accounts Manager or System Manager.
+	"""Take back the ITC claims of the given bills: they become Unclaimed and India Compliance's ITC Claim Period "Deferred". Accounts Manager, GST Manager or System Manager.
 
 	doctype: "Purchase Invoice", "Bill of Entry" or "ISD Recipient Invoice". names: bill names, a JSON string
-	or a list. The user also needs submit permission on the doctype. Refused for a bill that is not claimed,
+	or a list. The user also needs submit permission on the doctype (read for a GST Manager). Refused for a bill that is not claimed,
 	or claimed in a locked period. Writes the bills, an Info comment on each and a GST Log row "Unclaim"; a
 	filed period is tied out again. Returns {"unclaimed": [names], "refused": {name: reason}}.
 	"""
@@ -670,7 +689,7 @@ def unclaim(doctype: str, names: str | list) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def defer(doctype: str, name: str, reason: str | None = None, note: str | None = None) -> None:
-	"""Record why an unclaimed bill is held back (its defer reason), or clear it; returns nothing. Accounts Manager or System Manager.
+	"""Record why an unclaimed bill is held back (its defer reason), or clear it; returns nothing. Accounts Manager, GST Manager or System Manager.
 
 	doctype: "Purchase Invoice", "Bill of Entry" or "ISD Recipient Invoice". name: the bill. reason: one of
 	"Awaiting portal", "Goods/services not received - Sec 16(2)(b)", "Payment pending over 180 days - Rule
@@ -684,7 +703,7 @@ def defer(doctype: str, name: str, reason: str | None = None, note: str | None =
 
 @frappe.whitelist(methods=["POST"])
 def claim_ready(gstin: str, period: str) -> dict:
-	"""Claim every bill of the GSTIN that is ready for the period (the Ready tab); a bill failing a check is refused. Accounts Manager or System Manager.
+	"""Claim every bill of the GSTIN that is ready for the period (the Ready tab); a bill failing a check is refused. Accounts Manager, GST Manager or System Manager.
 
 	gstin: one of the company's own GSTINs. period: the open GSTR-3B period "MMYYYY"; none in a locked one.
 	Check what it adds first with table4 (live=1: "ready"). Writes as claim does, per doctype. A claim goes
@@ -712,7 +731,7 @@ def fix_suggestion(gstin: str, period: str) -> dict:
 	cess} (filed net ITC less the register's), "unclaim" [rows], "claim" [rows], "residual" (the gap left
 	after them)}; rows {doctype, name, supplier, bill_no, bill_date, igst, cgst, sgst, cess, reason}. A
 	locked period gets no moves: reopen it first. Pass the rows to apply_fix. Read live, not cached. GST
-	viewers: Accounts User, Accounts Manager, Accounts Intelligence User or Manager, System Manager.
+	viewers: Accounts User, Accounts Manager, GST Manager, Accounts Intelligence User or Manager, System Manager.
 	"""
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
@@ -723,10 +742,10 @@ def fix_suggestion(gstin: str, period: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def apply_fix(gstin: str, period: str, unclaim: str | list, claim: str | list) -> dict:
-	"""Apply a register correction to a filed, unlocked GSTR-3B period (unclaim and claim the given bills), then tie it out again. Accounts Manager or System Manager.
+	"""Apply a register correction to a filed, unlocked GSTR-3B period (unclaim and claim the given bills), then tie it out again. Accounts Manager, GST Manager or System Manager.
 
-	It claims and unclaims bills, so it needs the claim roles as well as the explain roles (Accounts Manager
-	or System Manager). gstin: one of the company's own GSTINs. period: "MMYYYY". unclaim, claim: lists of
+	It claims and unclaims bills, so it needs the claim roles as well as the explain roles (Accounts Manager,
+	GST Manager or System Manager). gstin: one of the company's own GSTINs. period: "MMYYYY". unclaim, claim: lists of
 	{doctype, name} (a JSON string or a list), usually fix_suggestion's rows. All or nothing: one bill
 	refused and nothing is written. Refused on a locked period: reopen_period first. Writes the bills, the
 	period record and GST Log rows. Call it only on the user's explicit yes. Returns {"unclaimed", "claimed",
@@ -747,7 +766,7 @@ def apply_fix(gstin: str, period: str, unclaim: str | list, claim: str | list) -
 
 @frappe.whitelist(methods=["POST"])
 def lock_period(gstin: str, period: str) -> str:
-	"""Tie a reopened GSTR-3B period out again with its stored filed figures; it locks if it ties. Accounts Manager, Accounts Intelligence Manager or System Manager.
+	"""Tie a reopened GSTR-3B period out again with its stored filed figures; it locks if it ties. Accounts Manager, GST Manager, Accounts Intelligence Manager or System Manager.
 
 	Only a Reopened period, and only while India Compliance shows its GSTR-3B filed (else refused, nothing
 	written). gstin: one of the company's own GSTINs. period: "MMYYYY". Writes the period record and a GST Log
@@ -810,7 +829,7 @@ def ims_rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
 	claimed_in, accept_ok, why}], "counts" {all, decide, upload, unmatched}, "session_valid"}. Cached:
 	refresh=1 works the answer out now instead of serving the stored one (up to a day old). live=1 works it
 	out in the request and stores nothing: use it right before ims_upload. GST viewers: Accounts User,
-	Accounts Manager, Accounts Intelligence User or Manager, System Manager.
+	Accounts Manager, GST Manager, Accounts Intelligence User or Manager, System Manager.
 	"""
 	require(VIEW_ROLES)
 	_own_gstin(gstin)
@@ -821,7 +840,7 @@ def ims_rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def ims_action(gstin: str, names: str | list, action: str) -> dict:
-	"""Set an IMS action on the GSTIN's supplier documents here, not yet on the portal (ims_upload sends it). Accounts Manager or System Manager.
+	"""Set an IMS action on the GSTIN's supplier documents here, not yet on the portal (ims_upload sends it). Accounts Manager, GST Manager or System Manager.
 
 	Refused ones are left as they are. gstin: one of the company's own GSTINs. names: GST Inward Supply
 	names, a JSON string or a list. action: "Accepted", "Rejected", "Pending" or "No Action". Refused: a
@@ -839,7 +858,7 @@ def ims_action(gstin: str, names: str | list, action: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def ims_upload(gstin: str) -> dict:
-	"""Send the GSTIN's waiting IMS actions to the GST portal (India Compliance's save, then reset), behind the claim guards. Accounts Manager or System Manager.
+	"""Send the GSTIN's waiting IMS actions to the GST portal (India Compliance's save, then reset), behind the claim guards. Accounts Manager, GST Manager or System Manager.
 
 	Refused unless "Pull from GST Portal" is on and the GSTIN has a valid portal session. It reads the
 	portal's answer to the last upload first: nothing is sent while that one is still processing. gstin: one
@@ -857,7 +876,7 @@ def ims_upload(gstin: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def ims_download(gstin: str) -> dict:
-	"""Download the GSTIN's IMS documents from the GST portal now and match them to bills (India Compliance's reconciler). Accounts Manager or System Manager.
+	"""Download the GSTIN's IMS documents from the GST portal now and match them to bills (India Compliance's reconciler). Accounts Manager, GST Manager or System Manager.
 
 	Refused unless "Pull from GST Portal" is on and the GSTIN has a valid portal session. gstin: one of the
 	company's own GSTINs. Reads the portal's answer to the last upload first, writes the documents, the
@@ -880,7 +899,7 @@ def match_candidates(inward: str) -> list:
 	after India Compliance's cleaning +2, each tax head within the tolerance +1, invoice dates within 7 days
 	+1 (best 7). Returns [{"doctype", "name", "supplier", "bill_no", "bill_date", "igst", "cgst", "sgst",
 	"cess", "score", "why"}]. Read live, not cached (read just before match_link). GST viewers: Accounts
-	User, Accounts Manager, Accounts Intelligence User or Manager, System Manager.
+	User, Accounts Manager, GST Manager, Accounts Intelligence User or Manager, System Manager.
 	"""
 	require(VIEW_ROLES)
 	_inward_gstin(inward)
@@ -891,7 +910,7 @@ def match_candidates(inward: str) -> list:
 
 @frappe.whitelist(methods=["POST"])
 def match_link(inward: str, doctype: str, name: str) -> dict:
-	"""Link a supplier document to a bill (India Compliance's manual match). Accounts Manager or System Manager.
+	"""Link a supplier document to a bill (India Compliance's manual match). Accounts Manager, GST Manager or System Manager.
 
 	inward: the GST Inward Supply name. doctype: "Purchase Invoice", "Bill of Entry" or "ISD Recipient
 	Invoice". name: a submitted bill of the company on the document's GSTIN (match_candidates lists them).
@@ -907,7 +926,7 @@ def match_link(inward: str, doctype: str, name: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def match_unlink(inward: str) -> dict:
-	"""Unlink a supplier document from its bill and keep it out of automatic matching (India Compliance's "Unlinked"). Accounts Manager or System Manager.
+	"""Unlink a supplier document from its bill and keep it out of automatic matching (India Compliance's "Unlinked"). Accounts Manager, GST Manager or System Manager.
 
 	inward: the GST Inward Supply name. Refused where it would unlink a claimed bill's document. Writes the
 	document and a GST Log row "IMS". Returns {"message"}.
@@ -950,7 +969,7 @@ def autopilot_activity(gstin: str | None = None, limit: str | int | None = 100) 
 	to 500). Returns [{"name" (the GST Log row: pass it to autopilot_undo), "at", "kind" (link, accept,
 	upload, claim, draft, regenerate, error), "action", "gstin", "period", "documents", "count", "message",
 	"actor" "Autopilot", "run_by", "undone", "undo_ok", "why"}]. Cached: refresh=1 works the answer out now
-	instead of serving the stored one (up to a day old). GST viewers: Accounts User, Accounts Manager,
+	instead of serving the stored one (up to a day old). GST viewers: Accounts User, Accounts Manager, GST Manager,
 	Accounts Intelligence User or Manager, System Manager.
 	"""
 	require(VIEW_ROLES)
@@ -962,7 +981,7 @@ def autopilot_activity(gstin: str | None = None, limit: str | int | None = 100) 
 
 @frappe.whitelist(methods=["POST"])
 def autopilot_undo(log_name: str) -> dict:
-	"""Take back one autopilot action where it still can: unclaim, put the IMS action back, unlink or delete the draft. Accounts Manager or System Manager.
+	"""Take back one autopilot action where it still can: unclaim, put the IMS action back, unlink or delete the draft. Accounts Manager, GST Manager or System Manager.
 
 	log_name: the GST Log row of the action (source Autopilot; autopilot_activity's "name"). Refused where
 	undo_ok is false: an upload or a regeneration (made on the portal), an IMS action already sent, a
@@ -977,7 +996,7 @@ def autopilot_undo(log_name: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def autopilot_run(gstin: str | None = None) -> dict:
-	"""Run the autopilot now for every own GSTIN or one: link, accept in IMS, claim, draft reversals, upload to the portal. Accounts Manager or System Manager.
+	"""Run the autopilot now for every own GSTIN or one: link, accept in IMS, claim, draft reversals, upload to the portal. Accounts Manager, GST Manager or System Manager.
 
 	Each GSTIN is its own transaction, committed inside its lock, the upload last (autopilot._run_one). The
 	steps: read the portal's answer to earlier uploads; link exact matches; accept exactly matching IMS
@@ -1094,7 +1113,7 @@ def gstr1_detail(gstin: str, period: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def gstr1_recompute(gstin: str, period: str) -> dict:
-	"""Work one GSTR-1 period out again from the books and India Compliance's filed data and store the result; Accounts Manager or System Manager only.
+	"""Work one GSTR-1 period out again from the books and India Compliance's filed data and store the result; Accounts Manager, GST Manager or System Manager only.
 
 	Changes no books and nothing of India Compliance's; writes the period's Accounts Intelligence GST Return
 	record and commits it with the request (the claim roles). gstin: one of the company's own GSTINs.
@@ -1218,7 +1237,7 @@ def credit_ledger(gstin: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def set_ledger_opening(gstin: str, values: str | dict) -> dict:
-	"""Set the credit ledger's opening balance per head and log it in the GST Log; Accounts Manager, Accounts Intelligence Manager or System Manager.
+	"""Set the credit ledger's opening balance per head and log it in the GST Log; Accounts Manager, GST Manager, Accounts Intelligence Manager or System Manager.
 
 	The opening is the electronic credit ledger's balance before the first period under control.
 	gstin: one of the company's own GSTINs. values: {igst, cgst, sgst, cess} in rupees, as a JSON string or
@@ -1236,7 +1255,7 @@ def set_ledger_opening(gstin: str, values: str | dict) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def set_ecrs_opening(gstin: str, values: str | dict) -> dict:
-	"""Set the ECRS opening balance per head and log it in the GST Log; Accounts Manager, Accounts Intelligence Manager or System Manager.
+	"""Set the ECRS opening balance per head and log it in the GST Log; Accounts Manager, GST Manager, Accounts Intelligence Manager or System Manager.
 
 	The ECRS (Electronic Credit Reversal and Re-claimed Statement) opening is ITC reversed in GSTR-3B 4(B)(2) before
 	the first period under control and not reclaimed yet, as the portal's ECRS statement shows it. Until it is entered
@@ -1256,7 +1275,7 @@ def set_ecrs_opening(gstin: str, values: str | dict) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def set_due_date(gstin: str, return_type: str, period: str, due_date: str | None = None) -> dict:
-	"""Set or clear a return period's due date as extended by notification, logged in the GST Log; Accounts Manager, Accounts Intelligence Manager or System Manager.
+	"""Set or clear a return period's due date as extended by notification, logged in the GST Log; Accounts Manager, GST Manager, Accounts Intelligence Manager or System Manager.
 
 	gstin: one of the company's own GSTINs. return_type: "GSTR-1" or "GSTR-3B". period: "MMYYYY" (a
 	quarterly filer's month means its quarter). due_date: "YYYY-MM-DD", after the period ends; empty or left
@@ -1284,7 +1303,7 @@ def set_due_date(gstin: str, return_type: str, period: str, due_date: str | None
 
 @frappe.whitelist(methods=["POST"])
 def set_filed_tables(gstin: str, period: str, tables: str | dict) -> dict:
-	"""Store GSTR-3B tables 5.1 / 6.1 typed from the filed return, logged in the GST Log; Accounts Manager, Accounts Intelligence Manager or System Manager.
+	"""Store GSTR-3B tables 5.1 / 6.1 typed from the filed return, logged in the GST Log; Accounts Manager, GST Manager, Accounts Intelligence Manager or System Manager.
 
 	Only for a table the portal's data cannot give.
 	gstin: one of the company's own GSTINs. period: a filed GSTR-3B period "MMYYYY".
@@ -1385,7 +1404,7 @@ def _json_list(value) -> list:
 
 @frappe.whitelist(methods=["POST"])
 def book_reversal(rule: str, gstin: str, items: str | list, period: str | None = None) -> dict:
-	"""Book a draft "Reversal Of ITC" journal entry with Draft reversal register rows (Rules 37, 37A, 42, 43); Accounts Manager or System Manager only.
+	"""Book a draft "Reversal Of ITC" journal entry with Draft reversal register rows (Rules 37, 37A, 42, 43); Accounts Manager, GST Manager or System Manager only.
 
 	Nothing is submitted: a person reviews and submits the journal entry. Logged in the GST Log.
 	rule: "Rule 37", "Rule 37A", "Rule 42" or "Rule 43". gstin: one of the company's own GSTINs.
@@ -1405,7 +1424,7 @@ def book_reversal(rule: str, gstin: str, items: str | list, period: str | None =
 
 @frappe.whitelist(methods=["POST"])
 def book_reclaim(register_names: str | list, period: str | None = None) -> dict:
-	"""Create one draft "Reclaim of ITC Reversal" journal entry for reversal register rows due for reclaim; Accounts Manager or System Manager only.
+	"""Create one draft "Reclaim of ITC Reversal" journal entry for reversal register rows due for reclaim; Accounts Manager, GST Manager or System Manager only.
 
 	Nothing is submitted: a person reviews and submits the journal entry. Logged in the GST Log.
 	register_names: a JSON string or list of reversal register names (a reversals row's "register"), of one
@@ -1510,7 +1529,7 @@ def jobwork(gstin: str | None = None) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def mark_itc04_filed(gstin: str, period: str, filed: str | int = 1) -> dict:
-	"""Mark one GSTIN's ITC-04 for a period filed on the portal, or not, and log it in the GST Log; Accounts Manager, Accounts Intelligence Manager or System Manager.
+	"""Mark one GSTIN's ITC-04 for a period filed on the portal, or not, and log it in the GST Log; Accounts Manager, GST Manager, Accounts Intelligence Manager or System Manager.
 
 	Nothing is sent to the portal: it records what was filed there. gstin: one of the company's own GSTINs.
 	period: "H1 2026-27", "H2 2026-27" or "2026-27" (yearly). filed: 1 (default) filed, 0 not filed.
@@ -1551,7 +1570,7 @@ def annual(gstin: str, fy: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def annual_recompute(gstin: str, fy: str) -> dict:
-	"""Work one GSTIN's GSTR-9 / 9C year out again and store it, logged in the GST Log; Accounts Manager or System Manager only.
+	"""Work one GSTIN's GSTR-9 / 9C year out again and store it, logged in the GST Log; Accounts Manager, GST Manager or System Manager only.
 
 	Worked out from the filed returns, the register, GSTR-2B and the books. Lines typed by hand
 	(annual_manual) stay. Changes no books. gstin: one of the company's own GSTINs.
@@ -1568,7 +1587,7 @@ def annual_recompute(gstin: str, fy: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def annual_manual(gstin: str, fy: str, key: str, values: str | dict | None = None) -> dict:
-	"""Type one GSTR-9 / 9C line the returns cannot give, or take it back, logged in the GST Log; Accounts Manager, Accounts Intelligence Manager or System Manager.
+	"""Type one GSTR-9 / 9C line the returns cannot give, or take it back, logged in the GST Log; Accounts Manager, GST Manager, Accounts Intelligence Manager or System Manager.
 
 	gstin: one of the company's own GSTINs. fy: "2026-2027". key: GSTR-9 6K, 6L, 6M, 7B, 7F, 7G, 8E, 8F or
 	14-paid; GSTR-9C 5B to 5O, 12B or 12C. values: {taxable, igst, cgst, sgst, cess} in rupees, a JSON
@@ -1767,7 +1786,7 @@ def compare(kind: str, gstin: str | None = None, period: str | None = None, view
 
 @frappe.whitelist(methods=["POST"])
 def supplier_followup(gstin: str, supplier_gstin: str, period: str) -> dict:
-	"""E-mail one supplier its bills missing in the period's GSTR-2B and log it in the GST Log ("Follow-up"); Accounts Manager or System Manager only.
+	"""E-mail one supplier its bills missing in the period's GSTR-2B and log it in the GST Log ("Follow-up"); Accounts Manager, GST Manager or System Manager only.
 
 	A real e-mail goes to the supplier's primary contact (else the first linked contact with an e-mail).
 	Refused before the period's GSTR-2B is downloaded, when nothing of it is missing, and within 24 h of the
@@ -1807,7 +1826,7 @@ def cases(gstin: str | None = None, kind: str | None = None, status: str | None 
 
 @frappe.whitelist(methods=["POST"])
 def case_save(values: str | dict) -> dict:
-	"""Create a GST case (notice, order or application) or change one, with its payments; Accounts Manager, Accounts Intelligence Manager or System Manager.
+	"""Create a GST case (notice, order or application) or change one, with its payments; Accounts Manager, GST Manager, Accounts Intelligence Manager or System Manager.
 
 	values: a JSON string or object of the case's fields: kind, form, section, reference_no, gstin, subject,
 	issued_on, due_date, next_date, period_from, period_to, status, outcome, closed_on, authority,

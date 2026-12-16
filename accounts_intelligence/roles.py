@@ -44,7 +44,7 @@ def check_app_permission() -> bool:
 
 
 def gst_viewer() -> bool:
-	"""GST control is on here and the user may see its pages (Accounts User or Manager, the app's roles)."""
+	"""GST control is on here and the user may see its pages (Accounts User or Manager, GST Manager, the app's roles)."""
 	from accounts_intelligence import gst
 	from accounts_intelligence.gst.api import VIEW_ROLES
 

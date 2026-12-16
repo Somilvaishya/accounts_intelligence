@@ -475,8 +475,15 @@ class TestLiabilityStatements(ReconAsserts, LiabilityCase):
 		frappe.db.sql("update `tabPurchase Invoice` set docstatus = 2 where company_gstin = %s", COMPANY_GSTIN)
 
 	def rcm_bill(self):
+		"""A reverse-charge bill of November submitted on 10 Dec 2026, before file_3b's filing date (15 Dec), so its tax
+		is in the filed return whatever day the test runs (a bill submitted after the filing is left out of it)."""
 		with patch("frappe.enqueue"):
-			return self.make_pi(posting_date=NOV, set_posting_time=1, is_reverse_charge=1, is_in_state_rcm=1)
+			bill = self.make_pi(posting_date=NOV, set_posting_time=1, is_reverse_charge=1, is_in_state_rcm=1)
+		frappe.db.sql("update `tabPurchase Invoice` set creation = '2026-12-10 10:00:00', modified = '2026-12-10 10:00:00' "
+					  "where name = %s", bill.name)  # fmt: skip
+		frappe.db.sql("update `tabVersion` set creation = '2026-12-10 10:00:00' where ref_doctype = 'Purchase Invoice' "
+					  "and docname = %s", bill.name)  # fmt: skip
+		return bill
 
 	def test_rcm_paid_in_cash_nil(self):
 		self.rcm_bill()
