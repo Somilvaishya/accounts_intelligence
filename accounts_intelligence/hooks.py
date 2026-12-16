@@ -328,20 +328,28 @@ website_route_rules = [{"from_route": "/intelligence/<path:app_path>", "to_route
 # epoch on every migrate (no answer of the code before a deploy is served after it).
 # The stored GSTR-9 years worked out by code since corrected (an older shape): migrate only queues a long-queue job
 # that works out again those still due (gst/annual/year.py after_migrate / recompute_outdated).
+# The GST Manager role and its read only grants on GST documents and reports (gst/role.py), where India Compliance is
+# installed; uninstalling takes the grants back.
 after_install = [
 	"accounts_intelligence.account.setup",
 	"accounts_intelligence.roles.setup",
 	"accounts_intelligence.gst.fields.setup",
 	"accounts_intelligence.gst.fresh.setup",
+	"accounts_intelligence.gst.role.setup",
 ]
 after_migrate = [
 	"accounts_intelligence.account.setup",
 	"accounts_intelligence.roles.setup",
 	"accounts_intelligence.gst.fields.setup",
 	"accounts_intelligence.gst.fresh.setup",
+	"accounts_intelligence.gst.role.setup",
 	"accounts_intelligence.gst.annual.year.after_migrate",
 ]
-before_uninstall = ["accounts_intelligence.account.remove", "accounts_intelligence.gst.fields.remove"]
+before_uninstall = [
+	"accounts_intelligence.account.remove",
+	"accounts_intelligence.gst.fields.remove",
+	"accounts_intelligence.gst.role.remove",
+]
 # GST claim register (gst/bill_hooks.py): India Compliance's ITC Claim Period follows the register on every bill
 # it claims ITC on. These run after India Compliance's own hooks.
 _GST_BILL_EVENTS = {

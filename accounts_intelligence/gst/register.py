@@ -234,12 +234,20 @@ def deferred_recheck():
 		frappe.local.ai_gst_deferred_recheck = None
 
 
+def _claim_right(doctype: str) -> str:
+	"""The right on the bills a claim, an unclaim or a defer reason needs: submit, but read for a GST Manager, whose
+	claims are GST actions on bills they may only read (gst/role.py)."""
+	from accounts_intelligence.gst.role import GST_MANAGER
+
+	return "read" if GST_MANAGER in frappe.get_roles() else "submit"
+
+
 def _permitted(doctype: str, names) -> set[str]:
-	"""The bills the user may claim or unclaim: submit right on the doctype, and each bill visible to them
-	(user permissions), in two queries however many bills there are."""
+	"""The bills the user may claim or unclaim: submit right on the doctype (read for a GST Manager), and each bill
+	visible to them (user permissions), in two queries however many bills there are."""
 	if doctype not in gst.DOCTYPES:
 		frappe.throw(_("{0} is not a document the GST claim register covers.").format(doctype))
-	frappe.has_permission(doctype, "submit", throw=True)
+	frappe.has_permission(doctype, _claim_right(doctype), throw=True)
 	if not names:
 		return set()
 	return set(
@@ -268,7 +276,7 @@ def _not_controlled(doctype, row, name, allowed) -> str | None:
 
 
 def _check_permission(doctype, name):
-	frappe.has_permission(doctype, "submit", doc=name, throw=True)
+	frappe.has_permission(doctype, _claim_right(doctype), doc=name, throw=True)
 
 
 def _write(

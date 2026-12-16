@@ -94,12 +94,18 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-12 22:00:00.000000",
+ "modified": "2026-12-16 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts Intelligence",
  "name": "Accounts Intelligence GST Annual",
  "owner": "Administrator",
  "permissions": [
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "GST Manager"
+  },
   {
    "role": "System Manager",
    "read": 1,

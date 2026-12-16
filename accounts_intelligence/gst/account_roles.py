@@ -506,7 +506,7 @@ def suggest(company: str | None = None) -> dict:
 	balance}], unplaced [accounts whose GSTIN or head the name cannot tell], redundant [{account, why, advice}: legacy
 	"Old", company-wide duplicates, rate-specific, unused, groups: move the balance, then disable; never delete],
 	classification [{account, root_type, expected, why}], india_compliance {type: [accounts]} (they stay in GST
-	Settings)}. Roles: Accounts User, Accounts Manager, Accounts Intelligence User / Manager, System Manager.
+	Settings)}. Roles: Accounts User, Accounts Manager, GST Manager, Accounts Intelligence User / Manager, System Manager.
 	"""
 	from accounts_intelligence.gst.api import VIEW_ROLES, require
 
