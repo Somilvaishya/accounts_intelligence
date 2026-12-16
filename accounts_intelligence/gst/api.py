@@ -322,23 +322,38 @@ def regenerate_2b_check(gstin: str, period: str | None = None) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def request_otp(gstin: str) -> dict | None:
-	"""Ask the GST portal to send the GSTIN's login OTP to its registered contact (India Compliance's own call). Accounts Manager or System Manager.
+	"""Ask the GST portal to send the GSTIN's login OTP to its registered contact (India Compliance's own call). Accounts Manager, GST Manager or System Manager.
 
-	Refused unless "Pull from GST Portal" is on; India Compliance also needs GST Settings permission. gstin:
+	Refused unless "Pull from GST Portal" is on; India Compliance also needs read on Company and on GST Inward Supply for the GSTIN's company. gstin:
 	one of the company's own GSTINs. Then call authenticate_otp with the OTP the user reads out: never guess
 	one. Returns India Compliance's answer: {"error_type": "otp_requested", "gstin"} when the OTP was sent.
 	"""
 	require(ACT_ROLES)
 	_pulls_on()
 	_own_gstin(gstin)
-	from india_compliance.gst_india.utils.gstr_utils import request_otp as ic_request_otp
+	return _start_portal_login(gstin)
 
-	return ic_request_otp(gstin)
+
+def _start_portal_login(gstin: str) -> dict | None:
+	"""India Compliance's own start of a login (TaxpayerAuthenticate.autheticate_with_otp without an OTP): fetch
+	this server's public IP, store it on the GSTIN's credential (the portal's ip-usr header, kept for the OTP
+	and the session) and ask for the OTP, under India Compliance's permission check and OTP answer handling.
+	Its request_otp alone is its resend: it sends the stored IP, none before a first login or after a session
+	reset, and the portal refuses it (412 GEN5001 "Missing Mandatory Params")."""
+	from india_compliance.gst_india.api_classes.taxpayer_base import TaxpayerBaseAPI, otp_handler
+	from india_compliance.gst_india.utils import validate_gstin_permission
+
+	@validate_gstin_permission
+	@otp_handler
+	def start(company_gstin: str):
+		return TaxpayerBaseAPI(company_gstin).autheticate_with_otp()
+
+	return start(gstin)
 
 
 @frappe.whitelist(methods=["POST"])
 def authenticate_otp(gstin: str, otp: str) -> dict | None:
-	"""Log the GSTIN in to the GST portal with the OTP the user received (India Compliance's own call), starting a portal session. Accounts Manager or System Manager.
+	"""Log the GSTIN in to the GST portal with the OTP the user received (India Compliance's own call), starting a portal session. Accounts Manager, GST Manager or System Manager.
 
 	Refused unless "Pull from GST Portal" is on. gstin: one of the company's own GSTINs. otp: the code from
 	request_otp, exactly as the user gives it. The session lets pulls, IMS upload and download and GSTR-2B
