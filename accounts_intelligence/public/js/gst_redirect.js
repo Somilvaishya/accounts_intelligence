@@ -1,10 +1,11 @@
 // Accounts Intelligence GST control (gst/boot.py sets frappe.boot.ai_gst_enabled).
-// While it is on, IMS decisions and matching are done on Accounts Intelligence's IMS page, through its claim
-// guards. India Compliance's GST Invoice Management System and Purchase Reconciliation Tool only lead there:
-// their actions are hidden, a note says why, and the page opens. Their server methods stay guarded anyway.
+// While it is on, matching is done on Accounts Intelligence's IMS page, through its claim guards. India
+// Compliance's Purchase Reconciliation Tool only leads there: its actions are hidden, a note says why, and the
+// page opens. Its GST Invoice Management System opens on the desk as it is, for now, until the GST pages take
+// all of its work. Both keep their server methods guarded (gst/ims_guard.py).
 (() => {
 	const PAGE = "/intelligence/gst/ims";
-	const FORMS = ["GST Invoice Management System", "Purchase Reconciliation Tool"];
+	const FORMS = ["Purchase Reconciliation Tool"];
 	const NOTE = __("GST control is on: IMS decisions and matching are done in Accounts Intelligence.");
 
 	const lead = (frm) => {
