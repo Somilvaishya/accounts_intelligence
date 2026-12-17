@@ -13,9 +13,9 @@ import {
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
 import { useGstLoad } from "../../gst/fresh";
-import { HEAD_LABEL, count, humanize, imsTone, isBill, isPeriod, periodLabel, rupees, taxOf } from "../../gst/format";
+import { HEAD_LABEL, count, humanize, imsTone, isBill, periodLabel, rupees, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
-import { Badge, Dialog, ErrorText, GstinChooser, PageHead, Tabs, oneGstin } from "../../gst/ui";
+import { Badge, Dialog, ErrorText, GstinChooser, PageHead, Tabs, oneGstin, rangeLabel } from "../../gst/ui";
 
 const VIEW_LABEL: Record<ImsView, string> = { decide: "To decide", upload: "To upload", unmatched: "Unmatched", all: "All" };
 
@@ -36,9 +36,12 @@ export default function Ims() {
   const [params, setParams] = useSearchParams();
   const gstin = boot ? oneGstin(boot, shell.gstin) : "";
   const view: ImsView = (IMS_VIEWS as readonly string[]).includes(params.get("view") ?? "") ? (params.get("view") as ImsView) : "decide";
-  // The GSTR-2B period: one a link asked for, else the last month of the period chosen at the top, else every period.
-  const ownPeriod = isPeriod(params.get("period")) ? params.get("period")! : "";
-  const period = ownPeriod || shell.month || "";
+  // The period chosen at the top (a month, a quarter, a year, a range) narrows the list: each document is of one month,
+  // its GSTR-2B period once a GSTR-2B carries it, else its supplier's return period. A link's own `period` becomes the
+  // top bar's on arrival (GstLayout). With none chosen: every document.
+  const { range } = shell;
+  const ranged = !!(range.from || range.to);
+  const period = `${range.from ?? ""}-${range.to ?? ""}`;
   const q = (params.get("q") ?? "").trim();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   // The rows the table shows (its search and column filters): a bulk action acts on the ticked ones among them only.
@@ -48,7 +51,7 @@ export default function Ims() {
   const [match, setMatch] = useState<ImsRow | null>(null);
 
   const loaded = useGstLoad(
-    () => (gstin ? whenBoot(shell, () => getImsRows(gstin, view, period || undefined).then((data) => ({ key: `${gstin}|${view}|${period}`, data })))
+    () => (gstin ? whenBoot(shell, () => getImsRows(gstin, view, undefined, false, range).then((data) => ({ key: `${gstin}|${view}|${period}`, data })))
       : new Promise<{ key: string; data: ImsRows }>(() => {})),
     `${gstin}|${view}|${period}|${shell.version}|${!!boot}`,
   );
@@ -88,10 +91,8 @@ export default function Ims() {
   return (
     <div className="space-y-5">
       <PageHead title="IMS & matching" caption="Decide each supplier document, upload the decisions to the portal, and match documents to bills."
-        month={ownPeriod ? null : shell.month ?? null}
-        shown={fresh && q ? [rows.length, fresh.rows.length] : null}
+        range shown={fresh && q ? [rows.length, fresh.rows.length] : null}
         filters={[
-          !!ownPeriod && { key: "period", label: <>GSTR-2B period: {periodLabel(ownPeriod)}</>, params: ["period", "quarter"], title: "The period chosen at the top" },
           !!q && { key: "q", label: <>Document: <span className="break-all">{q}</span></>, params: ["q"], title: "Every document" },
         ]} />
 
@@ -100,6 +101,8 @@ export default function Ims() {
         <>
           <PortalBar shell={shell} boot={boot} gstin={gstin} session={same?.session_valid} toUpload={counts?.upload}
             loading={!same && !loaded.error} onUpload={() => setDialog({ kind: "upload" })} onDownload={() => setDialog({ kind: "download" })} />
+
+          {ranged && <Outside shell={shell} boot={boot} outside={same?.outside} />}
 
           <Tabs label="IMS documents" value={view} onChange={(v) => set({ view: v })}
             tabs={IMS_VIEWS.map((v) => ({ key: v, label: VIEW_LABEL[v], count: counts?.[v], tone: v === "all" ? undefined : "warn" }))} />
@@ -188,6 +191,21 @@ export default function Ims() {
   );
 }
 
+/** With a period chosen at the top: the work in other months, said in words with one click to see it. A document is
+ * listed under one month, so a decision due in another month is never just missing from the list. */
+function Outside({ shell, boot, outside }: { shell: GstShell; boot: ReadyBoot; outside?: ImsRows["outside"] }) {
+  const parts = !outside ? [] : ([["decide", "to decide"], ["upload", "to upload"], ["unmatched", "unmatched"]] as const)
+    .filter(([key]) => outside[key] > 0).map(([key, label]) => `${count(outside[key])} ${label}`);
+  if (!parts.length) return null;
+  return (
+    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200" role="status">
+      <Icon name="alert" className="h-4 w-4 shrink-0" />
+      <span>Outside {rangeLabel(boot, shell.range)}: {parts.join(", ")}. Each document is listed under one month: its GSTR-2B month, else its supplier's.</span>
+      <button type="button" className="font-medium underline hover:no-underline" onClick={() => shell.setRange({})}>Show every period</button>
+    </p>
+  );
+}
+
 /** The portal session and the two buttons that reach the portal. */
 function PortalBar({ shell, boot, gstin, session, toUpload, loading, onUpload, onDownload }: {
   shell: GstShell; boot: ReadyBoot; gstin: string; session?: boolean; toUpload?: number; loading: boolean;
@@ -236,7 +254,7 @@ function RowNote({ row, refused }: { row: ImsRow; refused?: string }) {
   return null;
 }
 
-function ActionDialog({ shell, gstin, action, rows, onClose, onDone }: {
+export function ActionDialog({ shell, gstin, action, rows, onClose, onDone }: {
   shell: GstShell; gstin: string; action: ImsDecision; rows: ImsRow[]; onClose: () => void; onDone: (refused: Record<string, string>) => void;
 }) {
   // The portal takes Pending only for some documents: the others are refused here, without a call.
@@ -280,7 +298,7 @@ const byLabel = (rows: ImsRow[], name: string) => {
 };
 
 /** One document: its bill now, Unlink, and the bills it could be, best first, with Link. */
-function MatchDialog({ shell, row, canAct, onClose }: { shell: GstShell; row: ImsRow; canAct: boolean; onClose: () => void }) {
+export function MatchDialog({ shell, row, canAct, onClose }: { shell: GstShell; row: ImsRow; canAct: boolean; onClose: () => void }) {
   const candidates = useGstLoad(() => getMatchCandidates(row.name), row.name, { track: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -476,7 +494,7 @@ function columnsFor(open: GstShell["openBill"], onMatch: (row: ImsRow) => void):
 }
 
 /** Upload the IMS decisions: how many wait is counted live (live=1), not from the page's cached answer. */
-function UploadDialog({ shell, gstin, onClose }: { shell: GstShell; gstin: string; onClose: () => void }) {
+export function UploadDialog({ shell, gstin, onClose }: { shell: GstShell; gstin: string; onClose: () => void }) {
   const live = useGstLoad(() => getImsRows(gstin, "upload", undefined, true), `${gstin}|upload|live`, { track: false });
   const waiting = live.data?.counts?.upload;
   return (

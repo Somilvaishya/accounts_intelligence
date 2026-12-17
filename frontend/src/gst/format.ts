@@ -165,6 +165,8 @@ export const PAGE_LABEL: Record<PageName, string> = {
   returns: "Returns",
   cases: "Notices & applications",
   reconciliations: "Reconciliations",
+  rcm: "Reverse charge",
+  flow: "Claim flow",
 };
 
 /** Where a GSTIN is, for a person: its location (the address title or city) and its state, once each. */

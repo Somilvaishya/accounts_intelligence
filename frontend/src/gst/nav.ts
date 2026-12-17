@@ -30,6 +30,7 @@ export interface NavTab {
 
 export const NAV: NavTab[] = [
   { key: "dashboard", label: "Dashboard", icon: "home", path: "", duties: [], companyOnly: true },
+  { key: "flow", label: "Claim flow", icon: "arrowRight", path: "/gst/flow", duties: [], companyOnly: true },
   {
     key: "purchases", label: "Purchases", icon: "inbox", companyOnly: true,
     duties: ["close.matched", "close.ims", "close.claims", "itc_16_4"],
@@ -37,6 +38,7 @@ export const NAV: NavTab[] = [
       { label: "Compare purchases", path: "/gst/compare", params: { tab: "purchases" }, hint: "Books vs GSTR-2B (or 2A) vs IMS, gaps first; by type" },
       { label: "IMS", path: "/gst/ims", hint: "Accept, reject or keep pending; upload" },
       { label: "Claims", path: "/gst/claims", hint: "ITC claimed, ready, stuck, missed" },
+      { label: "Reverse charge", path: "/gst/rcm", hint: "Tax you pay for the supplier: books vs GSTR-2B vs 3.1(d) filed" },
       { label: "Suppliers", path: "/gst/suppliers", hint: "Supplier-wise gaps and follow-up email" },
     ],
   },

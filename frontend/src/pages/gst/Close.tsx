@@ -106,7 +106,7 @@ function Chooser({ shell, boot }: { shell: GstShell; boot: ReadyBoot }) {
 
 /** The GSTIN's GSTR-3B periods as the server lists them (quarter-end months for a quarterly filer), newest
  * first; the arrows step to the period before or after. */
-function PeriodSelect({ value, periods, quarterly, onChange }: { value: string; periods: string[]; quarterly: boolean; onChange: (p: string) => void }) {
+export function PeriodSelect({ value, periods, quarterly, onChange }: { value: string; periods: string[]; quarterly: boolean; onChange: (p: string) => void }) {
   const options = [...periods];
   if (value && !options.includes(value)) options.push(value);
   options.sort((a, b) => periodKey(b).localeCompare(periodKey(a)));

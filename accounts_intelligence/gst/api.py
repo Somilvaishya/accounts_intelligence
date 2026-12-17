@@ -816,17 +816,27 @@ def _inward_gstin(inward: str) -> str:
 
 @frappe.whitelist(methods=["GET"])
 @fresh.cached(_view_own, live=True)
-def ims_rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
+def ims_rows(
+	gstin: str,
+	view: str = "all",
+	period: str | None = None,
+	from_period: str | None = None,
+	to_period: str | None = None,
+) -> dict:
 	"""Return the GSTIN's IMS documents with the bill each is linked to, counts per view and whether a portal session is on. Writes nothing; any GST viewer.
 
 	IMS (Invoice Management System) is where, on the GST portal, the buyer accepts, rejects or keeps pending
 	each supplier document before it reaches GSTR-2B. gstin: one of the company's own GSTINs. view: "all",
 	"decide" (No Action or Pending, linked to a bill), "upload" (decided here, not on the portal yet) or
-	"unmatched" (linked to no bill). period: "MMYYYY"; the documents of that GSTR-3B period's months. Returns
+	"unmatched" (linked to no bill). period: "MMYYYY"; the documents of that GSTR-3B period's months.
+	from_period, to_period: "MMYYYY"; the documents of the months from one to the other (either may be left
+	out), read only when period is not given. Each document is of one month: its GSTR-2B period once a
+	GSTR-2B carries it, else its supplier's return period (the row's month). Returns
 	{"rows": [{name (GST Inward Supply), supplier_gstin, supplier_name, bill_no, bill_date, doc_type,
-	classification, return_period_2b, igst, cgst, sgst, cess (a credit note negative), taxable_value,
-	ims_action, previous_ims_action (the portal's), pending_upload, link_doctype, link_name, bill_status,
-	claimed_in, accept_ok, why}], "counts" {all, decide, upload, unmatched}, "session_valid"}. Cached:
+	classification, return_period_2b, month, in_ims, igst, cgst, sgst, cess (a credit note negative),
+	taxable_value, ims_action, previous_ims_action (the portal's), pending_upload, link_doctype, link_name,
+	bill_status, claimed_in, accept_ok, why}], "counts" {all, decide, upload, unmatched}, "outside" (the same
+	counts for the documents the period leaves out), "session_valid"}. Cached:
 	refresh=1 works the answer out now instead of serving the stored one (up to a day old). live=1 works it
 	out in the request and stores nothing: use it right before ims_upload. GST viewers: Accounts User,
 	Accounts Manager, GST Manager, Accounts Intelligence User or Manager, System Manager.
@@ -835,7 +845,7 @@ def ims_rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
 	_own_gstin(gstin)
 	from accounts_intelligence.gst import ims
 
-	return ims.rows(gstin, view or "all", period or None)
+	return ims.rows(gstin, view or "all", period or None, from_period or None, to_period or None)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1037,6 +1047,76 @@ def close_steps(gstin: str, period: str) -> dict:
 	from accounts_intelligence.gst import close
 
 	return close.steps(gstin, period)
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
+def claim_flow(gstin: str, period: str | None = None) -> dict:
+	"""Return the claim flow of one GSTIN's GSTR-3B period: every bill and supplier document at the one stage it waits at, from matching to GSTR-3B; read-only, any role that may view GST.
+
+	Input tax credit (ITC) on a purchase is claimed in GSTR-3B only after its supplier document is matched to
+	the bill, accepted in IMS (the portal's Invoice Management System), uploaded, and carried by GSTR-2B (the
+	portal's monthly statement of ITC available). gstin: one of the company's own GSTINs (15 characters); any
+	other is refused. period: the GSTR-3B period "MMYYYY" (e.g. "112026"); a quarterly filer's mid-quarter
+	month means its quarter; omitted, the first return not filed. A period before the start period or after
+	the open one is answered for the nearest return, and "asked" says which was asked.
+	Stage keys, in order: match, decide, upload, gstr2b, claim, gstr3b. Each item is one supply:
+	{key, stage (a stage key, or "held": unclaimed for a reason no step names, or "elsewhere": ready for
+	another return), bill (a row of claims, or null), doc (a row of ims_rows, or null), why (what is left to
+	do), late (a bill missed in a filed return, claimed late in this one), tax (the bill's ITC, or the
+	document's tax)}. The bills are every unclaimed bill posted up to the period and the bills claimed in it;
+	the documents are of a month from the start period to the period.
+	Returns {gstin, period, asked, months, quarterly, periods (the periods to choose from, newest first),
+	session_valid, gstr2b [{month, state: downloaded | no data | missing | not due, comes, downloaded_on}],
+	gstr3b {filed, locked, due, overdue}, stages [{key, count, tax}], held, elsewhere [{period, kind: ready |
+	late | missed, count}], items}. refresh=1 works the answer out now instead of serving the cached one.
+	"""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	from accounts_intelligence.gst import claim_flow as flow
+
+	return flow.flow(gstin, period or None)
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_own)
+def reverse_charge(gstin: str, from_period: str | None = None, to_period: str | None = None) -> dict:
+	"""Return one GSTIN's reverse charge, GSTR-3B return by return: tax in the books, in GSTR-2B and in 3.1(d) as filed, its bills and what needs a person; read-only, any role that may view GST.
+
+	Under reverse charge the buyer pays the supplier's GST in cash in 3.1(d) of the GSTR-3B and takes its credit
+	in 4(A)(3) (4(A)(2) for an import of services). GSTR-2B has only what registered suppliers reported under
+	reverse charge: tax on bills of unregistered suppliers and imports of services is in the books alone.
+	gstin: one of the company's own GSTINs. from_period, to_period: "MMYYYY", by return period (a month of a
+	quarterly filer counts as its quarter); left out, from the GST start period to the current return.
+	Returns {gstin, from_period, to_period,
+	months: one row per return {period, filed_on (date, or null while not filed),
+	books {count, taxable, igst, cgst, sgst, cess, tax}: the reverse-charge bills posted in the return's months,
+	kinds {registered | unregistered | import: {count, tax}}: the same by the supplier,
+	late {count, tax}: of them, bills booked after the return was filed (their tax is not in it),
+	gstr2b {count, tax}: reverse-charge documents in GSTR-2B (null until GSTR-2B of the months is downloaded),
+	no_bill {count, tax}: of them, documents with no bill linked,
+	filed {igst, cgst, sgst, cess, tax}: 3.1(d) as filed (null while not filed or not readable),
+	short: tax in the books that the filed 3.1(d) does not have, head by head (null while filed is),
+	more: tax in the filed 3.1(d) that the books do not have,
+	credit: reverse-charge credit the claim register has in the return (4(A)(2) + 4(A)(3))},
+	total: the rows added up,
+	bills [{doctype, name, bill_no, posting_date, period, supplier_name, supplier_gstin,
+	kind registered | unregistered | import, taxable, igst, cgst, sgst, cess, tax, status (claim register),
+	claimed_in, late, nil (ticked reverse charge with no tax), document (the supplier document linked)}],
+	documents: the reverse-charge documents of GSTR-2B [{name, bill_no, bill_date, period, supplier_name,
+	supplier_gstin, taxable, igst, cgst, sgst, cess, tax, bill (linked bill, or null), bill_reverse_charge}],
+	checks: what needs a person [{key short | no_bill | not_reverse_charge | nil, title, detail, count, amount,
+	tone red | amber}]}.
+	refresh=1 works the answer out now instead of serving the cached one.
+	"""
+	require(VIEW_ROLES)
+	_own_gstin(gstin)
+	for period in (from_period, to_period):
+		if period:
+			_period_arg(period)
+	from accounts_intelligence.gst import reverse_charge as page
+
+	return page.statement(gstin, from_period or None, to_period or None)
 
 
 @frappe.whitelist(methods=["GET"])

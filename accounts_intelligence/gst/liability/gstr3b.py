@@ -1185,8 +1185,10 @@ def _last_closing(gstin: str, period: str) -> tuple[dict | None, str | None]:
 def warnings(gstin: str, period: str) -> list[dict]:
 	"""What the return of period would leave out, above its figures to file (round 3): reversals due to book in it
 	(close step 6's: due in it, or in a filed / locked return before it), bills ready for it and not claimed, bills
-	missed in a filed return that can be claimed late in it. Each {text, link}."""
-	from accounts_intelligence.gst import cache, close
+	missed in a filed return that can be claimed late in it; reverse-charge tax of the earlier filed returns that is
+	not in them, and reverse-charge documents of its GSTR-2B with no bill (reverse_charge.warnings). Each
+	{text, link}."""
+	from accounts_intelligence.gst import cache, close, reverse_charge
 
 	own = {"gstin": gstin, "period": period}
 	found = []
@@ -1213,6 +1215,7 @@ def warnings(gstin: str, period: str) -> list[dict]:
 			"text": f"{close._plural(len(missed), 'bill')} missed in a filed return can be claimed late in this return.",
 			"link": {"page": "claims", "params": {**own, "tab": "missed", "to": period}},
 		})  # fmt: skip
+	found += reverse_charge.warnings(gstin, period)
 	return found
 
 

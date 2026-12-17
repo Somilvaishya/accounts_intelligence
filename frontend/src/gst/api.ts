@@ -326,7 +326,7 @@ export interface PortalStatus extends GstinRef {
 
 // Month close, next actions ---------------------------------------------------------------------------------
 export const PAGES = ["overview", "close", "issues", "ims", "claims", "periods", "portal", "gstr1", "sales", "gstr3b", "ledger", "reversals",
-  "jobwork", "isd", "tdstcs", "suppliers", "annual", "home", "compare", "returns", "cases", "reconciliations"] as const;
+  "jobwork", "isd", "tdstcs", "suppliers", "annual", "home", "compare", "returns", "cases", "reconciliations", "rcm", "flow"] as const;
 export type PageName = (typeof PAGES)[number];
 
 /** A screen and its query string: gstin, period, tab, view, rule. */
@@ -427,6 +427,11 @@ export interface ImsRow extends Heads {
   classification: string | null;
   return_period_2b: string | null;
   sup_return_period: string | null;
+  /** The one month the document is of: its GSTR-2B period once a GSTR-2B carries it, else its supplier's return
+   * period (newer servers). */
+  month?: string | null;
+  /** Downloaded from IMS (newer servers; false: only in GSTR-2B, such as an import or an ISD document). */
+  in_ims?: boolean;
   taxable_value: number;
   document_value: number;
   ims_action: string | null;
@@ -449,8 +454,140 @@ export interface ImsRow extends Heads {
 export interface ImsRows {
   rows: ImsRow[];
   counts: Record<ImsView, number>;
+  /** Per view, the documents the period asked for leaves out (newer servers; all zero with no period). */
+  outside?: Record<ImsView, number>;
   /** The GSTIN has a valid portal session: Upload and Download need one. */
   session_valid: boolean;
+}
+
+// The claim flow: one GSTIN and GSTR-3B period, every supply at one stage ------------------------------------
+export const FLOW_STAGES = ["match", "decide", "upload", "gstr2b", "claim", "gstr3b"] as const;
+export type FlowStage = (typeof FLOW_STAGES)[number];
+
+/** One supply: a bill, its supplier document, or both. */
+export interface FlowItem {
+  key: string;
+  /** "held": unclaimed for a reason no step names; "elsewhere": ready for another return. */
+  stage: FlowStage | "held" | "elsewhere";
+  bill: Row | null;
+  doc: ImsRow | null;
+  /** What is left to do, in words. */
+  why: string | null;
+  /** Missed in a filed return: claimed late in this one. */
+  late: boolean;
+  /** The bill's ITC; for a document with no bill here, its tax. */
+  tax: number;
+}
+
+// Reverse charge ------------------------------------------------------------------------------------------------
+export const RCM_KINDS = ["registered", "unregistered", "import"] as const;
+export type RcmKind = (typeof RCM_KINDS)[number];
+/** How many, and their tax (every head added up). */
+export interface RcmSome { count: number; tax: number }
+
+/** One GSTR-3B return's reverse charge. A side that is not known is null, never nil. */
+export interface RcmMonth {
+  period: string;
+  /** The day the return was filed; null while it is not. */
+  filed_on: string | null;
+  /** The reverse-charge bills posted in the return's months: what 3.1(d) of the books is. */
+  books: { count: number; taxable: number; igst: number; cgst: number; sgst: number; cess: number; tax: number };
+  kinds: Record<RcmKind, RcmSome>;
+  /** Of the bills, those booked after the return was filed: their tax is not in it. */
+  late: RcmSome;
+  /** Reverse-charge documents in GSTR-2B; null until GSTR-2B of the return's months is downloaded. */
+  gstr2b: RcmSome | null;
+  /** Of them, the documents with no bill. */
+  no_bill: RcmSome | null;
+  /** 3.1(d) as filed; null while the return is not filed or cannot be read. */
+  filed: { igst: number; cgst: number; sgst: number; cess: number; tax: number } | null;
+  /** Tax in the books that the filed 3.1(d) does not have, head by head. */
+  short: number | null;
+  /** Tax in the filed 3.1(d) that the books do not have. */
+  more: number | null;
+  /** Reverse-charge credit the claim register has in the return: 4(A)(2) + 4(A)(3). */
+  credit: number;
+}
+
+export interface RcmBill {
+  doctype: string;
+  name: string;
+  bill_no: string | null;
+  posting_date: string;
+  period: string;
+  supplier_name: string | null;
+  supplier_gstin: string | null;
+  kind: RcmKind;
+  taxable: number;
+  igst: number;
+  cgst: number;
+  sgst: number;
+  cess: number;
+  tax: number;
+  /** The claim register's status of its credit. */
+  status: string | null;
+  claimed_in: string | null;
+  /** Booked after its return was filed. */
+  late: boolean;
+  /** Ticked reverse charge and carries no tax. */
+  nil: boolean;
+  /** The supplier document linked to it. */
+  document: string | null;
+}
+
+export interface RcmDocument {
+  name: string;
+  bill_no: string | null;
+  bill_date: string | null;
+  period: string;
+  supplier_name: string | null;
+  supplier_gstin: string | null;
+  taxable: number;
+  igst: number;
+  cgst: number;
+  sgst: number;
+  cess: number;
+  tax: number;
+  /** The bill linked; null for none. */
+  bill: string | null;
+  /** Whether that bill is booked under reverse charge. */
+  bill_reverse_charge: boolean | null;
+}
+
+export type RcmCheckKey = "short" | "no_bill" | "not_reverse_charge" | "nil";
+export interface RcmCheck { key: RcmCheckKey; title: string; detail: string; count: number; amount: number | null; tone: "red" | "amber" }
+
+export interface ReverseCharge {
+  gstin: string;
+  from_period: string | null;
+  to_period: string | null;
+  months: RcmMonth[];
+  total: {
+    books: RcmMonth["books"]; kinds: Record<RcmKind, RcmSome>; late: RcmSome | null; gstr2b: RcmSome | null; no_bill: RcmSome | null;
+    filed: number | null; short: number | null; more: number | null; credit: number | null;
+  } | null;
+  bills: RcmBill[];
+  documents: RcmDocument[];
+  checks: RcmCheck[];
+}
+
+export interface ClaimFlow {
+  gstin: string;
+  /** The GSTR-3B period answered for: a quarter-end month for a quarterly filer. */
+  period: string;
+  /** The period asked for, when it has no return here (before the start period, or after the open one). */
+  asked: string | null;
+  months: string[];
+  quarterly: boolean;
+  /** The periods to choose from, newest first. */
+  periods: string[];
+  session_valid: boolean;
+  gstr2b: { month: string; state: "downloaded" | "no data" | "missing" | "not due" | (string & {}); comes: string; downloaded_on: string | null }[];
+  gstr3b: { filed: boolean; locked: boolean; due: string; overdue: boolean };
+  stages: { key: FlowStage; count: number; tax: number }[];
+  held: number;
+  elsewhere: { period: string; kind: "ready" | "late" | "missed"; count: number }[];
+  items: FlowItem[];
 }
 
 export interface MatchCandidate extends Heads {
@@ -1302,8 +1439,12 @@ export const getCloseSteps = (gstin: string, period: string) => call<CloseSteps>
 export const getNextActions = (gstin?: string) => call<NextAction[]>(m("next_actions"), { gstin });
 export const getVerdict = (gstin?: string) => call<Verdict>(m("verdict"), { gstin });
 
-export const getImsRows = (gstin: string, view: ImsView, period?: string, live = false) =>
-  call<ImsRows>(m("ims_rows"), { gstin, view, period, live: liveArg(live) });
+/** `period`: one GSTR-3B period's months; else `range`, the months from one to the other (either may be left out). */
+export const getImsRows = (gstin: string, view: ImsView, period?: string, live = false, range: { from?: string; to?: string } = {}) =>
+  call<ImsRows>(m("ims_rows"), { gstin, view, period, from_period: range.from, to_period: range.to, live: liveArg(live) });
+export const getClaimFlow = (gstin: string, period?: string) => call<ClaimFlow>(m("claim_flow"), { gstin, period });
+export const getReverseCharge = (gstin: string, from?: string, to?: string) =>
+  call<ReverseCharge>(m("reverse_charge"), { gstin, from_period: from, to_period: to });
 /** Saved here; the portal gets it on the next upload. */
 export const imsAction = (gstin: string, names: string[], action: ImsDecision) =>
   call<{ done: string[]; refused: Record<string, string> }>(m("ims_action"), { gstin, names: JSON.stringify(names), action }, true);

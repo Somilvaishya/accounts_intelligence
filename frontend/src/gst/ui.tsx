@@ -71,13 +71,33 @@ export function PageHead({ title, caption, children, filters = [], range = false
   const chosen = !!shell && !!(shell.range.from || shell.range.to);
   const oneMonth = chosen && shell!.range.from === shell!.range.to;
   let note: ReactNode = null;
+  // A page of one month under a longer period: its months, one click each (the top bar's period becomes that month).
+  let months: string[] = [];
   if (month && isPeriod(month) && boot?.start_period) {
     if (!chosen) note = <>Shows {periodLabel(month)}, {monthWhy}. Pick a month at the top for another.</>;
     else if (!oneMonth || shell!.range.to !== month) {
-      note = <>Shows one month, {periodLabel(month)}{shell!.range.to === month ? <>: the last of {periodShort(boot, shell!.range)}</> : null}.</>;
+      // The period chosen ends after the current month (a year still running): the page shows the latest month there is.
+      const ahead = !!shell!.range.to && periodKey(shell!.range.to) > periodKey(boot.latest_period) && month === boot.latest_period;
+      note = <>Shows one month, {periodLabel(month)}{shell!.range.to === month ? <>: the last of {periodShort(boot, shell!.range)}</>
+        : ahead ? <>: the latest month so far of {periodShort(boot, shell!.range)}</> : null}.</>;
+      const first = shell!.range.from && periodKey(shell!.range.from) > periodKey(boot.start_period) ? shell!.range.from : boot.start_period;
+      const last = shell!.range.to && periodKey(shell!.range.to) < periodKey(boot.latest_period) ? shell!.range.to : boot.latest_period;
+      months = periodsBetween(first, last).slice(-24);
+      if (months.length < 2) months = [];
     }
   } else if (every && chosen) {
     note = <>Every period: the period chosen at the top does not narrow this page.</>;
+  }
+  // The period chosen holds nothing: before the GST start period, or not begun yet. Said on every page, so a list that
+  // comes up empty (or a page that shows its nearest month) is never taken for "no work".
+  let outside: ReactNode = null;
+  if (chosen && boot?.start_period) {
+    const { from, to } = shell!.range;
+    if (to && periodKey(to) < periodKey(boot.start_period)) {
+      outside = <>Nothing is kept before {periodLabel(boot.start_period)}, the GST start period: the period chosen at the top has no data.</>;
+    } else if (from && periodKey(from) > periodKey(boot.latest_period)) {
+      outside = <>The period chosen at the top has not begun: the latest month is {periodLabel(boot.latest_period)}.</>;
+    }
   }
   return (
     <div className="space-y-2">
@@ -88,6 +108,22 @@ export function PageHead({ title, caption, children, filters = [], range = false
           {note && (
             <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-ink-2">
               <Icon name="calendar" className="h-3.5 w-3.5 shrink-0 text-accent" /> <span>{note}</span>
+            </p>
+          )}
+          {months.length > 0 && (
+            <div className="mt-1 flex flex-wrap items-center gap-1" role="group" aria-label="Months of the period chosen">
+              {months.map((m) => (
+                <button key={m} type="button" aria-pressed={m === month} title={`Show ${periodLabel(m)}: the period at the top becomes this month`}
+                  onClick={() => shell!.setRange({ from: m, to: m })}
+                  className={`rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset transition-colors ${m === month ? "bg-accent text-white ring-accent" : "bg-surface text-ink-2 ring-line hover:bg-sunken hover:text-ink"}`}>
+                  {periodLabel(m)}
+                </button>
+              ))}
+            </div>
+          )}
+          {outside && (
+            <p className="mt-1 flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-400" role="status">
+              <Icon name="alert" className="h-3.5 w-3.5 shrink-0" /> <span>{outside}</span>
             </p>
           )}
           <Freshness />

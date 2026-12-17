@@ -285,7 +285,7 @@ export function PeriodSelect({ boot, value, onChange }: { boot: Boot; value: Ran
       )}
       <button ref={button} type="button" className={triggerClass} onClick={() => setOpen(!open)} aria-haspopup="dialog" aria-expanded={open}
         aria-label={`Period: ${periodShort(boot, value)}. Change`}
-        title={mode === "all" ? `Every period since ${periodLabel(start)}` : "Every page shows this period; a page of one month shows its last month"}>
+        title={mode === "all" ? `Every period since ${periodLabel(start)}` : "Every page shows this period; a page of one month shows its last month, with the others one click away on the page"}>
         <Icon name="calendar" className="h-4 w-4 shrink-0 text-accent" />
         <span className="whitespace-nowrap font-medium tabular-nums">{periodShort(boot, value)}</span>
         {mode === "all" && <span className="hidden whitespace-nowrap text-xs text-ink-3 sm:inline">since {periodLabel(start)}</span>}
@@ -384,7 +384,8 @@ function PeriodPanel({ first, start, latest, value, mode, onPick }: {
           All periods <span className={mode === "all" ? "opacity-80" : "text-ink-3"}>· since {periodLabel(start)}</span>
         </button>
         <p className="px-2 pt-1.5 text-[11px] text-ink-3">
-          Every page shows this period. A page of one month (Dashboard, Compare, Reconciliations) shows its last month.
+          Every page shows this period. A page of one month (Dashboard, Compare, Reconciliations) shows its last month, and lists
+          the other months to pick from.
         </p>
       </div>
     </>
