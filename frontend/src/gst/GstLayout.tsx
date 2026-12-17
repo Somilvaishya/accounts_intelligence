@@ -16,7 +16,7 @@ import BillDrawer from "./BillDrawer";
 import { BreakupContext, BreakupDrawer } from "./Breakup";
 import { PrintHeader } from "./Export";
 import { FreshContext, FreshRegistry, useRealtime } from "./fresh";
-import { gstinPlace, humanize, isPeriod, knowCodes, pagePath, quarter } from "./format";
+import { gstinPlace, humanize, isPeriod, knowCodes, pagePath, periodKey, quarter } from "./format";
 import { pageHelp, pageHelpKey } from "./help";
 import { HelpDrawer, PageHelp } from "./HelpGuide";
 import { IS_SERVER } from "./SectionSwitch";
@@ -38,6 +38,14 @@ export interface BillRef {
   row?: Row;
 }
 
+/** `month` kept between the first and the last month there is data for. */
+export function clampMonth(month: string | undefined, first: string | null | undefined, last: string | null | undefined) {
+  if (!month) return month;
+  if (isPeriod(first) && periodKey(month) < periodKey(first)) return first;
+  if (isPeriod(last) && periodKey(month) > periodKey(last)) return last;
+  return month;
+}
+
 export interface GstShell {
   boot?: Boot;
   bootError?: string;
@@ -47,7 +55,8 @@ export interface GstShell {
   /** The period of the top bar: every page reads it. Empty: every period since the start. */
   range: Range;
   setRange: (range: Range) => void;
-  /** A page of one month shows this one: the end of the period chosen; undefined with no period chosen (the page's
+  /** A page of one month shows this one: the end of the period chosen, kept inside the months there is data for (the
+   * GST start period to the current month); undefined with no period chosen (the page's
    * own default, such as the open period). */
   month?: string;
   /** GSTIN and period as a query string, for links to another page. */
@@ -237,8 +246,11 @@ export default function GstLayout() {
   // The top bar's period is every page's: a link's own period (such as Claims's "ready for") or a page's own month
   // (GSTR-3B's) gives way to it, so the two never disagree.
   const setRange = (r: Range) => update({ from: r.from, to: r.to, period: undefined, quarter: undefined, month: undefined });
+  // A page of one month shows the end of the period chosen, never a month nothing is kept for: a year picked whose
+  // March is still ahead shows the latest month, one before the GST start period shows the first.
+  const month = clampMonth(range.to, boot.data?.start_period, boot.data?.latest_period);
   const shell: GstShell = {
-    boot: boot.data, bootError: boot.error, gstin, setGstin, range, setRange, month: range.to, query, link, to, version, refresh,
+    boot: boot.data, bootError: boot.error, gstin, setGstin, range, setRange, month, query, link, to, version, refresh,
     notify: setNotice, openBill: setBill, home, openHelp: (key) => setHelp({ key: key ?? null }), calendar,
   };
   // The page's "What to do here" (gst/help.ts), remembered as read by its path.

@@ -7,6 +7,10 @@ a side should be here and is not, never 0):
 	purchases  the claim register's 4(A)(5) "all other ITC" of the return (the Table 4 page's books) | GSTR-2B ITC
 	           available of the return's months, not reverse charge, credit notes less, an amendment as amended less
 	           original (GSTR-9 8A's rule, by month) | IMS documents of the months Accepted (the IMS page's)
+	rcm        (only once the GSTIN has reverse charge: a bill ticked reverse charge or a reverse-charge document in
+	           GSTR-2B, from the start period) the reverse-charge tax of the return's bills (3.1(d)) | the
+	           reverse-charge documents of GSTR-2B; the gap is the registered suppliers' tax against GSTR-2B, since
+	           GSTR-2B never has unregistered suppliers or imports of services (reverse_charge.home_part)
 	sales      GSTR-1 books | filed (the GSTR-1 page's stored totals) once filed with its figures; before, the invoices
 	           e-invoicing applies to | those with a live IRN
 	gstr3b     6.1 tax payable, books | filed (the GSTR-3B page's table 6.1)
@@ -365,6 +369,9 @@ def _combine(key: str, parts: dict, gstin: str | None, period: str) -> dict:
 		missing = any(side in p["_unknown"] for p in parts.values())
 		out[side] = None if missing or not values else flt(sum(values), 2)
 	out["gap"] = flt(out["erp"] - out["portal"], 2) if out["erp"] is not None and out["portal"] is not None else None
+	if key == "rcm":  # like for like: each GSTIN's registered suppliers against its GSTR-2B
+		gaps = [p["gap"] for p in parts.values()]
+		out["gap"] = None if out["portal"] is None or any(g is None for g in gaps) else flt(sum(gaps), 2)
 	states = {p["state"] for p in parts.values()}
 	out["state"] = next((s for s in ("unknown", "gap", "ok") if s in states), "na")
 	pieces = {}  # each short note's parts, with how many GSTINs say it when not all do
@@ -377,7 +384,7 @@ def _combine(key: str, parts: dict, gstin: str | None, period: str) -> dict:
 	details = [f"{g}: {p.get('note_detail') or p['note']}" for g, p in parts.items() if p.get("note")]
 	out["note_detail"] = "\n".join(details) or None
 	drill = {}
-	if key in ("purchases", "tdstcs"):
+	if key in ("purchases", "tdstcs", "rcm"):
 		drill = {side: _drill("home.compare", "", period, row=key, side=side) for side in ("erp", "portal", "ims")
 				 if out[side] is not None}  # fmt: skip
 	out["drill"] = drill
@@ -439,7 +446,8 @@ def pending_uploads(rgs) -> dict[str, int]:
 	return found
 
 
-def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls, purchases_rows=(), uploads=None) -> list[dict]:
+def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls, purchases_rows=(), uploads=None,
+			  reverse=()) -> list[dict]:  # fmt: skip
 	"""Only what autopilot cannot settle, grouped; red first, then by amount. Open up to the period (the buckets' scope):
 	each item's link opens the rows it counts."""
 	from accounts_intelligence.gst import cache, cases, law, pull, verdict
@@ -570,6 +578,7 @@ def needs_you(gstin, period, rgs, own, status, found, page_rows, pulls, purchase
 		items.append(_need("data_missing", f"{_plural(len(data), 'data item')} missing", len(data), None,
 						   RED if any(i["severity"] == RED for i in data) else AMBER, detail, None,
 						   _link("portal", gstin=gstin)))  # fmt: skip
+	items += list(reverse)  # reverse charge: tax short in a filed return, documents with no bill (reverse_charge.needs)
 	items.sort(key=lambda i: (i["tone"] != RED, -flt(i["amount"]), -i["count"]))
 	return items
 
@@ -690,7 +699,7 @@ def alerts(rgs, period, parts, found) -> list[dict]:
 
 def home(gstin: str | None = None, period: str | None = None) -> dict:
 	"""The Home screen (module docstring)."""
-	from accounts_intelligence.gst import breakup, cache, views
+	from accounts_intelligence.gst import breakup, cache, reverse_charge, views
 	from accounts_intelligence.gst import verdict as answer
 	from accounts_intelligence.gst.reversal import RULES, rule37
 	from accounts_intelligence.gst.reversal import view as reversal_view
@@ -716,7 +725,7 @@ def home(gstin: str | None = None, period: str | None = None) -> dict:
 			return result
 		found = [i for items in cache.issues_of(own).values() for i in items] if own else []
 		pulls = bool(cint(frappe.db.get_single_value(gst.SETTINGS, "gst_pull_enabled")))
-		page_rows, grid, parts = [], {"purchases": [], "sales": [], "reversals": []}, {}
+		page_rows, grid, parts, reverse = [], {"purchases": [], "sales": [], "reversals": []}, {}, {}
 		if rgs:
 			listed_all = reversal_view.reversals(gstin if len(rgs) == 1 and gstin else None, None, "all")["rows"]
 			warned = compare.warnings(rgs)
@@ -733,6 +742,10 @@ def home(gstin: str | None = None, period: str | None = None) -> dict:
 							("gstr3b", lambda: gstr3b(g, rp)), ("ledger", lambda: ledger(g, rp)),
 							("reversals", lambda: reversals(g, due_rows, rp))):  # fmt: skip
 				parts.setdefault(key, {})[g] = fn()
+			reverse[g] = reverse_charge.statement(g, None, rp)
+			part = reverse_charge.home_part(g, rp, reverse[g])
+			if part:
+				parts.setdefault("rcm", {})[g] = part
 		uploads = pending_uploads(rgs)
 		if rgs:
 			from accounts_intelligence.gst.other import tdstcs as credits
@@ -742,14 +755,16 @@ def home(gstin: str | None = None, period: str | None = None) -> dict:
 				part = tdstcs(g, periods.return_period(g, period), found_credits)
 				if part:
 					parts.setdefault("tdstcs", {})[g] = part
-			keys = ("purchases", "sales", "gstr3b", "ledger", *(("tdstcs",) if parts.get("tdstcs") else ()))
+			keys = ("purchases", *(("rcm",) if parts.get("rcm") else ()), "sales", "gstr3b", "ledger",
+					*(("tdstcs",) if parts.get("tdstcs") else ()))  # fmt: skip
 			result["compare"] = [_combine(key, parts[key], gstin, period) for key in keys]
 			row = reversals(rgs[0] if len(rgs) == 1 else None, page_rows, period)
 			result["compare"].append({"key": "reversals", **row, "gstins": []})
 			result["buckets"] = buckets(grid, gstin, period)
 			result["header"] = header(rgs, period, uploads)
 			result["alerts"] = alerts(rgs, period, parts, found)
-		result["needs_you"] = needs_you(gstin, period, rgs, own, status, found, page_rows, pulls, grid["purchases"], uploads)
+		result["needs_you"] = needs_you(gstin, period, rgs, own, status, found, page_rows, pulls, grid["purchases"], uploads,
+										 reverse_charge.needs(reverse, gstin))  # fmt: skip
 	return result
 
 
@@ -759,8 +774,9 @@ def home(gstin: str | None = None, period: str | None = None) -> dict:
 def figure(ask) -> dict:
 	"""The documents behind a home compare figure (row, side in extra): purchases erp (the register's 4(A)(5)),
 	portal (GSTR-2B), ims (IMS accepted); sales erp / portal (invoices e-invoicing applies to / with a live IRN);
-	reversals erp (the Reversals page's due rows up to the period); tdstcs erp / portal (tdstcs_figure)."""
-	from accounts_intelligence.gst import breakup
+	reversals erp (the Reversals page's due rows up to the period); tdstcs erp / portal (tdstcs_figure); rcm erp (the
+	return's reverse-charge bills, their tax) / portal (the reverse-charge documents of GSTR-2B)."""
+	from accounts_intelligence.gst import breakup, reverse_charge
 	from accounts_intelligence.gst.reversal import RULES
 	from accounts_intelligence.gst.reversal import view as reversal_view
 
@@ -793,6 +809,11 @@ def figure(ask) -> dict:
 			rows += [breakup.row(compare.INWARD, d.name, d.bill_date, red.signed(d), f"IMS Accepted: {d.doc_type}",
 								 party=d.supplier_name, party_gstin=d.supplier_gstin, document_no=d.bill_no, keys=HEADS)
 					 for d in ims_accepted(g, months)]  # fmt: skip
+		elif row == "rcm" and side == "erp":
+			rows += breakup.bill_rows("Purchase Invoice", reverse_charge.bill_names(g, months), pick=lambda b: b.tax,
+									  note="3.1(d): tax to pay under reverse charge", tag="rcm")  # fmt: skip
+		elif row == "rcm" and side == "portal":
+			rows += reverse_charge.document_rows(g, months)
 		elif row == "sales" and side in ("erp", "portal"):
 			wanted = ("matched",) if side == "portal" else ("matched", "missing_irn")
 			for r in compare.sales_rows(g, rp):
@@ -803,7 +824,8 @@ def figure(ask) -> dict:
 											party=r["party"], party_gstin=r["party_gstin"], keys=HEADS))  # fmt: skip
 		else:
 			frappe.throw(_("{0} {1} is not a figure of Home.").format(row, side))
-	title = {"erp": "books", "portal": "GSTR-2B" if row == "purchases" else "IRN generated", "ims": "IMS accepted"}[side]
+	title = {"erp": "books", "portal": "GSTR-2B" if row in ("purchases", "rcm") else "IRN generated",
+			 "ims": "IMS accepted"}[side]  # fmt: skip
 	return {"total": total if row == "purchases" and side == "erp" else breakup.total_of(rows, HEADS), "rows": rows,
 			"title": f"Home: {row}, {title}"}  # fmt: skip
 

@@ -142,7 +142,7 @@ function GstinCard({ data, shell, only, onDialog }: { data: PortalStatus; shell:
         <Stamp label={only.period ? `Missing · ${only.label}` : "Missing"} value={String(items.length)} tone={items.length ? "bad" : "good"} />
       </dl>
 
-      <Matrix months={data.months} />
+      <Matrix months={data.months.filter((m) => only.inRange(m.period))} all={data.months.length} />
       {items.length > 0 && <Items items={items} />}
     </section>
   );
@@ -168,8 +168,11 @@ function Cell({ tone, label, title }: { tone: Tone | "none"; label: string; titl
   );
 }
 
-function Matrix({ months }: { months: PortalMonth[] }) {
+function Matrix({ months, all }: { months: PortalMonth[]; all: number }) {
   const shown = [...months].reverse();
+  if (!shown.length) {
+    return <p className="px-4 py-3 text-sm text-ink-3">{all ? "No month of the period chosen at the top: downloads are kept from the GST start period to the current month." : "No month to show yet."}</p>;
+  }
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-sm" style={{ minWidth: `${140 + shown.length * 96}px` }}>
@@ -247,7 +250,7 @@ function Items({ items }: { items: MissingItem[] }) {
   );
 }
 
-function RegenerateDialog({ shell, data, check, onClose }: { shell: GstShell; data: PortalStatus; check: Regenerate2bCheck; onClose: () => void }) {
+export function RegenerateDialog({ shell, data, check, onClose }: { shell: GstShell; data: { gstin: string }; check: Regenerate2bCheck; onClose: () => void }) {
   // Every month the server listed; one it says cannot be regenerated now shows why, and Regenerate stays off.
   const months = check.months ?? [];
   const [period, setPeriod] = useState(check.period ?? months[0]?.period ?? "");

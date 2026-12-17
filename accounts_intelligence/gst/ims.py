@@ -64,54 +64,106 @@ def _view(row, view) -> bool:
 	return True
 
 
-def rows(gstin: str, view: str = "all", period: str | None = None) -> dict:
-	"""IMS documents of the GSTIN (of the period: each document of one month, its GSTR-2B period once in a GSTR-2B,
-	else its supplier's return period — compare.portal_period, as Home and Compare), with counts per view and whether
-	the GSTIN has a portal session (upload and download need one)."""
+LOAD = [*FIELDS, "is_downloaded_from_2b", "is_downloaded_from_ims"]
+
+
+def _inside(gstin: str, period, from_period, to_period):
+	"""month -> whether the period asked for holds it, or None for no filter. One GSTR-3B period (its months: a quarter
+	for a quarterly filer) wins over a range; a range may be open at either end (a year or a quarter picked at the top
+	of the pages)."""
+	months = _months(gstin, period)
+	if months:
+		return lambda month: month in months
+	low = periods.key(from_period) if periods.is_valid(from_period) else None
+	high = periods.key(to_period) if periods.is_valid(to_period) else None
+	if not low and not high:
+		return None
+	return lambda month: (
+		periods.is_valid(month)
+		and (not low or periods.key(month) >= low)
+		and (not high or periods.key(month) <= high)
+	)
+
+
+def _rows(gstin: str, found) -> list[dict]:
+	"""The supplier documents found as rows, each with the one month it is of (compare.portal_period), its bill's claim
+	and whether it may be accepted now (never, for a document that is not in IMS)."""
 	from accounts_intelligence.gst import compare
 
-	if view not in VIEWS:
-		frappe.throw(_("{0} is not an IMS view.").format(view))
-	months = _months(gstin, period)
-	found = frappe.get_all(
-		INWARD,
-		filters={"company_gstin": gstin, "is_downloaded_from_ims": 1},
-		fields=[*FIELDS, "is_downloaded_from_2b"],
-		order_by="bill_date desc, name",
-	)
-	if months:
-		found = [r for r in found if compare.portal_period(r) in months]
 	status = _bill_status(found)
-	refusals = _refusals(gstin, found, "Accepted")
+	refusals = _refusals(gstin, [r for r in found if r.is_downloaded_from_ims], "Accepted")
 	result = []
 	with periods.cached():
 		for r in found:
 			bill = status.get((r.link_doctype, r.link_name)) or {}
 			sign = -1 if r.doc_type in red.CREDIT_NOTES else 1
+			in_ims = bool(r.is_downloaded_from_ims)
 			result.append(
 				{
 					"name": r.name, "supplier_gstin": r.supplier_gstin, "supplier_name": r.supplier_name,
 					"bill_no": r.bill_no, "bill_date": str(r.bill_date) if r.bill_date else None,
 					"doc_type": r.doc_type, "classification": r.classification,
 					"return_period_2b": r.return_period_2b or None, "sup_return_period": r.sup_return_period or None,
+					"month": compare.portal_period(r) or None, "in_ims": in_ims,
 					**red.signed(r),
 					"taxable_value": flt(sign * flt(r.taxable_value), 2),
 					"document_value": flt(sign * flt(r.document_value), 2),
 					"ims_action": r.ims_action, "previous_ims_action": r.previous_ims_action,
-					"pending_upload": _pending_upload(r),
+					"pending_upload": in_ims and _pending_upload(r),
 					"is_pending_action_allowed": bool(r.is_pending_action_allowed),
 					"link_doctype": r.link_doctype or None, "link_name": r.link_name or None,
 					"match_status": r.match_status or None,
 					"bill_status": bill.get("ai_itc_status") or None, "claimed_in": bill.get("ai_itc_claimed_in"),
-					"accept_ok": r.name not in refusals, "why": refusals.get(r.name),
+					"accept_ok": in_ims and r.name not in refusals, "why": refusals.get(r.name),
 				}
 			)  # fmt: skip
+	return result
+
+
+def rows(
+	gstin: str,
+	view: str = "all",
+	period: str | None = None,
+	from_period: str | None = None,
+	to_period: str | None = None,
+) -> dict:
+	"""IMS documents of the GSTIN, with counts per view and whether the GSTIN has a portal session (upload and download
+	need one). Of the period asked for, when one is: a GSTR-3B period (its months), else a range of months. Each
+	document is of one month, its GSTR-2B period once in a GSTR-2B, else its supplier's return period
+	(compare.portal_period, as Home and Compare). outside: per view, the documents the period leaves out (all zero with
+	no period): a decision due in another month is said, not just missing from the list."""
+	if view not in VIEWS:
+		frappe.throw(_("{0} is not an IMS view.").format(view))
+	found = frappe.get_all(
+		INWARD,
+		filters={"company_gstin": gstin, "is_downloaded_from_ims": 1},
+		fields=LOAD,
+		order_by="bill_date desc, name",
+	)
+	every = _rows(gstin, found)
+	inside = _inside(gstin, period, from_period, to_period)
+	result = [row for row in every if inside(row["month"])] if inside else every
 	counts = {v: sum(1 for row in result if _view(row, v)) for v in VIEWS}
 	return {
 		"rows": [row for row in result if _view(row, view)],
 		"counts": counts,
+		"outside": {v: sum(1 for row in every if _view(row, v)) - counts[v] for v in VIEWS},
 		"session_valid": pull.session_valid(gstin),
 	}
+
+
+def others(gstin: str, names=()) -> list[dict]:
+	"""Rows (as rows's) of the GSTIN's supplier documents that are not in IMS: those of a GSTR-2B with no bill (imports,
+	ISD and the like: Claims's Portal only rows marked not in IMS), and the ones named (the documents of bills)."""
+	found = frappe.get_all(
+		INWARD,
+		filters={"company_gstin": gstin, "is_downloaded_from_ims": 0},
+		or_filters={"link_name": ["in", ["", None]], "name": ["in", list(names) or [""]]},
+		fields=LOAD,
+		order_by="bill_date desc, name",
+	)
+	# a document with no bill counts only once a GSTR-2B carries it (GSTR-2A alone is no ground for a claim)
+	return _rows(gstin, [r for r in found if r.link_name or r.is_downloaded_from_2b])
 
 
 def _bill_status(found) -> dict[tuple, dict]:

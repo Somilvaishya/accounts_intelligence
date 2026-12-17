@@ -767,21 +767,19 @@ def rcm_cash_paid(raw) -> dict | None:
 def _rcm_after_filing(ctx) -> list:
 	"""Rows of reverse-charge Purchase Invoices of the period submitted after its GSTR-3B was filed (by their Version
 	row of the submit, else their creation): their tax was not in the filed return."""
-	from accounts_intelligence.gst import breakup
+	from accounts_intelligence.gst import breakup, reverse_charge
 
 	filed_on = periods.filing_date(ctx.gstin, ctx.period)
 	if not filed_on:
 		return []
 	start, end = periods.to_date(ctx.months[0]), get_last_day(periods.to_date(ctx.months[-1]))
 	names = frappe.db.sql_list(
-		"""
+		f"""
 		select pi.name from `tabPurchase Invoice` pi
 		where pi.company = %(company)s and pi.company_gstin = %(gstin)s and pi.docstatus = 1
 			and ifnull(pi.is_reverse_charge, 0) = 1 and ifnull(pi.is_opening, 'No') != 'Yes'
 			and pi.posting_date between %(start)s and %(end)s and date(pi.modified) > %(filed_on)s
-			and date(coalesce((select min(v.creation) from `tabVersion` v
-				where v.ref_doctype = 'Purchase Invoice' and v.docname = pi.name
-					and json_contains(json_extract(v.data, '$.changed'), '[["docstatus", 0, 1]]')), pi.creation)) > %(filed_on)s
+			and {reverse_charge.BOOKED_ON} > %(filed_on)s
 		""",
 		{"company": gst.site_company(), "gstin": ctx.gstin, "start": start, "end": end, "filed_on": filed_on},
 	)  # fmt: skip

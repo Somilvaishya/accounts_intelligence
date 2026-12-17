@@ -12,6 +12,7 @@ import Cases from "./pages/gst/Cases";
 import Claims from "./pages/gst/Claims";
 import Close from "./pages/gst/Close";
 import Compare from "./pages/gst/Compare";
+import Flow from "./pages/gst/Flow";
 import Home from "./pages/gst/Home";
 import Returns from "./pages/gst/Returns";
 import GroupChain from "./pages/gst/GroupChain";
@@ -24,6 +25,7 @@ import Issues from "./pages/gst/Issues";
 import Ledger from "./pages/gst/Ledger";
 import Overview from "./pages/gst/Overview";
 import Portal from "./pages/gst/Portal";
+import Rcm from "./pages/gst/Rcm";
 import Reconciliations from "./pages/gst/Reconciliations";
 import Reversals from "./pages/gst/Reversals";
 import Isd from "./pages/gst/Isd";
@@ -87,6 +89,8 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
             {GST_ON && <Route path="annual" element={<Annual />} />}
             {GST_ON && <Route path="cases" element={<Cases />} />}
             {GST_ON && <Route path="reconciliations" element={<Reconciliations />} />}
+            {GST_ON && <Route path="rcm" element={<Rcm />} />}
+            {GST_ON && <Route path="flow" element={<Flow />} />}
             {GST_ON && <Route path="portal" element={<Portal />} />}
             {IS_SERVER && <Route path="group" element={<GroupGrid />} />}
             {IS_SERVER && <Route path="group/chain" element={<GroupChain />} />}

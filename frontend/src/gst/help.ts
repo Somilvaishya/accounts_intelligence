@@ -90,6 +90,29 @@ export const PAGE_HELP: Record<string, HelpEntry> = {
     rule: "Section 16(4): ITC of a year can be claimed until 30 November after the year, or the date its annual return is filed if earlier (Finance Act 2022).",
     auto: "Ready bills are claimed by the autopilot in their open period.",
   },
+  flow: {
+    title: "Claim flow",
+    what: "One return on one screen: every bill and supplier document at the step it has reached, from match to GSTR-3B.",
+    steps: [
+      "Work the cards left to right. A card's number is what is left at that step; its list has the action that moves each row on.",
+      "Match, then decide in IMS (accept, reject, keep pending), then upload the decisions to the portal.",
+      "GSTR-2B is what the portal lets you claim: it comes on the 14th of the next month. Pull it once it is out.",
+      "Claim what is ready. GSTR-3B is what you claim and pay: the last card lists the bills in this return, and Unclaim takes one out.",
+    ],
+    rule: "Section 16(2)(aa): ITC can be claimed only on what the supplier reported and GSTR-2B carries.",
+    auto: "Work left from an earlier month stays in the flow until it is done.",
+  },
+  rcm: {
+    title: "Reverse charge",
+    what: "The tax you pay in place of the supplier, return by return: in the books, in GSTR-2B and in 3.1(d) as filed.",
+    steps: [
+      "Short: reverse-charge tax in the books of a filed return that its 3.1(d) does not have. Add it to 3.1(d) of the next return and pay it in cash, with interest.",
+      "Booked after filing: a bill booked after its return was filed. No later return picks it up by itself.",
+      "No bill: a supplier reported a document under reverse charge and the books have no bill for it. Book it, or link its bill.",
+      "No tax: a bill ticked reverse charge that carries no tax. Untick it if the supply is exempt.",
+    ],
+    rule: "Section 9(3) and 9(4): the recipient pays the tax. Pay it in cash in 3.1(d) and take its credit in 4(A)(3) of the same return (4(A)(2) for an import of services). GSTR-2B shows registered suppliers only.",
+  },
   suppliers: {
     title: "Suppliers",
     what: "Supplier by supplier: books ITC vs GSTR-2B, what is missing, and whether they filed.",

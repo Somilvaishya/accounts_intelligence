@@ -291,7 +291,7 @@ function Dialogs({ dialog, shell, onClose }: { dialog: Dialog; shell: GstShell; 
 /** "Claim all ready": the server claims every bill of the GSTIN ready for the period, whatever range is shown, so
  * the totals come from the register's Table 4 for that GSTIN and period, not from the rows on screen; worked out
  * live (live=1), never the cached answer: it is the amount confirmed before the write. */
-function ClaimReadyDialog({ shell, gstin, period, onClose }: { shell: GstShell; gstin: string; period: string; onClose: () => void }) {
+export function ClaimReadyDialog({ shell, gstin, period, onClose }: { shell: GstShell; gstin: string; period: string; onClose: () => void }) {
   const table = useGstLoad(() => getTable4(gstin, period, true), `${gstin}|${period}|live`, { track: false });
   const state = shell.boot?.gstins.find((g) => g.gstin === gstin)?.state;
   const total = table.data ? ROWS_4A.reduce((t, r) => t + taxOf(table.data!.ready[r]), 0) : null;
@@ -319,7 +319,7 @@ function ClaimReadyDialog({ shell, gstin, period, onClose }: { shell: GstShell; 
 }
 
 /** Claim bills missed in a filed return in the open return, as late claims. */
-function LateDialog({ shell, rows, period, onClose }: { shell: GstShell; rows: Row[]; period: string; onClose: () => void }) {
+export function LateDialog({ shell, rows, period, onClose }: { shell: GstShell; rows: Row[]; period: string; onClose: () => void }) {
   const label = periodLabel(period);
   const one = rows.length === 1 ? rows[0] : null;
   const tax = rows.reduce((t, r) => t + taxOf(r), 0);
