@@ -485,7 +485,17 @@ def ims_log(*requests):
 	log = frappe.get_doc("GST Return Log", name)
 	for request_type, token, request_id in requests:
 		set_gstr_actions(log, request_type, token, request_id)
+		integration_request(request_id)
 	return log
+
+
+def integration_request(request_id):
+	"""The Integration Request India Compliance's job writes for an upload: what it sent, read back once the portal
+	processed it."""
+	if request_id and not frappe.db.exists("Integration Request", {"request_id": request_id}):
+		frappe.get_doc({"doctype": "Integration Request", "integration_request_service": "India Compliance API",
+						"request_id": request_id, "status": "Completed",
+						"data": frappe.as_json({"body": {"data": {"invdata": {}}}})}).insert(ignore_permissions=True)  # fmt: skip
 
 
 def answer(*codes, report=None):

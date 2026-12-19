@@ -201,8 +201,11 @@ class TestIMS(GSTTestCase):
 		ims_log()
 		# the class shares one transaction: an earlier test's request still waiting would hold this upload back
 		frappe.db.delete("GSTR Action", {"parenttype": "GST Return Log", "parent": f"IMS-ALL-{COMPANY_GSTIN}"})
+		from accounts_intelligence.tests.test_gst_autopilot_safety import integration_request
+
 		api_ = MagicMock()
-		api_.return_value.request_id = None
+		api_.return_value.request_id = "R-UPLOAD"
+		integration_request("R-UPLOAD")
 		api_.return_value.save.return_value = {"reference_id": "T-SAVE"}
 		api_.return_value.reset.return_value = {"reference_id": "T-RESET"}
 		answers = list(codes)
@@ -283,6 +286,36 @@ class TestIMS(GSTTestCase):
 		rows = {r["name"]: r for r in ims.rows(COMPANY_GSTIN, "upload")["rows"]}
 		self.assertIn("Remarks can be added for Pending or Rejected records only", rows[waiting.name]["portal_error"])
 		self.assertIsNone(rows[other.name]["portal_error"])
+
+	def test_an_upload_whose_record_is_not_written_yet_does_not_stop_the_download(self):
+		"""Owner 2026-12-19, Download IMS: "Integration Request linked with data upload not found for request id ...".
+		India Compliance writes what an upload sent (its Integration Request) in a background job; the portal can answer
+		before it is there, and its update_previous_ims_action then throws, so the whole download failed. A download
+		closes the request (the download itself brings what the portal took); an upload or the autopilot waits for the
+		record, at most IR_WAIT_MINUTES, then closes it too."""
+		from accounts_intelligence.tests.test_gst_autopilot_safety import ims_log
+
+		self.session()
+		portal = self.portal("P")  # clears the requests earlier tests left
+		ims_log(("save", "T-NEW", None))
+		frappe.db.set_value("GSTR Action", {"token": "T-NEW"}, "request_id", "R-NO-RECORD")
+		with patch("india_compliance.gst_india.api_classes.taxpayer_returns.IMSAPI", portal):
+			waiting = ims.check_uploads(COMPANY_GSTIN)
+			self.assertTrue(waiting["processing"])  # an upload waits for the record
+			self.assertFalse(frappe.db.get_value("GSTR Action", {"token": "T-NEW"}, "status"))
+			frappe.db.set_value("GSTR Action", {"token": "T-NEW"}, "creation_time",
+								add_to_date(now_datetime(), minutes=-ims.IR_WAIT_MINUTES - 1))  # fmt: skip
+			self.assertFalse(ims.check_uploads(COMPANY_GSTIN)["processing"])  # waited long enough: closed
+		self.assertEqual(frappe.db.get_value("GSTR Action", {"token": "T-NEW"}, "status"), "Processed")
+		frappe.db.set_value("GSTR Action", {"token": "T-NEW"}, {"status": None, "creation_time": now_datetime()})
+		with (
+			patch("india_compliance.gst_india.api_classes.taxpayer_returns.IMSAPI", portal),
+			patch.object(ims.pull, "_download_ims") as download,
+			patch.object(ims.pull, "_reconcile_ims"),
+		):
+			ims.download(COMPANY_GSTIN)  # no error: the download brings the portal's actions itself
+		download.assert_called_once()
+		self.assertEqual(frappe.db.get_value("GSTR Action", {"token": "T-NEW"}, "status"), "Processed")
 
 	def test_upload_with_nothing_waiting_calls_nothing(self):
 		self.session()
