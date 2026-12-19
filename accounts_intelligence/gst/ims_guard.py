@@ -37,10 +37,15 @@ BREAKING_ACTIONS = frozenset({"Rejected", "Pending", "No Action"})
 
 
 class LinkGuard:
-	"""Refuse unlinking or re-linking a claimed bill's supplier document (mixed into both tools)."""
+	"""Refuse unlinking or re-linking a claimed bill's supplier document (mixed into both tools).
+
+	The buttons call these methods through Frappe's run_doc_method, which passes the request's arguments as one
+	positional dict whenever the method has a parameter named `args`. So no method here takes *args or **kwargs:
+	each has exactly India Compliance's parameters.
+	"""
 
 	@frappe.whitelist()
-	def link_documents(self, purchase_invoice_name, inward_supply_name, link_doctype, *args, **kwargs):
+	def link_documents(self, purchase_invoice_name, inward_supply_name, link_doctype):
 		"""India Compliance's link of a bill to a supplier document, refused when it would break a claimed bill.
 
 		A claimed bill's supplier document must stay linked to it: linking that document elsewhere is refused
@@ -48,12 +53,10 @@ class LinkGuard:
 		"""
 		if gst.enabled():
 			_refuse(link_refusals(purchase_invoice_name, inward_supply_name, link_doctype), _("link"))
-		return super().link_documents(
-			purchase_invoice_name, inward_supply_name, link_doctype, *args, **kwargs
-		)
+		return super().link_documents(purchase_invoice_name, inward_supply_name, link_doctype)
 
 	@frappe.whitelist()
-	def unlink_documents(self, data, exclude_from_reconciliation=False, *args, **kwargs):
+	def unlink_documents(self, data, exclude_from_reconciliation=False):
 		"""India Compliance's unlink of bills and supplier documents, refused for a claimed bill's document.
 
 		Unlinking resets the document's IMS action to No Action, which the next upload would send to the
@@ -62,12 +65,12 @@ class LinkGuard:
 		"""
 		if gst.enabled():
 			_refuse(unlink_refusals(data), _("unlink"))
-		return super().unlink_documents(data, exclude_from_reconciliation, *args, **kwargs)
+		return super().unlink_documents(data, exclude_from_reconciliation)
 
 
 class GuardedIMS(LinkGuard, GSTInvoiceManagementSystem):
 	@frappe.whitelist()
-	def update_action(self, invoice_names, action, declared_overrides=None, *args, **kwargs):
+	def update_action(self, invoice_names, action, declared_overrides=None):
 		"""India Compliance's IMS action on supplier documents, refused where it would break claimed ITC.
 
 		Rejected, Pending or No Action is refused for a claimed bill's document (B2B, CDNR), and any action
@@ -79,7 +82,7 @@ class GuardedIMS(LinkGuard, GSTInvoiceManagementSystem):
 		names = list(names or [])
 		if gst.enabled():
 			_refuse(ims_refusals(names, action, self.get("period")), action)
-		result = super().update_action(invoice_names, action, declared_overrides, *args, **kwargs)
+		result = super().update_action(invoice_names, action, declared_overrides)
 		if gst.enabled() and names and not getattr(frappe.local, "ai_gst_ims_act", False):
 			# a decision on India Compliance's own IMS page: in the GST Log like ims.act's (the autopilot reads it as a
 			# person's: it never uploads it as its own)
