@@ -237,6 +237,77 @@ class TestClaimFlow(FlowTestCase):
 		self.assertRaises(frappe.ValidationError, lambda: api.claim_flow(SUPPLIER_GSTIN, this_period()))
 
 
+class TestPendingPastAFiledReturn(FlowTestCase):
+	"""Owner 2026-12-19 (bug report): a document left Pending in IMS past its GSTR-2B month's filed GSTR-3B could never be
+	accepted ("GSTR-3B … is already filed …; choose an open IMS period"), so its bill sat at Decide for good. The portal
+	keeps a Pending record in IMS after the return is filed; accepted later, it comes in the next GSTR-2B (once it is
+	computed again), claimable until the section 16(4) limit. Accepted, Rejected and No Action records of that GSTR-2B
+	left IMS with the return: an action on them stays refused."""
+
+	def pending(self, return_period_2b, previous="Pending"):
+		bill = self.make_pi()
+		doc = self.doc(bill, ims_action="Pending", previous=previous, return_period_2b=return_period_2b,
+					   sup_return_period=return_period_2b)  # fmt: skip
+		return bill, doc
+
+	def quarterly(self):
+		for period in ("042026", "072026", "102026"):
+			frappe.get_doc({"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR1",
+							"return_period": period, "filing_preference": "Quarterly"}).insert(ignore_permissions=True)  # fmt: skip
+
+	def test_a_pending_document_of_a_filed_return_is_accepted_into_the_next_open_one(self):
+		self.file("102026")
+		bill, doc = self.pending("102026")
+		self.assertEqual(ims.ims_period(COMPANY_GSTIN, frappe.get_doc(INWARD, doc.name)), "112026")
+		row = next(r for r in ims.rows(COMPANY_GSTIN, "all")["rows"] if r["name"] == doc.name)
+		self.assertTrue(row["accept_ok"], row["why"])
+		self.assertEqual(row["ims_period"], "112026")
+		item = of_bill(claim_flow.flow(COMPANY_GSTIN, this_period()), bill)
+		self.assertIn("GSTR-2B of 112026", item["why"])
+		result = ims.act(COMPANY_GSTIN, [doc.name], "Accepted")
+		self.assertEqual((result["done"], result["refused"]), ([doc.name], {}))
+
+	def test_the_next_open_return_skips_filed_ones(self):
+		self.file("102026")
+		self.file("112026")
+		_, doc = self.pending("102026")
+		self.assertEqual(ims.ims_period(COMPANY_GSTIN, frappe.get_doc(INWARD, doc.name)), this_period())
+
+	def test_a_pending_document_of_an_open_return_counts_there(self):
+		_, doc = self.pending("112026")
+		self.assertEqual(ims.ims_period(COMPANY_GSTIN, frappe.get_doc(INWARD, doc.name)), "112026")
+
+	def test_a_document_that_left_ims_with_the_filed_return_stays_refused(self):
+		self.file("102026")
+		_, doc = self.pending("102026", previous="Accepted")
+		self.assertEqual(ims.ims_period(COMPANY_GSTIN, frappe.get_doc(INWARD, doc.name)), "102026")
+		self.assertIn("already filed", ims.act(COMPANY_GSTIN, [doc.name], "Rejected")["refused"][doc.name])
+
+	def test_a_quarterly_filer_goes_into_the_next_open_quarter(self):
+		self.quarterly()
+		self.file("092026")
+		_, doc = self.pending("092026")
+		self.assertEqual(ims.ims_period(COMPANY_GSTIN, frappe.get_doc(INWARD, doc.name)), "122026")
+
+	def test_the_guard_still_refuses_an_explicit_filed_period(self):
+		from accounts_intelligence.gst import ims_guard
+
+		self.file("102026")
+		_, doc = self.pending("102026", previous="Accepted")
+		self.assertIn("already filed", ims_guard.ims_refusals([doc.name], "Accepted", "102026")[doc.name])
+
+	def test_india_compliances_page_lets_a_pending_one_through_into_the_open_return(self):
+		self.file("102026")
+		_, pending = self.pending("102026")
+		_, left = self.pending("102026", previous="No Action")
+		page = frappe.get_doc("GST Invoice Management System")
+		page.period = "102026"
+		with self.assertRaisesRegex(frappe.ValidationError, "already filed"):
+			page.update_action([left.name], "Accepted")
+		page.update_action([pending.name], "Accepted")
+		self.assertEqual(frappe.db.get_value(INWARD, pending.name, "ims_action"), "Accepted")
+
+
 class TestImsRange(FlowTestCase):
 	def listed(self, **kw):
 		return {r["name"] for r in ims.rows(COMPANY_GSTIN, "all", **kw)["rows"]}
