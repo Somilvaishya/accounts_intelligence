@@ -224,6 +224,52 @@ class TestIMSGuard(GSTTestCase):
 			)
 		self.assertEqual(frappe.db.get_value("GST Inward Supply", doc.name, "link_name"), pi.name)
 
+	def as_a_button(self, doctype, method, **args):
+		"""Call a tool's method the way its button does: a POST to run_doc_method with the arguments as JSON."""
+		import frappe.handler
+
+		kept = getattr(frappe.local, "request", None)
+		frappe.local.request = frappe._dict(method="POST")
+		try:
+			return frappe.handler.run_doc_method(method, dt=doctype, args=frappe.as_json(args))
+		finally:
+			frappe.local.request = kept
+
+	def test_the_buttons_reach_the_guards(self):
+		"""2026-12-19, from production: every IMS action button failed with "update_action() missing 1 required
+		positional argument: 'action'". run_doc_method passes the arguments as one positional dict when the method has
+		a parameter named `args`, and the guards took *args. Called as the buttons call them, each guard gets its
+		arguments: it refuses a claimed bill and lets India Compliance act on any other."""
+		ims, prt = "GST Invoice Management System", "Purchase Reconciliation Tool"
+		pi, doc = self.unclaimed()
+		self.as_a_button(ims, "update_action", invoice_names=[doc.name], action="Pending")
+		self.assertEqual(self.action(doc), "Pending")
+		self.as_a_button(prt, "unlink_documents", data=self.row(pi, doc))
+		self.assertFalse(frappe.db.get_value("GST Inward Supply", doc.name, "link_name"))
+		self.as_a_button(ims, "link_documents", purchase_invoice_name=pi.name, inward_supply_name=doc.name,
+			link_doctype="Purchase Invoice")  # fmt: skip
+		self.assertEqual(frappe.db.get_value("GST Inward Supply", doc.name, "link_name"), pi.name)
+
+		claimed_pi, claimed = self.claimed()
+		with self.assertRaisesRegex(frappe.ValidationError, f"Unclaim {claimed_pi.name} first"):
+			self.as_a_button(ims, "update_action", invoice_names=[claimed.name], action="Rejected")
+		with self.assertRaisesRegex(frappe.ValidationError, f"Unclaim {claimed_pi.name} first"):
+			self.as_a_button(prt, "unlink_documents", data=self.row(claimed_pi, claimed))
+
+	def test_no_guard_takes_a_parameter_named_args(self):
+		"""The same bug for any whitelisted method this app defines on the two tools, present or future."""
+		from inspect import signature
+
+		for cls in (ims_guard.LinkGuard, ims_guard.GuardedIMS, ims_guard.GuardedPRT):
+			for name, fn in vars(cls).items():
+				if callable(fn) and fn in frappe.whitelisted:
+					params = signature(fn).parameters
+					self.assertNotIn("args", params, f"{cls.__name__}.{name}")
+					self.assertFalse(
+						any(p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD) for p in params.values()),
+						f"{cls.__name__}.{name} takes *args or **kwargs",
+					)
+
 	def test_prt_override_registered(self):
 		self.assertIsInstance(frappe.get_doc("Purchase Reconciliation Tool"), ims_guard.GuardedPRT)
 
