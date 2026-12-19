@@ -439,6 +439,8 @@ export interface ImsRow extends Heads {
   previous_ims_action: string | null;
   /** Decided here, not uploaded yet. */
   pending_upload: boolean;
+  /** Why an upload left it waiting: the portal's error for it in the last answer that named it. */
+  portal_error?: string | null;
   is_pending_action_allowed: boolean;
   link_doctype: string | null;
   link_name: string | null;

@@ -147,6 +147,37 @@ class TestClaimFlow(FlowTestCase):
 		# a bill is no work of a return before the month it is posted in
 		self.assertIsNone(of_bill(claim_flow.flow(COMPANY_GSTIN, "092026"), bill))
 
+	def test_a_bill_accepted_here_but_pending_on_the_portal_waits_for_the_upload_not_a_decision(self):
+		"""Owner 2026-12-19 ("claim flow doesn't actually work"): documents kept Pending on the portal and then accepted
+		here stayed under Decide, asking to accept what was accepted. What is left is the upload."""
+		for previous in ("Pending", "Rejected"):
+			bill = self.make_pi()
+			self.doc(bill, ims_action="Accepted", previous=previous)
+			item = of_bill(claim_flow.flow(COMPANY_GSTIN, this_period()), bill)
+			self.assertEqual(item["stage"], "upload", previous)
+			self.assertIn("upload", item["why"].lower())
+			self.assertIn(f"{previous} on the portal", item["why"])
+		# the portal's error of the last upload that refused it says why it still waits
+		request = frappe._dict(request_id="R-1", request_type="save", creation_time=frappe.utils.now_datetime())
+		doc = frappe.get_all(INWARD, {"link_name": bill.name}, ["supplier_gstin", "bill_no"])[0]
+		report = {"b2b": [{"error_cd": "IMSSAV0028", "error_msg": "Error! Remarks can be added for Pending or Rejected "
+						   "records only.", "stin": doc.supplier_gstin, "inv": [{"inum": doc.bill_no}]}]}  # fmt: skip
+		ims._log_check(COMPANY_GSTIN, request, "PE", report, {"PE": "Processed with Errors"})
+		item = of_bill(claim_flow.flow(COMPANY_GSTIN, this_period()), bill)
+		self.assertIn("The portal refused the last upload of it: IMSSAV0028", item["why"])
+
+	def test_a_document_whose_bill_is_claimed_in_another_return_is_no_work(self):
+		"""Owner 2026-12-19: a document left No Action whose bill a filed return already claimed (the portal took it as
+		accepted when GSTR-2B was generated) filled Decide with work no claim depends on."""
+		earlier = periods.shift(this_period(), -1)
+		bill = self.make_pi(posting_date=frappe.utils.add_months(frappe.utils.getdate(), -1), set_posting_time=1)
+		self.in_2b(bill, earlier)
+		self.assertEqual(register.claim("Purchase Invoice", [bill.name], earlier)["claimed"], [bill.name])
+		doc = frappe.get_all(INWARD, {"link_name": bill.name}, pluck="name")[0]
+		frappe.db.set_value(INWARD, doc, {"ims_action": "No Action", "previous_ims_action": "No Action"})
+		result = claim_flow.flow(COMPANY_GSTIN, this_period())
+		self.assertIsNone(next((i for i in result["items"] if i["doc"] and i["doc"]["name"] == doc), None))
+
 	def test_a_document_to_decide_whose_bill_is_outside_the_register_is_listed_by_itself(self):
 		before_start = self.make_pi(posting_date="2026-03-15", set_posting_time=1)
 		doc = self.doc(before_start)

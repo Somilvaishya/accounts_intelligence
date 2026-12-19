@@ -194,15 +194,18 @@ def claim_refusal(doctype: str, bill, inward, period: str) -> str | None:
 		return f"{name} is posted in {periods.period_of(bill.posting_date)}; it cannot be claimed in an earlier period ({period})."
 
 	if inward:
-		for value, where in (
-			(inward.get("ims_action"), ""),
-			(inward.get("previous_ims_action"), " on the portal"),
-		):
-			if value in BLOCKING_IMS:
-				return (
-					f"Step 2: supplier document {_doc(inward)} for {name} is {value} in IMS{where}. "
-					f"Accept it in IMS and upload, then claim {name}."
-				)
+		here, portal = inward.get("ims_action"), inward.get("previous_ims_action")
+		if here in BLOCKING_IMS:
+			return (
+				f"Step 2: supplier document {_doc(inward)} for {name} is {here} in IMS. "
+				f"Accept it in IMS and upload, then claim {name}."
+			)
+		if portal in BLOCKING_IMS:
+			# decided here already: what is left is the upload (step 3), not a decision (owner 2026-12-19)
+			return (
+				f"Step 3: supplier document {_doc(inward)} for {name} is {here or 'No Action'} here, {portal} on the "
+				f"portal. Upload the IMS action, then download IMS again and claim {name}."
+			)
 
 	if cls == bills.RD_B2B:
 		for step in steps(doctype, bill, inward, period):

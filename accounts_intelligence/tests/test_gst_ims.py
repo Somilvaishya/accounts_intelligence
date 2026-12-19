@@ -22,7 +22,7 @@ IC_IMS = "india_compliance.gst_india.doctype.gst_invoice_management_system.gst_i
 ROW_KEYS = {
 	"name", "supplier_gstin", "supplier_name", "bill_no", "bill_date", "doc_type", "classification",
 	"return_period_2b", "sup_return_period", "month", "in_ims", "igst", "cgst", "sgst", "cess", "taxable_value",
-	"document_value", "ims_action", "previous_ims_action", "pending_upload", "is_pending_action_allowed", "link_doctype",
+	"document_value", "ims_action", "previous_ims_action", "pending_upload", "portal_error", "is_pending_action_allowed", "link_doctype",
 	"link_name", "match_status", "bill_status", "claimed_in", "accept_ok", "why",
 }  # fmt: skip
 
@@ -269,6 +269,20 @@ class TestIMS(GSTTestCase):
 		self.assertTrue(result["processing"])
 		frappe.db.delete("GSTR Action", {"token": "T-NEW"})
 		self.assertFalse(ims.upload_processing(COMPANY_GSTIN))
+
+	def test_a_document_the_portal_refused_says_why_it_still_waits(self):
+		"""Owner 2026-12-19 ("even after upload shows in pending to upload"): the portal processed the upload with errors
+		and the documents in error stayed waiting with no word why. Each says the portal's own error."""
+		waiting = self.doc(ims_action="Accepted", previous="Pending")
+		other = self.doc(ims_action="Accepted", previous="Pending")
+		report = {"b2b": [{"error_cd": "IMSSAV0028", "stin": waiting.supplier_gstin,
+						   "error_msg": "Error! Remarks can be added for Pending or Rejected records only.",
+						   "inv": [{"inum": waiting.bill_no, "rtnprd": this_period()}]}]}  # fmt: skip
+		request = frappe._dict(request_id="R-1", request_type="save", creation_time=now_datetime())
+		ims._log_check(COMPANY_GSTIN, request, "PE", report, {"PE": "Processed with Errors"})
+		rows = {r["name"]: r for r in ims.rows(COMPANY_GSTIN, "upload")["rows"]}
+		self.assertIn("Remarks can be added for Pending or Rejected records only", rows[waiting.name]["portal_error"])
+		self.assertIsNone(rows[other.name]["portal_error"])
 
 	def test_upload_with_nothing_waiting_calls_nothing(self):
 		self.session()

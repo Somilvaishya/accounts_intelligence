@@ -94,6 +94,7 @@ def _rows(gstin: str, found) -> list[dict]:
 
 	status = _bill_status(found)
 	refusals = _refusals(gstin, [r for r in found if r.is_downloaded_from_ims], "Accepted")
+	refused = _portal_errors(gstin) if any(r.is_downloaded_from_ims and _pending_upload(r) for r in found) else {}
 	result = []
 	with periods.cached():
 		for r in found:
@@ -112,6 +113,8 @@ def _rows(gstin: str, found) -> list[dict]:
 					"document_value": flt(sign * flt(r.document_value), 2),
 					"ims_action": r.ims_action, "previous_ims_action": r.previous_ims_action,
 					"pending_upload": in_ims and _pending_upload(r),
+					# why an upload left it waiting: the portal's error for it in the last answer that named it
+					"portal_error": refused.get((r.supplier_gstin, r.bill_no)) if in_ims and _pending_upload(r) else None,
 					"is_pending_action_allowed": bool(r.is_pending_action_allowed),
 					"link_doctype": r.link_doctype or None, "link_name": r.link_name or None,
 					"match_status": r.match_status or None,
@@ -354,6 +357,29 @@ def _hours_since(when) -> float:
 	if not when:
 		return 0.0
 	return (now_datetime() - get_datetime(when)).total_seconds() / 3600
+
+
+PORTAL_ERRORS_READ = 50  # the GSTIN's latest answers with errors read for the documents' errors
+
+
+def _portal_errors(gstin: str) -> dict[tuple, str]:
+	"""{(supplier GSTIN, document number): the portal's error} from the GSTIN's latest upload answers with errors
+	(GST Log, kind CHECK): the latest answer naming a document wins."""
+	found = {}
+	for row in frappe.get_all(
+		LOG, {"action": "IMS", "result": "Failed", "message": ["like", f"{gstin}: IMS upload %"]},
+		["details"], order_by="creation desc", limit=PORTAL_ERRORS_READ,
+	):  # fmt: skip
+		details = frappe.parse_json(row.details or "{}") or {}
+		if details.get("kind") != CHECK:
+			continue
+		for suppliers in (details.get("error_report") or {}).values():
+			for supplier in suppliers if isinstance(suppliers, list) else ():
+				text = " ".join(filter(None, (supplier.get("error_cd"), supplier.get("error_msg")))) or "refused"
+				for item in supplier.get("inv") or supplier.get("nt") or []:
+					number = item.get("inum") or item.get("ntnum") or item.get("nt_num")
+					found.setdefault((supplier.get("stin") or supplier.get("ctin"), number), text)
+	return found
 
 
 def _log_check(gstin, request, code, report, names):

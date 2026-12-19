@@ -458,6 +458,11 @@ function columnsFor(open: GstShell["openBill"], onMatch: (row: ImsRow) => void):
               Here: {r.ims_action || "No Action"} · Portal: {r.previous_ims_action || "No Action"} · not uploaded yet
             </div>
           )}
+          {r.pending_upload && r.portal_error && (
+            <div className="max-w-[14rem] text-[11px] font-medium text-red-700 dark:text-red-400">
+              The portal refused the last upload: {r.portal_error}
+            </div>
+          )}
         </div>
       ),
     },
