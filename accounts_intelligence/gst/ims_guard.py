@@ -268,6 +268,29 @@ def _call_ic(method: str, company_gstin: str, kwargs: dict):
 	return frappe.call(getattr(_ic(), method), company_gstin=company_gstin, **kwargs)
 
 
+def _drop_remarks_of_acceptances(company_gstin: str):
+	"""Clear the remark of each document India Compliance's save sends as Accepted. India Compliance sends a remark
+	with any action; the portal takes one only with Pending or Rejected and refuses the document otherwise (IMSSAV0028
+	"Remarks can be added for Pending or Rejected records only"), so a document kept Pending with a remark and then
+	accepted was refused at every upload (owner 2026-12-19). A remark the portal itself holds (is_remarks_blocked)
+	is not sent, so it is kept."""
+	if not gst.enabled():
+		return
+	names = [
+		r.name
+		for r in _ic_inward().get_for_save(company_gstin)
+		if r.ims_action == "Accepted" and r.remarks and not r.is_remarks_blocked
+	]
+	if names:
+		frappe.db.set_value("GST Inward Supply", {"name": ["in", names]}, "remarks", None, update_modified=False)
+
+
+def _ic_inward():
+	from india_compliance.gst_india.doctype.gst_invoice_management_system import InwardSupply
+
+	return InwardSupply()
+
+
 def _sending(company_gstin: str, kind: str) -> list[str]:
 	"""The documents India Compliance's save (or reset) sends now (its own lists)."""
 	if not gst.enabled():
@@ -330,6 +353,7 @@ def save_invoices(company_gstin: str, **kwargs: Any) -> dict | None:
 	GSTIN's last IMS upload and logs the documents sent.
 	"""
 	_guard_upload(company_gstin)
+	_drop_remarks_of_acceptances(company_gstin)
 	names, before = _sending(company_gstin, "save"), ic_requests(company_gstin)
 	return _uploaded(company_gstin, _call_ic("save_invoices", company_gstin, kwargs), names, before)
 
@@ -368,4 +392,5 @@ def sync_with_gstn_and_reupload(company_gstin: str, **kwargs: Any) -> dict | Non
 	in with an OTP first.
 	"""
 	_guard_upload(company_gstin)
+	_drop_remarks_of_acceptances(company_gstin)
 	return _call_ic("sync_with_gstn_and_reupload", company_gstin, kwargs)

@@ -141,6 +141,30 @@ class TestIMSGuard(GSTTestCase):
 			self.assertEqual(ims_guard.save_invoices(COMPANY_GSTIN), "ok")
 			upload.assert_called_once_with(COMPANY_GSTIN)
 
+	def test_upload_sends_no_remark_with_an_acceptance(self):
+		"""Owner 2026-12-19: three documents kept Pending with the remark "NEXT MONTH", then accepted, stayed waiting
+		for upload: the portal refused every upload of them (IMSSAV0028 "Remarks can be added for Pending or Rejected
+		records only"), and India Compliance sends the remark with any action. The remark of a document sent as
+		Accepted is dropped before India Compliance's save; a Rejected or Pending one keeps its remark."""
+		frappe.db.sql(
+			"update `tabGST Inward Supply` set previous_ims_action = ims_action where company_gstin = %s",
+			COMPANY_GSTIN,
+		)
+		_, accepted = self.unclaimed()
+		_, rejected = self.unclaimed()
+		frappe.db.set_value("GST Inward Supply", accepted.name, {
+			"ims_action": "Accepted", "previous_ims_action": "Pending", "remarks": "NEXT MONTH"})  # fmt: skip
+		frappe.db.set_value("GST Inward Supply", rejected.name, {"ims_action": "Rejected", "remarks": "not ours"})
+		seen = {}
+
+		def save(gstin):
+			seen.update(frappe.get_all("GST Inward Supply", {"name": ["in", [accepted.name, rejected.name]]},
+				["name", "remarks"], as_list=True))  # fmt: skip
+
+		with patch(f"{IC_IMS}.save_ims_invoices", side_effect=save):
+			ims_guard.save_invoices(COMPANY_GSTIN)
+		self.assertEqual(seen, {accepted.name: None, rejected.name: "not ours"})
+
 	def test_reupload_and_reset_guarded(self):
 		_, doc = self.claimed()
 		frappe.db.set_value("GST Inward Supply", doc.name, "ims_action", "No Action")

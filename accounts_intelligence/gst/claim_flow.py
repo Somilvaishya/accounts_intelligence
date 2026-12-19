@@ -93,6 +93,10 @@ def _doc_stage(doc) -> tuple[str, str] | None:
 			f"{doc['ims_action'] or 'No Action'} here, {doc['previous_ims_action'] or 'No Action'} on the portal: "
 			"upload the decisions."
 		)
+	if doc.get("bill_status") == gst.STATUS_CLAIMED:
+		# its bill is claimed in another return: no claim of the period depends on a decision on it (No Action is taken
+		# as accepted when GSTR-2B is generated), owner 2026-12-19
+		return None
 	if doc["ims_action"] in ("No Action", "Pending"):
 		return "decide", f"{doc['ims_action']} in IMS: accept it, or reject it if its bill is wrong."
 	return None
@@ -100,6 +104,8 @@ def _doc_stage(doc) -> tuple[str, str] | None:
 
 def _item(stage: str, bill, doc, why, late: bool = False) -> dict:
 	source = bill or doc
+	if stage == "upload" and doc and doc.get("portal_error"):
+		why = f"{why} The portal refused the last upload of it: {doc['portal_error']}"
 	return {
 		"key": f"{bill['doctype']}|{bill['name']}" if bill else f"{INWARD}|{doc['name']}",
 		"stage": stage,
