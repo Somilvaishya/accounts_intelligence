@@ -18,7 +18,7 @@ import time
 
 import frappe
 from frappe import _
-from frappe.utils import date_diff, flt, getdate
+from frappe.utils import date_diff, flt, get_datetime, getdate, now_datetime
 
 from accounts_intelligence import gst
 from accounts_intelligence.gst import bills, ims_guard, periods, pull, red, register, tieout
@@ -298,6 +298,10 @@ def _portal_error(gstin, response):
 
 
 UPLOAD_PROCESSING = "waiting for the portal to process the last upload"
+# An upload the portal has not answered (no status code) or still calls "in progress" after this many hours is closed
+# as an error: India Compliance refuses every later request while one has no status, so it would block uploads for
+# good. A download shows what the portal has; anything it did not take is sent again.
+STALE_AFTER_HOURS = 24
 CHECK = "upload check"  # the kind of the GST Log row of a portal answer read (details)
 
 
@@ -311,7 +315,8 @@ def check_uploads(gstin: str) -> dict:
 	"""Read the portal's answer to every IMS upload of the GSTIN not processed yet — India Compliance's own check, which
 	only its IMS page runs and our pages replace — and apply it as India Compliance does: processed ("P"; "PE": with
 	errors, the documents in error left waiting) → its update_previous_ims_action brings what the portal took here
-	(previous_ims_action); error ("ER") → the request is closed, nothing changed; still processing ("IP") → left as it is.
+	(previous_ims_action); error ("ER") → the request is closed, nothing changed; still processing ("IP") → left as it is,
+	unless it (or a request the portal gives no answer for) is older than STALE_AFTER_HOURS: then closed as an error.
 	A status read on the portal (needs a session, like a pull); done inline, not queued, so the run that reads it sees
 	it. Each answer is a GST Log row ("still processing" once a request). Returns {"processing": bool, "checked":
 	[{"request_id", "request_type", "status", "error_report"}]}."""
@@ -331,6 +336,10 @@ def check_uploads(gstin: str) -> dict:
 		_portal_error(gstin, response)
 		code = response.get("status_cd")
 		report = response.get("error_report") or None
+		if code not in ("P", "PE", "ER") and _hours_since(request.creation_time) >= STALE_AFTER_HOURS:
+			code = "ER"
+			report = {"note": f"no answer from the portal after {STALE_AFTER_HOURS} hours: closed so uploads go on; "
+							  "download IMS to see what the portal has"}  # fmt: skip
 		if code in ("P", "PE"):
 			ic_ims.update_previous_ims_action(request.request_id, report or {})
 		if code in STATUS_CODE_MAP and code != "IP":
@@ -339,6 +348,12 @@ def check_uploads(gstin: str) -> dict:
 		checked.append({"request_id": request.request_id, "request_type": request.request_type, "status": code,
 						"error_report": report})  # fmt: skip
 	return {"processing": upload_processing(gstin), "checked": checked}
+
+
+def _hours_since(when) -> float:
+	if not when:
+		return 0.0
+	return (now_datetime() - get_datetime(when)).total_seconds() / 3600
 
 
 def _log_check(gstin, request, code, report, names):

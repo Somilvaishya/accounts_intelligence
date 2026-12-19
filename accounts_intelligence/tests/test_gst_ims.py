@@ -252,6 +252,24 @@ class TestIMS(GSTTestCase):
 		portal.return_value.reset.assert_called_once()
 		self.assertEqual(again["left"], 0)
 
+	def test_an_upload_the_portal_never_answers_stops_blocking_after_a_day(self):
+		"""An upload whose answer the portal does not give (no status code) or that is still "in progress" a day later
+		held every later upload back for good: India Compliance refuses a request while another has no status. After a
+		day it is closed as an error (a download shows what the portal has) and uploads go on."""
+		from accounts_intelligence.tests.test_gst_autopilot_safety import ims_log
+
+		self.session()
+		portal = self.portal("")
+		ims_log(("save", "T-OLD", "R-OLD"), ("save", "T-NEW", "R-NEW"))
+		frappe.db.set_value("GSTR Action", {"token": "T-OLD"}, "creation_time", add_to_date(now_datetime(), hours=-25))
+		with patch("india_compliance.gst_india.api_classes.taxpayer_returns.IMSAPI", portal):
+			result = ims.check_uploads(COMPANY_GSTIN)
+		self.assertEqual(frappe.db.get_value("GSTR Action", {"token": "T-OLD"}, "status"), "Error")
+		self.assertFalse(frappe.db.get_value("GSTR Action", {"token": "T-NEW"}, "status"))  # an hour is not a day
+		self.assertTrue(result["processing"])
+		frappe.db.delete("GSTR Action", {"token": "T-NEW"})
+		self.assertFalse(ims.upload_processing(COMPANY_GSTIN))
+
 	def test_upload_with_nothing_waiting_calls_nothing(self):
 		self.session()
 		self.doc()
