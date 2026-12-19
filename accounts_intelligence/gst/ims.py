@@ -120,6 +120,9 @@ def _rows(gstin: str, found) -> list[dict]:
 					"match_status": r.match_status or None,
 					"bill_status": bill.get("ai_itc_status") or None, "claimed_in": bill.get("ai_itc_claimed_in"),
 					"accept_ok": in_ims and r.name not in refusals, "why": refusals.get(r.name),
+					# the return an action on it counts for (ims_period); carried over: Pending past a filed return
+					"ims_period": ims_period(gstin, r) if in_ims else None,
+					"carried_over": in_ims and carried_over(gstin, r),
 				}
 			)  # fmt: skip
 	return result
@@ -190,11 +193,40 @@ def _bill_status(found) -> dict[tuple, dict]:
 def ims_period(gstin: str, row) -> str:
 	"""The GSTR-3B period an IMS action on the document counts for (a quarter end for a quarterly filer): its
 	GSTR-2B period; a document in no GSTR-2B yet goes into the next one, the open period's, whatever its
-	supplier's return period."""
+	supplier's return period.
+
+	A document Pending on the portal whose GSTR-2B period's GSTR-3B is filed counts for the next return not filed
+	(carried_over): the portal keeps a Pending record in IMS after the return, and accepted later it comes in the next
+	GSTR-2B once that is computed again (owner 2026-12-19: such a document could never be accepted). Accepted, Rejected
+	and No Action records of that GSTR-2B left IMS with the return: they keep its period, and an action stays refused.
+	row: needs return_period_2b and previous_ims_action."""
 	period = row.get("return_period_2b")
 	if not periods.is_valid(period):
-		period = periods.latest_open_period()
-	return periods.return_period(gstin, period)
+		return periods.return_period(gstin, periods.latest_open_period())
+	period = periods.return_period(gstin, period)
+	if carried_over(gstin, row, period):
+		return _next_open(gstin, period)
+	return period
+
+
+def carried_over(gstin: str, row, period: str | None = None) -> bool:
+	"""A document Pending on the portal past its GSTR-2B period's filed GSTR-3B (ims_period)."""
+	period = period or row.get("return_period_2b")
+	return (
+		row.get("previous_ims_action") == "Pending"
+		and periods.is_valid(period)
+		and periods.is_filed(gstin, periods.return_period(gstin, period))
+	)
+
+
+def _next_open(gstin: str, period: str) -> str:
+	"""The first return after period whose GSTR-3B is not filed; at most the current month's."""
+	last = periods.return_period(gstin, periods.latest_open_period())
+	while periods.key(period) < periods.key(last):
+		period = periods.return_period(gstin, periods.shift(period, 1))
+		if not periods.is_filed(gstin, period):
+			return period
+	return last
 
 
 def _refusals(gstin: str, rows, action: str) -> dict[str, str]:
@@ -230,6 +262,7 @@ def act(gstin: str, names, action: str, expect: dict | None = None) -> dict:
 				"is_pending_action_allowed",
 				"return_period_2b",
 				"sup_return_period",
+				"previous_ims_action",
 			],
 		)
 	}

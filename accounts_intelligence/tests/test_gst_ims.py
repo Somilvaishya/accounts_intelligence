@@ -22,7 +22,7 @@ IC_IMS = "india_compliance.gst_india.doctype.gst_invoice_management_system.gst_i
 ROW_KEYS = {
 	"name", "supplier_gstin", "supplier_name", "bill_no", "bill_date", "doc_type", "classification",
 	"return_period_2b", "sup_return_period", "month", "in_ims", "igst", "cgst", "sgst", "cess", "taxable_value",
-	"document_value", "ims_action", "previous_ims_action", "pending_upload", "portal_error", "is_pending_action_allowed", "link_doctype",
+	"document_value", "ims_action", "previous_ims_action", "pending_upload", "portal_error", "ims_period", "carried_over", "is_pending_action_allowed", "link_doctype",
 	"link_name", "match_status", "bill_status", "claimed_in", "accept_ok", "why",
 }  # fmt: skip
 

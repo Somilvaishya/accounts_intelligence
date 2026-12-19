@@ -81,7 +81,7 @@ class GuardedIMS(LinkGuard, GSTInvoiceManagementSystem):
 		names = frappe.parse_json(invoice_names) if isinstance(invoice_names, str) else invoice_names
 		names = list(names or [])
 		if gst.enabled():
-			_refuse(ims_refusals(names, action, self.get("period")), action)
+			_refuse(_page_refusals(names, action, self.get("period")), action)
 		result = super().update_action(invoice_names, action, declared_overrides)
 		if gst.enabled() and names and not getattr(frappe.local, "ai_gst_ims_act", False):
 			# a decision on India Compliance's own IMS page: in the GST Log like ims.act's (the autopilot reads it as a
@@ -92,6 +92,25 @@ class GuardedIMS(LinkGuard, GSTInvoiceManagementSystem):
 
 class GuardedPRT(LinkGuard, PurchaseReconciliationTool):
 	pass
+
+
+def _page_refusals(names, action: str, page_period: str | None) -> dict[str, str]:
+	"""ims_refusals for India Compliance's IMS page, at the period it shows; a document Pending on the portal past that
+	period's filed GSTR-3B is checked at its own period instead (ims.ims_period: the next return not filed), as our
+	pages do."""
+	from accounts_intelligence.gst import ims
+
+	if not page_period or not names:
+		return ims_refusals(names, action, page_period)
+	rows = frappe.get_all(
+		"GST Inward Supply", filters={"name": ["in", names]},
+		fields=["name", "company_gstin", "return_period_2b", "previous_ims_action"],
+	)  # fmt: skip
+	moved = {r.name: ims.ims_period(r.company_gstin, r) for r in rows if ims.carried_over(r.company_gstin, r, page_period)}
+	refusals = ims_refusals([n for n in names if n not in moved], action, page_period)
+	for name, period in moved.items():
+		refusals.update(ims_refusals([name], action, period))
+	return refusals
 
 
 def ims_refusals(inward_names, action: str, ims_period: str | None = None) -> dict[str, str]:

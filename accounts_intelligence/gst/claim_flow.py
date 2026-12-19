@@ -106,6 +106,11 @@ def _item(stage: str, bill, doc, why, late: bool = False) -> dict:
 	source = bill or doc
 	if stage == "upload" and doc and doc.get("portal_error"):
 		why = f"{why} The portal refused the last upload of it: {doc['portal_error']}"
+	if stage == "decide" and doc and doc.get("carried_over") and doc.get("accept_ok"):
+		why = (
+			f"{why} Accept in IMS now: it will come in the GSTR-2B of {doc['ims_period']} after the 2B is recomputed; "
+			f"claim it in that GSTR-3B."
+		)
 	return {
 		"key": f"{bill['doctype']}|{bill['name']}" if bill else f"{INWARD}|{doc['name']}",
 		"stage": stage,

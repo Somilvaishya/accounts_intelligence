@@ -915,7 +915,8 @@ def _uploads_processed(gstin) -> dict[str, list]:
 	names = {n for u in uploads for n in json.loads(u.documents or "[]")}
 	docs = {
 		d.name: d
-		for d in frappe.get_all(INWARD, filters={"name": ["in", list(names)]}, fields=["name", "return_period_2b"])
+		for d in frappe.get_all(INWARD, filters={"name": ["in", list(names)]},
+								fields=["name", "return_period_2b", "previous_ims_action"])
 	} if names else {}  # fmt: skip
 	found = {}
 	for u in uploads:
