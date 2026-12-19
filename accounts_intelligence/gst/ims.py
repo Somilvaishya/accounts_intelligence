@@ -305,6 +305,10 @@ UPLOAD_PROCESSING = "waiting for the portal to process the last upload"
 # as an error: India Compliance refuses every later request while one has no status, so it would block uploads for
 # good. A download shows what the portal has; anything it did not take is sent again.
 STALE_AFTER_HOURS = 24
+# India Compliance writes what an upload sent (its Integration Request, which update_previous_ims_action reads) in a
+# background job: the portal can answer before it is there. An upload or the autopilot waits for it this long, then
+# closes the request without it (an IMS download brings what the portal took); a download closes it at once.
+IR_WAIT_MINUTES = 15
 CHECK = "upload check"  # the kind of the GST Log row of a portal answer read (details)
 
 
@@ -314,15 +318,17 @@ def upload_processing(gstin: str) -> bool:
 	return any(not r.status for r in ims_guard.ic_requests(gstin).values())
 
 
-def check_uploads(gstin: str) -> dict:
+def check_uploads(gstin: str, downloading: bool = False) -> dict:
 	"""Read the portal's answer to every IMS upload of the GSTIN not processed yet — India Compliance's own check, which
 	only its IMS page runs and our pages replace — and apply it as India Compliance does: processed ("P"; "PE": with
 	errors, the documents in error left waiting) → its update_previous_ims_action brings what the portal took here
 	(previous_ims_action); error ("ER") → the request is closed, nothing changed; still processing ("IP") → left as it is,
 	unless it (or a request the portal gives no answer for) is older than STALE_AFTER_HOURS: then closed as an error.
 	A status read on the portal (needs a session, like a pull); done inline, not queued, so the run that reads it sees
-	it. Each answer is a GST Log row ("still processing" once a request). Returns {"processing": bool, "checked":
-	[{"request_id", "request_type", "status", "error_report"}]}."""
+	it. Each answer is a GST Log row ("still processing" once a request). A processed request whose record India
+	Compliance has not written yet (its Integration Request) is left as it is for IR_WAIT_MINUTES, then closed without
+	it; downloading (the IMS download that follows brings what the portal took) closes it at once. Returns
+	{"processing": bool, "checked": [{"request_id", "request_type", "status", "error_report"}]}."""
 	pending = [r for r in ims_guard.ic_requests(gstin).values() if not r.status]
 	if not pending:
 		return {"processing": False, "checked": []}
@@ -344,13 +350,24 @@ def check_uploads(gstin: str) -> dict:
 			report = {"note": f"no answer from the portal after {STALE_AFTER_HOURS} hours: closed so uploads go on; "
 							  "download IMS to see what the portal has"}  # fmt: skip
 		if code in ("P", "PE"):
-			ic_ims.update_previous_ims_action(request.request_id, report or {})
+			if _sent_record(request.request_id):
+				ic_ims.update_previous_ims_action(request.request_id, report or {})
+			elif not downloading and _hours_since(request.creation_time) * 60 < IR_WAIT_MINUTES:
+				continue  # its record is still being written: read again on the next check
+			else:
+				report = {**(report or {}), "note": "India Compliance's record of what was sent is not there: the IMS "
+							  "download brings what the portal took"}  # fmt: skip
 		if code in STATUS_CODE_MAP and code != "IP":
 			frappe.db.set_value("GSTR Action", request.name, "status", STATUS_CODE_MAP[code])
 		_log_check(gstin, request, code, report, STATUS_CODE_MAP)
 		checked.append({"request_id": request.request_id, "request_type": request.request_type, "status": code,
 						"error_report": report})  # fmt: skip
 	return {"processing": upload_processing(gstin), "checked": checked}
+
+
+def _sent_record(request_id) -> bool:
+	"""India Compliance's record of what an upload sent (an Integration Request written by a background job)."""
+	return bool(request_id) and bool(frappe.db.exists("Integration Request", {"request_id": request_id}))
 
 
 def _hours_since(when) -> float:
@@ -475,7 +492,7 @@ def download(gstin: str) -> dict:
 	"""Download the GSTIN's IMS documents now and match them to bills (India Compliance's reconciler), after reading
 	the portal's answer to the last upload (check_uploads)."""
 	_session(gstin)
-	check_uploads(gstin)
+	check_uploads(gstin, downloading=True)
 	pull._download_ims(gstin)
 	pull._reconcile_ims(gst.site_company(), gstin)
 	register.log("Pull", None, [], message=f"{gstin}: IMS downloaded and matched")
