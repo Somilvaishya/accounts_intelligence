@@ -12,7 +12,7 @@ import {
 } from "../../gst/api";
 import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
-import { useGstLoad } from "../../gst/fresh";
+import { UploadFollowStrip, useGstLoad } from "../../gst/fresh";
 import { HEAD_LABEL, count, humanize, imsTone, isBill, periodLabel, rupees, taxOf } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { Badge, Dialog, ErrorText, GstinChooser, PageHead, Tabs, oneGstin, rangeLabel } from "../../gst/ui";
@@ -95,6 +95,7 @@ export default function Ims() {
         filters={[
           !!q && { key: "q", label: <>Document: <span className="break-all">{q}</span></>, params: ["q"], title: "Every document" },
         ]} />
+      {gstin && <UploadFollowStrip gstin={gstin} />}
 
       {!gstin && <GstinChooser boot={boot} noIsd title="Pick a GSTIN: IMS is decided and uploaded per GSTIN" onPick={shell.setGstin} />}
       {gstin && (

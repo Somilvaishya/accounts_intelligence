@@ -23,6 +23,7 @@ import { IS_SERVER } from "./SectionSwitch";
 import { GstinSelect, ISD_PAGES, PeriodSelect } from "./Scope";
 import TopBar from "./TopBar";
 import type { Range } from "./ui";
+import { setViewMode, useViewMode } from "./view";
 
 export interface Notice {
   tone: "good" | "bad" | "info";
@@ -271,7 +272,7 @@ export default function GstLayout() {
     <BreakupContext.Provider value={openBreakup}>
     <div className="min-h-screen">
       <TopBar boot={boot.data} calendar={calendar.data} query={query} home={home} user={USER}
-        onHelp={() => setHelp({ key: null })} themeButton={<ThemeButton />} scope={scope} />
+        onHelp={() => setHelp({ key: null })} themeButton={<><ViewButton /><ThemeButton /></>} scope={scope} />
 
       <main className="mx-auto max-w-[1600px] space-y-4 p-4 lg:p-6">
         <PrintHeader shell={shell} />
@@ -336,6 +337,25 @@ function NoticeBar({ notice, onClose }: { notice: Notice; onClose: () => void })
           <Icon name="close" />
         </button>
       </div>
+    </div>
+  );
+}
+
+/** Compact or detailed pages (gst/view.ts), remembered in this browser. */
+function ViewButton() {
+  const view = useViewMode();
+  const compact = view === "compact";
+  return (
+    <div className="flex rounded-md border border-line p-0.5 text-xs" role="group" aria-label="How much each page shows">
+      {(["compact", "detailed"] as const).map((v) => (
+        <button key={v} type="button" aria-pressed={view === v} onClick={() => setViewMode(v)}
+          className={`rounded px-2 py-1 ${view === v ? "bg-accent-soft font-medium text-accent" : "text-ink-2 hover:bg-sunken"}`}
+          title={v === "compact" ? "Compact: where each period stands and what needs you; tables start with 25 rows"
+            : "Detailed: every card, the calendar and the comparison; tables start with 100 rows"}>
+          {v === "compact" ? "Compact" : "Detailed"}
+        </button>
+      ))}
+      <span className="sr-only">{compact ? "Compact view" : "Detailed view"}</span>
     </div>
   );
 }

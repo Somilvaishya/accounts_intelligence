@@ -9,6 +9,7 @@ import { downloadExcel } from "./api";
 import { ColumnFilterButton, FilterChips, useColumnFilters, type FilterField, type FilterKind } from "./ColumnFilters";
 import { ExportMenu, usePrinting } from "./Export";
 import { amount, count } from "./format";
+import { firstRows, useViewMode } from "./view";
 
 export interface Column<T> {
   key: string;
@@ -94,7 +95,9 @@ export default function DataTable<T>({
     }, { replace: true });
   };
   const [sort, setSort] = useState<{ key: string; desc: boolean } | null>(null);
-  const [limit, setLimit] = useState(PAGE);
+  const view = useViewMode();
+  const [limit, setLimit] = useState(() => firstRows(view));
+  useEffect(() => setLimit(firstRows(view)), [view]);
   const printing = usePrinting();
   // Each column shown is a filter, unless it says not: an amount's is ≥ / ≤; a text's words are those exported too.
   const fields = useMemo(() => columns.filter((c) => !c.hidden && c.filter !== false).map((c): FilterField<T> => ({

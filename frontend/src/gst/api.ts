@@ -1853,6 +1853,21 @@ export interface CompareFilters {
 
 export const getHome = (gstin?: string, period?: string) => call<Home>(m("home"), { gstin, period });
 
+/** Where following a GSTIN's last IMS upload stands (gst/follow.py). */
+export interface UploadFollow {
+  step: "waiting" | "slow" | "downloading" | "done" | "error";
+  message: string;
+  at: string;
+}
+
+/** The pages' 10-second check: a stamp that moves with every change they show, and the IMS uploads being followed. */
+export interface Pulse {
+  v: string;
+  follow: Record<string, UploadFollow>;
+}
+
+export const getPulse = () => call<Pulse>(m("pulse"), {});
+
 /** A figure of the classification and of branch transfers: taxable value, the heads, their tax and the value (taxable
  * + tax); a branch side also counts its documents. */
 export type ValueFigure = Partial<Heads> & { taxable?: number | null; tax?: number | null; value?: number | null; count?: number | null };

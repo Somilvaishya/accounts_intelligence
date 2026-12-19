@@ -8,6 +8,7 @@
 // and without a background worker none comes. A background tab never asks; coming back to it catches up.
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { withScope, type GstMeta } from "../api";
+import { getPulse, type UploadFollow } from "./api";
 import Icon from "../components/Icon";
 import { count } from "./format";
 
@@ -18,6 +19,9 @@ export type LoadMode = "load" | "refresh" | "silent" | "event";
 
 /** How often the page checks its cached answers while the tab is in view. */
 export const POLL_MS = 120_000;
+/** How often the page asks whether anything it shows changed (api.pulse: one cache read on the server). Only when
+ * the answer says so does it check its answers (a cached read each); a fresher answer then loads silently. */
+export const PULSE_MS = 10_000;
 /** After an ai_gst_fresh event whose answer still has records changed since: one more check this much later. */
 const FOLLOW_UP_MS = 30_000;
 
@@ -87,6 +91,31 @@ export class FreshRegistry {
   live = false;
   /** Keys the server said are fresh while the tab was in the background: asked for on coming back. */
   private pending = new Set<string>();
+  /** Where following each GSTIN's last IMS upload stands (the 10-second check). */
+  private follows: Record<string, UploadFollow> = {};
+  private followListeners = new Set<() => void>();
+
+  subscribeFollow = (listener: () => void) => {
+    this.followListeners.add(listener);
+    return () => {
+      this.followListeners.delete(listener);
+    };
+  };
+
+  getFollows = () => this.follows;
+
+  /** The 10-second check's answer on the uploads. An upload whose IMS was just downloaded loads every answer on the
+   * page afresh, once (refresh=1), so the documents the portal took show at once. */
+  setFollows(next: Record<string, UploadFollow>) {
+    const before = this.follows;
+    const same = Object.keys(next).length === Object.keys(before).length
+      && Object.entries(next).every(([g, f]) => before[g]?.step === f.step && before[g]?.at === f.at);
+    if (same) return;
+    this.follows = next;
+    const downloaded = Object.entries(next).some(([g, f]) => f.step === "done" && before[g] && before[g].at !== f.at);
+    for (const listener of this.followListeners) listener();
+    if (downloaded) this.refreshAll();
+  }
 
   add(entry: Entry) {
     const id = this.next++;
@@ -401,6 +430,36 @@ export function useRealtime(registry: FreshRegistry) {
     };
   }, [registry]);
 
+  // Every 10 seconds while the tab is in view: has anything the page shows changed (one stamp), and where do the IMS
+  // uploads stand. A moved stamp checks the page's answers (cached reads; a fresher answer loads silently); the same
+  // stamp keeps the page as it is.
+  useEffect(() => {
+    let last: string | null = null;
+    let busy = false;
+    const pulse = () => {
+      if (!visible() || busy) return;
+      busy = true;
+      getPulse().then(
+        (answer) => {
+          busy = false;
+          registry.setFollows(answer.follow ?? {});
+          if (last !== null && answer.v !== last) registry.poll();
+          last = answer.v;
+        },
+        () => {
+          busy = false;
+        },
+      );
+    };
+    pulse();
+    const timer = window.setInterval(pulse, PULSE_MS);
+    document.addEventListener("visibilitychange", pulse);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", pulse);
+    };
+  }, [registry]);
+
   // Connected or not: a check every two minutes while the tab is in view (never in a background tab), and one on coming
   // back to it when a check is due, a key was said fresh meanwhile or an answer was being worked out.
   useEffect(() => {
@@ -433,4 +492,50 @@ function loadScript(src: string) {
     script.onerror = () => reject(new Error(`Could not load ${src}`));
     document.head.appendChild(script);
   });
+}
+
+/** Where following the GSTIN's last IMS upload stands, from the 10-second check. */
+export function useUploadFollow(gstin: string): UploadFollow | undefined {
+  const registry = useContext(FreshContext);
+  const follows = useSyncExternalStore(
+    registry?.subscribeFollow ?? (() => () => {}),
+    registry?.getFollows ?? (() => EMPTY_FOLLOWS),
+    registry?.getFollows ?? (() => EMPTY_FOLLOWS),
+  );
+  return gstin ? follows[gstin] : undefined;
+}
+
+const EMPTY_FOLLOWS: Record<string, UploadFollow> = {};
+
+const FOLLOW_TONE: Record<UploadFollow["step"], string> = {
+  waiting: "border-sky-200 bg-sky-50/70 text-sky-950 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-100",
+  slow: "border-amber-200 bg-amber-50/70 text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100",
+  downloading: "border-sky-200 bg-sky-50/70 text-sky-950 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-100",
+  done: "border-emerald-200 bg-emerald-50/70 text-emerald-950 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-100",
+  error: "border-rose-200 bg-rose-50/70 text-rose-950 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-100",
+};
+
+const FOLLOW_TITLE: Record<UploadFollow["step"], string> = {
+  waiting: "IMS upload sent · waiting for the GST portal",
+  slow: "IMS upload · the portal is still processing",
+  downloading: "IMS upload processed · downloading IMS",
+  done: "IMS upload processed · IMS downloaded",
+  error: "IMS upload",
+};
+
+/** One line on the GSTIN's last IMS upload: sent, processed, downloaded (or why not). */
+export function UploadFollowStrip({ gstin }: { gstin: string }) {
+  const follow = useUploadFollow(gstin);
+  if (!follow) return null;
+  const busy = follow.step === "waiting" || follow.step === "downloading" || follow.step === "slow";
+  return (
+    <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-4 py-2 text-sm ${FOLLOW_TONE[follow.step]}`}
+      role="status" aria-live="polite">
+      <Icon name={follow.step === "error" ? "alert" : follow.step === "done" ? "check" : "refresh"}
+        className={`h-4 w-4 shrink-0 ${busy ? "animate-spin" : ""}`} />
+      <span className="font-medium">{FOLLOW_TITLE[follow.step]}</span>
+      <span className="text-xs opacity-90">{follow.message}</span>
+      <span className="ml-auto text-xs tabular-nums opacity-70">{gstin} · {clock(follow.at)}</span>
+    </div>
+  );
 }

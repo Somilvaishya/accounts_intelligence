@@ -13,7 +13,7 @@ import {
 } from "../../gst/api";
 import { ClaimDialog, ConfirmDialog, DeferDialog, UnclaimDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions";
 import DataTable, { Amount, type Column } from "../../gst/DataTable";
-import { useGstLoad } from "../../gst/fresh";
+import { UploadFollowStrip, useGstLoad } from "../../gst/fresh";
 import { count, humanize, imsTone, periodLabel, pullsOn, quarter, rupees } from "../../gst/format";
 import { useGst, type GstShell } from "../../gst/GstLayout";
 import { PullsOff } from "../../gst/hints";
@@ -191,6 +191,7 @@ export default function Flow() {
       <PageHead title="Claim flow" caption="One return, start to finish: match → decide in IMS → upload → GSTR-2B → claim → GSTR-3B.">
         {gstin && data && <PeriodSelect value={data.period} periods={data.periods} quarterly={data.quarterly} onChange={setPeriod} />}
       </PageHead>
+      {gstin && <UploadFollowStrip gstin={gstin} />}
 
       {!gstin && <GstinChooser boot={boot} noIsd title="Pick a GSTIN: a return is claimed per GSTIN" onPick={shell.setGstin} />}
       {gstin && (

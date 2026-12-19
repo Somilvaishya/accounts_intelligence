@@ -20,7 +20,8 @@ import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions"
 import { AutopilotLine, AutopilotLoader, RunAutopilotText, runOutcome } from "../../gst/Autopilot";
 import Calendar, { CalendarNow } from "../../gst/Calendar";
 import { Figure, drillOf } from "../../gst/Breakup";
-import { useGstLoad } from "../../gst/fresh";
+import { UploadFollowStrip, useGstLoad } from "../../gst/fresh";
+import { useViewMode } from "../../gst/view";
 import { PAGE_LABEL, count, humanize, periodLabel, rupees, taxOf, type Tone } from "../../gst/format";
 import { useGst, type GstShell, type Notice } from "../../gst/GstLayout";
 import { CodedText } from "../../gst/hints";
@@ -45,6 +46,9 @@ export default function Home() {
   // the server's open period. The ITC bridge walks the same month.
   const period = shell.month;
   const loaded = useGstLoad(() => whenBoot(shell, () => getHome(gstin || undefined, period)), `${gstin}|${period}|${shell.version}|${!!boot}`);
+  // Compact (gst/view.ts): where the period stands, what needs a person and the IMS uploads; Detailed adds the
+  // calendar, the cases, the ITC buckets, setup and the books-against-portal comparison.
+  const detailed = useViewMode() === "detailed";
   const gate = bootGate(shell);
   if (gate || !boot) return <>{gate}</>;
   const data = loaded.data;
@@ -58,6 +62,7 @@ export default function Home() {
       {/* Easiness: what needs doing first (Now, the verdict, the period and its alerts, Needs you, the ITC), then the
           calendar, setup and the comparison. */}
       <CalendarNow shell={shell} gstin={gstin} />
+      {(gstin ? [gstin] : boot.gstins.map((g) => g.gstin)).map((g) => <UploadFollowStrip key={g} gstin={g} />)}
 
       {fallback && <HomeError error={loaded.error!} retrying={loaded.loading} onRetry={() => loaded.reload("load")} />}
       {data && <VerdictView verdict={data.verdict} shell={shell} loading={loaded.loading} compact />}
@@ -68,17 +73,20 @@ export default function Home() {
           {data.note && <p className="text-sm text-amber-700 dark:text-amber-400">{humanize(data.note)}</p>}
           <Strip header={data.header} period={data.period} />
           {(data.alerts ?? []).map((a) => <AlertBanner key={a.key} alert={a} shell={shell} />)}
-          <CasesLine shell={shell} />
+          {detailed && <CasesLine shell={shell} />}
           <NeedsYouCard shell={shell} items={data.needs_you ?? []} showGstin={!gstin && boot.gstins.length > 1} autopilotOn={data.autopilot?.on ?? null} />
           {data.autopilot && <AutopilotLine shell={shell} boot={boot} status={data.autopilot} gstin={gstin} />}
-          {!!data.buckets?.length && <Buckets shell={shell} buckets={data.buckets} scope={data.header?.scope_label || data.buckets[0]?.note || periodLabel(data.period)} />}
+          {detailed && !!data.buckets?.length && <Buckets shell={shell} buckets={data.buckets} scope={data.header?.scope_label || data.buckets[0]?.note || periodLabel(data.period)} />}
         </div>
       )}
-      {!data && <CasesLine shell={shell} />}
+      {!data && detailed && <CasesLine shell={shell} />}
 
-      <Calendar shell={shell} gstin={gstin} />
-      <SetupCard shell={shell} />
-      {data && !!data.compare?.length && (
+      {detailed && <Calendar shell={shell} gstin={gstin} />}
+      {detailed && <SetupCard shell={shell} />}
+      {!detailed && data && (
+        <p className="text-xs text-ink-3">Compact view: the calendar, the cases, the ITC buckets and ERP against the GST portal are under Detailed (top bar).</p>
+      )}
+      {detailed && data && !!data.compare?.length && (
         <div className={`transition-opacity ${loaded.loading ? "opacity-60" : ""}`}><CompareCard shell={shell} rows={data.compare} period={period ?? data.period} /></div>
       )}
       {fallback && (
