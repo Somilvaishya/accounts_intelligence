@@ -60,6 +60,13 @@ def _generations(gstin) -> tuple | None:
 	return tuple(int(v or 0) for v in values)
 
 
+def stamp() -> str:
+	"""The company's generation: it moves with every write that changes what the GST pages show (any GSTIN). The pages
+	check it every 10 seconds (api.pulse) and load again only when it moved. "" when the cache cannot be read."""
+	found = _generations(None)
+	return str(found[0]) if found else ""
+
+
 def key(kind: str, gstin, args: tuple, generations=None) -> str:
 	generations = generations if generations is not None else _generations(gstin)
 	parts = [frappe.local.site, VERSION, kind, gstin or COMPANY, *(str(g) for g in generations or ()), today(),

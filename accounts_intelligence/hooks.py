@@ -290,7 +290,8 @@ scheduler_events = {
 		# Follow asked-for GSTR-2B regenerations and download when ready (gst/pull.py).
 		"*/2 * * * *": ["accounts_intelligence.gst.pull.poll_regenerations"],
 		# The GST pages' answers due to be worked out again once their 120 s debounce is up (gst/fresh.py).
-		"* * * * *": ["accounts_intelligence.gst.fresh.sweep"],
+		# and the answer to an IMS upload not answered yet, then the GSTIN's IMS downloaded (gst/follow.py).
+		"* * * * *": ["accounts_intelligence.gst.fresh.sweep", "accounts_intelligence.gst.follow.sweep"],
 	},
 	# GST portal pulls through India Compliance, when "Pull from GST Portal" is on (gst/pull.py).
 	# Then the autopilot: the routine GST work done by the system itself, when "Autopilot" is on (gst/autopilot.py).

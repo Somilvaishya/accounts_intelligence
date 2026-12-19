@@ -764,6 +764,8 @@ LIVE = {
 	"regenerate_2b_check",
 	# round 6: the GSTIN diagnostics, read right after an address is fixed (no document change moves the cache)
 	"gstin_setup",
+	# the pages' 10-second check: one cache read (a stamp) and the uploads being followed, never a figure
+	"pulse",
 }  # fmt: skip
 # Cached answers whose figures a confirmation shows right before a write (live=1 works them out in the request):
 # Claim all ready (table4), the IMS upload's waiting count (ims_rows), a reversal's or a reclaim's amount (reversals,

@@ -866,6 +866,25 @@ def ims_action(gstin: str, names: str | list, action: str) -> dict:
 	return ims.act(gstin, frappe.parse_json(names) if isinstance(names, str) else names, action)
 
 
+@frappe.whitelist(methods=["GET"])
+def pulse() -> dict:
+	"""Return whether anything the GST pages show changed, and where each GSTIN's last IMS upload stands.
+
+	The pages check it every 10 seconds, so it is kept light (owner 2026-12-19: the data is huge, the check must not
+	be): one cache read, and the uploads being followed. Writes nothing; any GST viewer. Not cached.
+
+	Returns {"v": a stamp that moves with every write that changes what the GST pages show (a page loads again only
+	when it moved), "follow": {gstin: {"step": "waiting" | "slow" | "downloading" | "done" | "error", "message",
+	"at"}} for the GSTINs whose last upload was followed in the last six hours}.
+	"""
+	require(VIEW_ROLES)
+	from accounts_intelligence import gst
+	from accounts_intelligence.gst import cache, follow
+
+	own = gst.company_gstins(gst.site_company()) if gst.enabled() else []
+	return {"v": cache.stamp(), "follow": {g: s for g in own if (s := follow.state(g))}}
+
+
 @frappe.whitelist(methods=["POST"])
 def ims_upload(gstin: str) -> dict:
 	"""Send the GSTIN's waiting IMS actions to the GST portal (India Compliance's save, then reset), behind the claim guards. Accounts Manager, GST Manager or System Manager.

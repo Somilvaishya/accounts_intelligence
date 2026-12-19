@@ -327,6 +327,9 @@ def _uploaded(company_gstin, result, names=(), before=None):
 	if not gst.enabled() or (isinstance(result, dict) and result.get("error_type")):
 		return result
 	stamps.stamp(company_gstin, "last_ims_upload")
+	from accounts_intelligence.gst import follow
+
+	follow.soon(company_gstin)  # the portal's answer read every 10 s, then the GSTIN's IMS downloaded
 	if names:
 		requests = [r.request_id for key, r in ic_requests(company_gstin).items() if key not in (before or {})]
 		register.log(
