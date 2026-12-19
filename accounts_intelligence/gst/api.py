@@ -873,8 +873,10 @@ def ims_upload(gstin: str) -> dict:
 	Refused unless "Pull from GST Portal" is on and the GSTIN has a valid portal session. It reads the
 	portal's answer to the last upload first: nothing is sent while that one is still processing. gstin: one
 	of the company's own GSTINs. Sends to the portal and cannot be taken back: call it only on the user's
-	explicit yes. Then download IMS in a few minutes to confirm, and regenerate GSTR-2B. Returns {"message",
-	"requests": India Compliance's request ids of what was sent, "processing": bool}.
+	explicit yes. Then download IMS in a few minutes to confirm, and regenerate GSTR-2B. Resets to No Action go once
+	the portal has processed the decisions (read again for about ten seconds), else at the next upload. Returns
+	{"message", "requests": India Compliance's request ids of what was sent, "processing": bool (nothing sent), "left":
+	resets not sent yet}.
 	"""
 	require(ACT_ROLES)
 	_pulls_on()

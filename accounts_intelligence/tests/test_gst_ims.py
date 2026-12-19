@@ -191,6 +191,67 @@ class TestIMS(GSTTestCase):
 		reset.assert_called_once_with(COMPANY_GSTIN)
 		self.assertIn("2 IMS", message)
 
+	def portal(self, *codes):
+		"""India Compliance's own save and reset run (its refusal of a request while another is in progress too); only the
+		portal is mocked: each upload gets a reference, each status read answers the next code (the last one again)."""
+		from unittest.mock import MagicMock
+
+		from accounts_intelligence.tests.test_gst_autopilot_safety import ims_log
+
+		ims_log()
+		# the class shares one transaction: an earlier test's request still waiting would hold this upload back
+		frappe.db.delete("GSTR Action", {"parenttype": "GST Return Log", "parent": f"IMS-ALL-{COMPANY_GSTIN}"})
+		api_ = MagicMock()
+		api_.return_value.request_id = None
+		api_.return_value.save.return_value = {"reference_id": "T-SAVE"}
+		api_.return_value.reset.return_value = {"reference_id": "T-RESET"}
+		answers = list(codes)
+		api_.return_value.get_request_status.side_effect = lambda token: frappe._dict(
+			status_cd=answers.pop(0) if len(answers) > 1 else answers[0])  # fmt: skip
+		return api_
+
+	def upload_with(self, api_):
+		with (
+			patch(f"{IC_IMS}.IMSAPI", api_),
+			patch("india_compliance.gst_india.api_classes.taxpayer_returns.IMSAPI", api_),
+			patch(f"{IC_IMS}.update_previous_ims_action"),
+			patch.object(ims.time, "sleep") as sleep,
+			patch("frappe.db.commit"),
+		):
+			return api.ims_upload(COMPANY_GSTIN), sleep
+
+	def test_upload_sends_the_resets_once_the_portal_has_processed_the_decisions(self):
+		"""Owner 2026-12-19 ("There is a save request in progress"): India Compliance refuses a reset while its save
+		has no answer from the portal (its own IMS page waits for that answer first). The upload sent both at once, so
+		with decisions and resets waiting the reset was refused and the whole upload failed."""
+		self.session()
+		self.doc(ims_action="Accepted")
+		self.doc(ims_action="No Action", previous="Pending")
+		portal = self.portal("IP", "P")
+		result, sleep = self.upload_with(portal)
+		portal.return_value.save.assert_called_once()
+		portal.return_value.reset.assert_called_once()
+		self.assertEqual(sleep.call_count, 2)  # read again until the portal had processed the save
+		self.assertIn("2 IMS", result["message"])
+		self.assertEqual((result["processing"], result["left"]), (False, 0))
+
+	def test_upload_leaves_the_resets_for_later_while_the_portal_processes_the_decisions(self):
+		self.session()
+		self.doc(ims_action="Accepted")
+		self.doc(ims_action="No Action", previous="Pending")
+		portal = self.portal("IP")
+		result, _sleep = self.upload_with(portal)
+		portal.return_value.save.assert_called_once()
+		portal.return_value.reset.assert_not_called()
+		self.assertFalse(result["processing"])  # the decisions went: this is no "nothing sent"
+		self.assertEqual(result["left"], 1)
+		self.assertIn("Upload again", result["message"])
+		# the next upload, once the portal has processed the decisions, sends the reset
+		portal.return_value.get_request_status.side_effect = lambda token: frappe._dict(status_cd="P")
+		again, _sleep = self.upload_with(portal)
+		portal.return_value.reset.assert_called_once()
+		self.assertEqual(again["left"], 0)
+
 	def test_upload_with_nothing_waiting_calls_nothing(self):
 		self.session()
 		self.doc()
