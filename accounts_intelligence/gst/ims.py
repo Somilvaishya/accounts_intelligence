@@ -14,6 +14,8 @@ Views: decide  - No Action or Pending, linked to a bill (a decision is due)
        unmatched - not linked to any bill
 """
 
+import time
+
 import frappe
 from frappe import _
 from frappe.utils import date_diff, flt, getdate
@@ -367,11 +369,20 @@ def _log_check(gstin, request, code, report, names):
 	).insert(ignore_permissions=True)  # fmt: skip
 
 
+# India Compliance refuses a request while the last one has no answer from the portal: its own IMS page reads the
+# save's answer before it sends the reset (owner 2026-12-19, "There is a save request in progress"). Seconds between
+# reads of that answer, about ten in all, before the resets are left for the next upload.
+SAVE_ANSWER_WAITS = (2, 3, 5)
+
+
 def upload(gstin: str) -> dict:
 	"""Send the GSTIN's waiting IMS actions to the portal (India Compliance's save, then reset for No Action),
 	through the guards — after reading the portal's answer to the last upload (check_uploads): nothing is sent while it
-	is still being processed. Nothing is sent without a session. Returns {"message", "requests": India Compliance's
-	request ids of what was sent, "processing": bool}."""
+	is still being processed. The reset goes once the portal has processed the save (read again for about ten
+	seconds); while it has not, the resets wait for the next upload. What the portal took is committed at once, so a
+	refusal after it never loses its record. Nothing is sent without a session. Returns {"message", "requests": India
+	Compliance's request ids of what was sent, "processing": bool (nothing sent: the last upload is still being
+	processed), "left": resets not sent yet}."""
 	_session(gstin)
 	if check_uploads(gstin)["processing"]:
 		return {
@@ -388,18 +399,34 @@ def upload(gstin: str) -> dict:
 		return {"message": _("Nothing to upload: no IMS action of {0} is waiting.").format(gstin), "requests": [],
 				"processing": False}  # fmt: skip
 	before = ims_guard.ic_requests(gstin)
+	sent = left = 0  # each call the portal took is logged by the guard, naming what it sent
 	if saves:
 		_portal_error(gstin, ims_guard.save_invoices(gstin))
-	if resets:
+		sent += len(saves)
+		frappe.db.commit()  # nosemgrep: the portal has it; its record must outlive a refusal below
+		for wait in SAVE_ANSWER_WAITS:
+			if not resets or not upload_processing(gstin):
+				break
+			time.sleep(wait)
+			check_uploads(gstin)
+	if resets and upload_processing(gstin):
+		left = len(resets)
+	elif resets:
 		_portal_error(gstin, ims_guard.reset_invoices(gstin))
-	count = len(saves) + len(resets)  # each call the portal took is logged by the guard, naming what it sent
+		sent += len(resets)
+	message = _(
+		"{0} IMS action(s) of {1} sent to the portal. Download IMS in a few minutes to confirm, then regenerate GSTR-2B."
+	).format(sent, gstin)
+	if left:
+		message += " " + _(
+			"{0} reset(s) to No Action wait: the portal is still processing the decisions just sent and takes nothing "
+			"else until it has. Upload again in a few minutes."
+		).format(left)
 	return {
-		"message": _(
-			"{0} IMS action(s) of {1} sent to the portal. Download IMS in a few minutes to confirm, then "
-			"regenerate GSTR-2B."
-		).format(count, gstin),
+		"message": message,
 		"requests": [r.request_id for key, r in ims_guard.ic_requests(gstin).items() if key not in before],
 		"processing": False,
+		"left": left,
 	}
 
 

@@ -226,7 +226,9 @@ class TestEachGstinItsOwnTransaction(AutopilotCase):
 		):
 			result = self.run_it(commit=True)
 		self.assertEqual(result["uploaded"], 1)
-		self.assertEqual(events[-2:], ["upload", "commit"])  # nothing between the portal's answer and the commit
+		# nothing between the portal's answer and a commit (the upload commits what the portal took, then the run its record)
+		self.assertEqual(events[events.index("upload") + 1], "commit")
+		self.assertEqual(events[-1], "commit")
 		self.assertLess(events.index("claim"), events.index("upload"))
 		self.assertIn("commit", events[events.index("claim") : events.index("upload")])  # local work kept first
 
