@@ -51,6 +51,8 @@ class LinkGuard:
 		A claimed bill's supplier document must stay linked to it: linking that document elsewhere is refused
 		(the refusal is kept in the GST Log). Otherwise India Compliance's own link_documents runs unchanged.
 		"""
+		# India Compliance's own write check, first: a reader never reaches the guard or its GST Log row
+		frappe.has_permission(self.doctype, "write", throw=True)
 		if gst.enabled():
 			_refuse(link_refusals(purchase_invoice_name, inward_supply_name, link_doctype), _("link"))
 		return super().link_documents(purchase_invoice_name, inward_supply_name, link_doctype)
@@ -63,6 +65,7 @@ class LinkGuard:
 		portal, so it is refused for a claimed bill (the refusal is kept in the GST Log). Otherwise India
 		Compliance's own unlink_documents runs unchanged.
 		"""
+		frappe.has_permission(self.doctype, "write", throw=True)
 		if gst.enabled():
 			_refuse(unlink_refusals(data), _("unlink"))
 		return super().unlink_documents(data, exclude_from_reconciliation)
@@ -78,6 +81,7 @@ class GuardedIMS(LinkGuard, GSTInvoiceManagementSystem):
 		through is logged in the GST Log as a person's decision (the autopilot never uploads it as its own).
 		Nothing reaches the portal here: the upload is save_invoices.
 		"""
+		frappe.has_permission(self.doctype, "write", throw=True)
 		names = frappe.parse_json(invoice_names) if isinstance(invoice_names, str) else invoice_names
 		names = list(names or [])
 		if gst.enabled():

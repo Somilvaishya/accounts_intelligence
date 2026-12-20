@@ -252,3 +252,65 @@ class TestStableReferences(GSTTestCase):
 		item = {**item, "code": "T3", "message": "T3", **tdstcs._t3_reference(row, operator)}
 		self.assertEqual(item["document"], "24AAACI1681G1ZY")
 		self.assertTrue(self.explained(item))
+
+
+class TestHardening(GSTTestCase):
+	"""Penetration test, 2026-12-20: what came back as a server error or reached the database before its check."""
+
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+
+	def test_the_role_statement_refuses_a_blank_gstin_in_words(self):
+		"""Its check took extra arguments as **_ and so hid _(): a blank GSTIN raised TypeError ('dict' object is not
+		callable), a server error, in place of the refusal."""
+		from accounts_intelligence.gst.liability import roles
+
+		with self.assertRaisesRegex(frappe.ValidationError, "Give the GSTIN"):
+			roles.statement(gstin="")
+
+	def test_defer_refuses_a_doctype_the_register_does_not_cover_before_reading_it(self):
+		"""defer put any doctype into a query (a missing table came back as ProgrammingError); claim and unclaim refuse
+		it first."""
+		with self.assertRaisesRegex(frappe.ValidationError, "not a document the GST claim register covers"):
+			api.defer("Sales Invoice", "x")
+		with self.assertRaisesRegex(frappe.ValidationError, "not a document the GST claim register covers"):
+			api.defer("999999", "x")
+
+	def test_bill_lists_that_are_not_a_list_of_names_are_refused_in_words(self):
+		"""names "999999" parsed to an int (TypeError), and text that is not JSON raised JSONDecodeError: both server
+		errors."""
+		for endpoint, args in ((api.claim, ("Purchase Invoice", None, this_period())), (api.claim_late, ("Purchase Invoice", None)),
+							   (api.unclaim, ("Purchase Invoice", None))):  # fmt: skip
+			for bad in ("999999", "' OR 1=1 -- ", '{"a": 1}', "[1, 2]"):
+				call = list(args)
+				call[1] = bad
+				with self.subTest(endpoint=endpoint.__name__, names=bad):
+					with self.assertRaisesRegex(frappe.ValidationError, "list of document names"):
+						endpoint(*call)
+
+	def test_an_ims_override_checks_write_permission_before_its_own_work(self):
+		"""A user who may only read India Compliance's IMS page reached the claim guard, and its GST Log refusal row,
+		before India Compliance's own write check."""
+		from unittest.mock import patch
+
+		from accounts_intelligence.gst import ims_guard
+
+		def no_write(doctype, ptype="read", *args, **kwargs):
+			if ptype == "write":
+				raise frappe.PermissionError
+			return True
+
+		page = frappe.get_doc("GST Invoice Management System")
+		with patch.object(frappe, "has_permission", side_effect=no_write), \
+				patch.object(ims_guard, "_page_refusals") as guard, patch.object(ims_guard.register, "log") as log:  # fmt: skip
+			with self.assertRaises(frappe.PermissionError):
+				page.update_action(["x"], "Accepted")
+			with self.assertRaises(frappe.PermissionError):
+				page.link_documents("x", "y", "Purchase Invoice")
+			with self.assertRaises(frappe.PermissionError):
+				page.unlink_documents("[]")
+		guard.assert_not_called()
+		log.assert_not_called()

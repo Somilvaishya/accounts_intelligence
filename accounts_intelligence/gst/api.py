@@ -244,6 +244,19 @@ def _gstin_arg(gstin: str | None):
 		_own_gstin(gstin)
 
 
+def _names(value) -> list[str]:
+	"""Document names a request sends: a list, or a JSON list, of names. Anything else is refused in words, never a
+	server error (penetration test 2026-12-20: "999999" parsed to an int, text not JSON raised JSONDecodeError)."""
+	if isinstance(value, str):
+		try:
+			value = frappe.parse_json(value)
+		except ValueError:
+			value = None
+	if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
+		frappe.throw(_("Send a list of document names."))
+	return value
+
+
 def _view_any(gstin: str | None = None, **_):
 	"""A cached GET's checks (gst/fresh.py), run before its cache is read: the view roles and, when one is given, a GSTIN
 	of the company's own."""
@@ -656,7 +669,7 @@ def claim(doctype: str, names: str | list, period: str) -> dict:
 	user's explicit yes. Returns {"claimed": [names], "refused": {name: reason}}.
 	"""
 	require(ACT_ROLES)
-	return register.claim(doctype, frappe.parse_json(names) if isinstance(names, str) else names, period)
+	return register.claim(doctype, _names(names), period)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -671,7 +684,7 @@ def claim_late(doctype: str, names: str | list) -> dict:
 	{name: reason}, "period": the period(s) claimed in, comma-separated}.
 	"""
 	require(ACT_ROLES)
-	return register.claim_late(doctype, frappe.parse_json(names) if isinstance(names, str) else names)
+	return register.claim_late(doctype, _names(names))
 
 
 @frappe.whitelist(methods=["POST"])
@@ -684,7 +697,7 @@ def unclaim(doctype: str, names: str | list) -> dict:
 	filed period is tied out again. Returns {"unclaimed": [names], "refused": {name: reason}}.
 	"""
 	require(ACT_ROLES)
-	return register.unclaim(doctype, frappe.parse_json(names) if isinstance(names, str) else names)
+	return register.unclaim(doctype, _names(names))
 
 
 @frappe.whitelist(methods=["POST"])
