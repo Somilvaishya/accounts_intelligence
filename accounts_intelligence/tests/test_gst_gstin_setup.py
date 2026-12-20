@@ -78,7 +78,7 @@ class TestGstinSetup(GSTTestCase):
 		self.assertEqual((row["location"], row["state"]), ("AI test Delhi ISD", "Delhi"))
 		boot = {g["gstin"]: g for g in views.boot()["gstins"]}
 		self.assertTrue(boot[DELHI_ISD]["isd"])
-		self.assertEqual(boot[DELHI_ISD]["location"], "AI test Delhi ISD")
+		self.assertIsNone(boot[DELHI_ISD]["location"])  # alone in its state: the state names it
 
 	def test_disabled_address_says_so(self):
 		name = _address(DELHI_ISD, disabled=1)
@@ -174,10 +174,24 @@ class TestGstinSetup(GSTTestCase):
 		self.assertFalse(row["isd"])
 		self.assertIn("Input Service Distributor", row["note"])
 
-	def test_boot_gstins_carry_location(self):
+	def test_boot_names_a_gstin_by_its_state_not_an_address(self):
+		"""Owner 2026-12-20: the GSTIN filter showed an address title picked from up to 20 addresses of one state; it
+		shows the state. location is only what tells two GSTINs of one state apart."""
+		alone = "29AAQCA8719H1Z2"  # the test company's only Karnataka GSTIN
+		_address(alone, title="Some godown - X", city="Some City", state="Karnataka", category="Registered Regular")
 		boot = {g["gstin"]: g for g in views.boot()["gstins"]}
-		self.assertEqual(boot[COMPANY_GSTIN]["location"], "Test City")
-		self.assertEqual(set(boot[COMPANY_GSTIN]), {"gstin", "state", "isd", "location"})
+		self.assertEqual((boot[alone]["state"], boot[alone]["location"]), ("Karnataka", None))
+		self.assertEqual(set(boot[alone]), {"gstin", "state", "isd", "location"})
+
+	def test_two_gstins_of_one_state_are_told_apart_by_registration_or_isd(self):
+		fixture_isd, isd = "24AAQCA8719H2ZB", "24AAQCA8719H5ZX"  # the fixture's Gujarat ISD; a second one, made up
+		boot = {g["gstin"]: g for g in views.boot()["gstins"]}
+		self.assertEqual((boot[COMPANY_GSTIN]["location"], boot[fixture_isd]["location"]), ("Registration 1", "ISD"))
+		_address(isd, title="Third", city="Surat", state="Gujarat")
+		boot = {g["gstin"]: g for g in views.boot()["gstins"]}
+		self.assertEqual(
+			(boot[fixture_isd]["location"], boot[isd]["location"]), ("ISD · Registration 2", "ISD · Registration 5")
+		)
 
 	def test_endpoint_roles(self):
 		clerk, nobody = _user("ai-gst-clerk@example.com", ["Accounts User"]), _user("ai-gst-nobody@example.com", ["Blogger"])

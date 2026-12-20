@@ -76,7 +76,7 @@ class TestClose(GSTTestCase):
 		self.assertEqual(result["periods"][0], this_period())  # newest first
 		self.assertEqual(result["periods"][-1], "042026")  # from the start period
 		self.assertEqual(len(result["periods"]), len(set(result["periods"])))
-		self.assertEqual([s["number"] for s in result["steps"]], [1, 2, 3, 4, 5, 6, 7, 8, 9])
+		self.assertEqual([s["number"] for s in result["steps"]], list(range(1, 11)))  # 10 with the GST ledgers step
 		for s in result["steps"]:
 			self.assertEqual(set(s), STEP_KEYS)
 			self.assertIn(s["state"], ("done", "todo", "blocked", "missing", "na"))
@@ -103,6 +103,7 @@ class TestClose(GSTTestCase):
 				"claims": "GSTR-3B: ITC claimed, reversals booked",
 				"filed": "GSTR-3B: filed",
 				"tieout": "GSTR-3B: tie-out",
+				"ledgers": "GST ledgers: books against the returns",
 				"recon": "GSTR-1 / GSTR-3B: reconciliation statements nil",
 			},
 		)
@@ -537,3 +538,93 @@ class TestStepParts(GSTTestCase):
 		self.assertEqual(parts[("claims", "missed")][1]["to"], "102026")
 		self.assertEqual(parts[("claims", "ready")][0], 1)
 		self.assertEqual(parts[("reversals", "due")][0], 1)
+
+
+class TestLedgerStep(GSTTestCase):
+	"""Owner 2026-12-20 ("ledger mapping reconciliations" in the flow): the GST role accounts are a step of the month,
+	after the tie-out. Not mapped: data missing. An unexplained L5 / L8-L11 of the period: to do, linked to the
+	credit ledger page. All tie, or explained: done."""
+
+	def ctx(self, **values):
+		return frappe._dict(gstin=COMPANY_GSTIN, period="102026", months=["102026"], **values)
+
+	def issue(self, code, period="102026", explained=False, gstin=COMPANY_GSTIN):
+		return {"code": code, "gstin": gstin, "period": period, "explained": explained, "title": code}
+
+	def test_roles_not_mapped_is_data_missing(self):
+		step = close.ledgers_step(self.ctx(roles_missing=["Electronic cash ledger", "Tax payable"], ledgers=[]))
+		self.assertEqual((step["key"], step["state"], step["count"]), ("ledgers", "missing", 2))
+		self.assertIn("Map the GST account roles", step["detail"])
+		self.assertIn("Electronic cash ledger, Tax payable", step["detail"])
+		self.assertEqual(step["link"]["page"], "ledger")
+
+	def test_a_gstin_with_one_role_mapped_still_misses_the_others(self):
+		"""Found 2026-12-20: mapped_gstins counted a GSTIN with any one role row as mapped."""
+		from accounts_intelligence.gst import account_roles
+
+		one = [frappe._dict(gstin=COMPANY_GSTIN, role=account_roles.CREDIT_LEDGER, tax_head="IGST", account="X")]
+		with patch.object(account_roles, "rows", side_effect=lambda gstin=None: [r for r in one if gstin in (None, r.gstin)]):
+			self.assertEqual(
+				account_roles.missing_core(COMPANY_GSTIN),
+				[account_roles.UNCLAIMED, account_roles.CASH_LEDGER, account_roles.TAX_PAYABLE],
+			)
+			self.assertEqual(len(account_roles.missing_core("29AAQCA8719H1Z2")), 4)
+
+	def test_an_unexplained_difference_of_the_period_is_to_do(self):
+		found = [self.issue("L8"), self.issue("L10"), self.issue("L9", period="092026"), self.issue("L11", explained=True),
+				 self.issue("L8", gstin="29AAQCA8719H1Z2")]  # fmt: skip
+		step = close.ledgers_step(self.ctx(roles_missing=[], ledgers=found))
+		self.assertEqual((step["state"], step["count"]), ("todo", 2))
+		self.assertIn("credit ledger", step["detail"])
+		self.assertIn("tax payable", step["detail"])
+		self.assertEqual(step["link"]["page"], "ledger")
+
+	def test_all_tie_or_explained_is_done(self):
+		step = close.ledgers_step(self.ctx(roles_missing=[], ledgers=[self.issue("L5", explained=True)]))
+		self.assertEqual(step["state"], "done")
+		self.assertIn("explained", step["detail"])
+		self.assertEqual(close.ledgers_step(self.ctx(roles_missing=[], ledgers=[]))["state"], "done")
+
+	def test_the_step_comes_after_the_tie_out(self):
+		keys = [s["key"] for s in close.steps(COMPANY_GSTIN, this_period())["steps"]]
+		self.assertEqual(keys.index("ledgers"), keys.index("tieout") + 1)
+
+
+class TestBoard(GSTTestCase):
+	"""Owner 2026-12-20 ("a proper flow based easy to navigate tight GST dashboard"): one month's close steps for every
+	own GSTIN side by side, one column per step in close order, each cell a state and a count linking to the page
+	that does it; a total per step."""
+
+	def setUp(self):
+		frappe.db.set_single_value(gst.SETTINGS, {"gst_enabled": 1, "gst_start_period": "042026"})
+		frappe.db.delete("GST Return Log", {"gstin": COMPANY_GSTIN, "filing_preference": "Quarterly"})
+
+	def test_every_gstin_one_row_steps_in_close_order(self):
+		board = close.board("102026")
+		self.assertEqual(board["period"], "102026")
+		self.assertEqual({r["gstin"] for r in board["gstins"]}, set(gst.company_gstins(gst.site_company())))
+		keys = [c["key"] for c in board["columns"]]
+		self.assertEqual(keys[:4], ["portal", "sales", "gstr1", "matched"])
+		self.assertEqual(keys.index("ledgers"), keys.index("tieout") + 1)
+		row = next(r for r in board["gstins"] if r["gstin"] == COMPANY_GSTIN)
+		self.assertEqual(row["period"], "102026")
+		cell = row["steps"]["ims"]
+		self.assertEqual(set(cell), {"state", "count", "detail", "link"})
+		self.assertEqual(cell["link"]["params"]["gstin"], COMPANY_GSTIN)
+
+	def test_totals_count_each_state_per_step(self):
+		board = close.board("102026")
+		for column in board["columns"]:
+			cells = [r["steps"][column["key"]] for r in board["gstins"] if column["key"] in r["steps"]]
+			self.assertEqual(sum(column["totals"].values()), len(cells))
+			self.assertEqual(column["totals"].get("done", 0), sum(c["state"] == "done" for c in cells))
+
+	def test_the_default_month_is_the_one_being_filed(self):
+		self.assertEqual(close.board()["period"], periods.shift(periods.latest_open_period(), -1))
+
+	def test_a_quarterly_filers_month_is_its_quarter(self):
+		frappe.get_doc({"doctype": "GST Return Log", "gstin": COMPANY_GSTIN, "return_type": "GSTR1",
+						"return_period": "042026", "filing_preference": "Quarterly"}).insert(ignore_permissions=True)  # fmt: skip
+		row = next(r for r in close.board("102026")["gstins"] if r["gstin"] == COMPANY_GSTIN)
+		self.assertEqual(row["period"], "122026")
+

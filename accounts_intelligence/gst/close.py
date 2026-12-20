@@ -23,6 +23,8 @@ theirs (reversals in 6; every 3B table in 7). A step that returns None is not li
 	                                 tying or explained (L1), interest and late fee paid in full or explained (L3 / L4),
 	                                 done; a gap or a differing table or a short payment not explained blocked; filed
 	                                 figures or a table that cannot be read missing
+	  GST ledgers                    the GST role accounts (account_roles) against the returns and the register: not
+	                                 mapped missing; an unexplained L5, L6 or L8-L11 of the period to do; else done
 	9 Reconciliation statements      (one period's steps only) every statement of gst/recon.py nil: done; one with an
 	                                 unexplained difference to do; one not known (a side not here) n/a
 Steps are numbered by position: with "Other returns" listed, GSTR-3B is 8 and the tie-out 9. A quarterly filer's
@@ -39,7 +41,18 @@ from frappe import _
 from frappe.utils import flt, getdate
 
 from accounts_intelligence import gst
-from accounts_intelligence.gst import bills, chain, filing, ims, missing, periods, red, tieout, views
+from accounts_intelligence.gst import (
+	account_roles,
+	bills,
+	chain,
+	filing,
+	ims,
+	missing,
+	periods,
+	red,
+	tieout,
+	views,
+)
 
 DONE, TODO, BLOCKED, MISSING, NA = "done", "todo", "blocked", "missing", "na"
 # Each title names the return its step is about (round 3): a next action is headed by its own step's title.
@@ -53,6 +66,7 @@ TITLES = {
 	"others": "Other returns: job work, ISD, TDS / TCS",
 	"filed": "GSTR-3B: filed",
 	"tieout": "GSTR-3B: tie-out",
+	"ledgers": "GST ledgers: books against the returns",
 	"recon": "GSTR-1 / GSTR-3B: reconciliation statements nil",
 	"annual": "Annual return: GSTR-9 / 9C",
 }
@@ -411,6 +425,38 @@ def tieout_step(ctx):
 	return step
 
 
+# What each ledger check is about, for the step's detail (owner 2026-12-20: ledger mapping in the month's flow)
+LEDGER_CODES = {
+	"L5": "credit ledger against the books' input tax",
+	"L6": "output tax left in the books after the set-off",
+	"L8": "credit ledger accounts against the ledger rebuilt from the returns",
+	"L9": "unclaimed ITC accounts against the register",
+	"L10": "tax payable accounts against 6.1 cash",
+	"L11": "GST suspense not nil",
+}
+
+
+def ledgers_step(ctx):
+	"""The GST ledgers of the period: the core role accounts mapped (account_roles.missing_core) and each of L5, L6, L8-L11 of the period
+	tying or explained. Comes after the tie-out: it reads the filed return."""
+	title = TITLES["ledgers"]
+	missing_roles = ctx.get("roles_missing") or []
+	if missing_roles:
+		return _step(ctx, "ledgers", 8, title, MISSING, len(missing_roles),
+					 f"Map the GST account roles of this GSTIN first: no account for {', '.join(missing_roles)}. Until "
+					 "then its ledgers cannot be tied to the returns.", "ledger")  # fmt: skip
+	own = [i for i in ctx.get("ledgers") or [] if i["gstin"] == ctx.gstin and i.get("period") in (ctx.period, None)]
+	open_ = [i for i in own if not i["explained"]]
+	if not open_:
+		detail = "Every GST ledger ties with the returns and the register."
+		if own:
+			detail = f"Every GST ledger ties, or its difference is explained ({len(own)} explained)."
+		return _step(ctx, "ledgers", 8, title, DONE, 0, detail, "ledger")
+	about = sorted({LEDGER_CODES[i["code"]] for i in open_})
+	detail = f"{_plural(len(open_), 'difference')} not explained: {'; '.join(about)}."
+	return _step(ctx, "ledgers", 8, title, TODO, len(open_), detail, "ledger")
+
+
 def recon_step(ctx):
 	"""After the tie-out (round 6, U12): the period's reconciliation statements (gst/recon.py) each end at a nil
 	unexplained difference. To do while one shows a difference; n/a while one is not known (a side not downloaded, a
@@ -536,7 +582,8 @@ def annual_step(ctx):
 	return _step(ctx, "annual", 9, title, DONE, 0, f"{head} Complete, every check made, none open.", "annual", fy=fy)
 
 
-STEPS = [portal_step, matched_step, ims_step, claims_step, others_step, filed_step, tieout_step, recon_step, sales_step,
+STEPS = [portal_step, matched_step, ims_step, claims_step, others_step, filed_step, tieout_step, ledgers_step, recon_step,
+		 sales_step,
 		 gstr1_step, annual_step]  # fmt: skip
 
 
@@ -638,6 +685,8 @@ def _data(gstin: str, found: list[dict] | None = None):
 		sales=[i for i in found if i["code"] in CHECK_CODES],
 		# L1 / L3 / L4, explanations marked: an explained one does not block the tie-out (step 8)
 		liability=[i for i in found if i["code"] in ("L1", "L3", "L4")],
+		ledgers=[i for i in found if i["code"] in LEDGER_CODES],
+		roles_missing=account_roles.missing_core(gstin),
 		gstr1={row["period"]: row for row in gstr1.periods_list(gstin)},
 		missing=[i for i in found if i["area"] == "data" and i["gstin"] == gstin],
 		unclaimed=cache.claims("Unclaimed", gstin)["rows"],
@@ -688,6 +737,41 @@ def steps(gstin: str, period: str) -> dict:
 		result["quarterly"] = periods.is_quarterly(gstin, period)
 		result["periods"] = selectable(gstin)
 	return result
+
+
+# The board's columns, in close order (a step's number moves with "Other returns"; its key does not)
+BOARD_ORDER = ("portal", "sales", "gstr1", "matched", "ims", "claims", "others", "filed", "tieout", "ledgers", "recon",
+			   "annual")  # fmt: skip
+
+
+def board(period: str | None = None) -> dict:
+	"""One month's close steps for every own GSTIN side by side (owner 2026-12-20: a flow-based dashboard): a column per
+	step in close order, with how many GSTINs are in each state, and a row per GSTIN at its own return period of the
+	month (a quarterly filer's quarter end). period: MMYYYY; left out, the month being filed (the one before the open
+	month). Reads what the pages read (_data: the shared caches), one period per GSTIN."""
+	if period and not periods.is_valid(period):
+		frappe.throw(_("{0} is not a period (MMYYYY).").format(period))
+	period = period or periods.shift(periods.latest_open_period(), -1)
+	rows, titles = [], {}
+	with periods.cached():
+		for gstin in gst.company_gstins(gst.site_company()):
+			own = periods.return_period(gstin, period)
+			result = _result(gstin, own, _data(gstin))
+			cells = {}
+			for step in result["steps"]:
+				titles.setdefault(step["key"], step["title"])
+				cells[step["key"]] = {k: step[k] for k in ("state", "count", "detail", "link")}
+			rows.append({"gstin": gstin, "period": own, "filed": result["filed"], "isd": gst.is_isd(gstin),
+						 "steps": cells})  # fmt: skip
+	columns = []
+	for key in sorted(titles, key=lambda k: BOARD_ORDER.index(k) if k in BOARD_ORDER else len(BOARD_ORDER)):
+		totals = {}
+		for row in rows:
+			if key in row["steps"]:
+				state = row["steps"][key]["state"]
+				totals[state] = totals.get(state, 0) + 1
+		columns.append({"key": key, "title": titles[key], "totals": totals})
+	return {"period": period, "columns": columns, "gstins": rows}
 
 
 # The return each step is about: its due date is the action's due date. Every other step is about the GSTR-3B.

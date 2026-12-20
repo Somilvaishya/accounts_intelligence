@@ -1057,7 +1057,8 @@ def close_steps(gstin: str, period: str) -> dict:
 	gstin: one of the company's own GSTINs (15 characters); any other is refused. period: the return period
 	"MMYYYY" (e.g. "042026"); a quarterly filer's mid-quarter month means its quarter (the answer's period).
 	Step keys, in order: portal, sales, gstr1, matched, ims, claims, others (only with job work, ISD or
-	TDS / TCS), filed, tieout, recon, annual (March's period only); numbered by position.
+	TDS / TCS), filed, tieout, ledgers (the GST role accounts against the returns), recon, annual (March's
+	period only); numbered by position.
 	Each step: {key, number, title, state: done | todo | blocked | missing | na, count, detail,
 	link: {page, params}, links: [{label, page, params}]}.
 	Returns {gstin, period, filed, locked, quarterly, periods (the selectable periods, newest first), steps}.
@@ -1068,6 +1069,23 @@ def close_steps(gstin: str, period: str) -> dict:
 	from accounts_intelligence.gst import close
 
 	return close.steps(gstin, period)
+
+
+@frappe.whitelist(methods=["GET"])
+@fresh.cached(_view_any)
+def close_board(period: str | None = None) -> dict:
+	"""Return one month's close steps for every own GSTIN side by side, a column per step; read-only, any role that may view GST.
+
+	period: "MMYYYY"; left out, the month being filed (the one before the open month). Each GSTIN is shown at
+	its own return period of that month (a quarterly filer's quarter end).
+	Returns {period, columns: [{key, title, totals: {state: GSTIN count}}] in close order (see close_steps),
+	gstins: [{gstin, period, filed, isd, steps: {key: {state, count, detail, link: {page, params}}}}]}.
+	refresh=1 works the answer out now instead of serving the cached one.
+	"""
+	require(VIEW_ROLES)
+	from accounts_intelligence.gst import close
+
+	return close.board(period or None)
 
 
 @frappe.whitelist(methods=["GET"])
