@@ -97,7 +97,7 @@ def open_session(kind: str, title: str | None = None, question: str | None = Non
 	kind: "gst" or "intercompany". title: the chat's title (e.g. the GSTIN and period of the page). question: a
 	first message a page asks for the user (e.g. "Why is SI-1 open?"), sent as the chat's first turn.
 	Returns {"ok": true, "session", "agent"}; {"ok": false, "reason", "setup"?} when Flow is missing or not set up
-	(no Flow Provider / Model) or the flow server cannot be reached. Users of the GST pages (gst) or of the
+	(no Flow Provider / Model), the user lacks the Flow User role, or the flow server cannot be reached. Users of the GST pages (gst) or of the
 	inter-company dashboard (intercompany).
 	"""
 	if kind not in AGENTS:
@@ -118,6 +118,11 @@ def open_session(kind: str, title: str | None = None, question: str | None = Non
 	if not model or not is_enabled():
 		return {"ok": False, "setup": SETUP_ROUTE,
 				"reason": _("AI needs Flow set up: add a Flow Provider (API key) and a Flow Model in the desk.")}  # fmt: skip
+	if not frappe.has_permission("Flow Session", "read"):
+		# Flow's panel streams a chat only to a user who may read it (Flow User or System Manager): without the role
+		# the chat would be made and then shown as "Live updates are unavailable for this conversation"
+		return {"ok": False, "reason": _("Your user needs the Flow User role to chat with the AI assistant. Ask an "
+										 "administrator to add it (User, Roles).")}  # fmt: skip
 	agent = next(a for a in agents() if a.name.endswith("/" + AGENTS[kind]))
 	agent.sync()
 	from frappe.flow.lib.session import new_session

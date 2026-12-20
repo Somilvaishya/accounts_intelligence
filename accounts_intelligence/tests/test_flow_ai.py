@@ -95,6 +95,30 @@ class TestFlowAI(GSTTestCase):
 		self.assertRaises(frappe.ValidationError, flow_agents.open_session, "sales")
 		self.assertFalse(frappe.db.exists("Flow Run", {"session": result["session"]}))  # nothing asked: no run
 
+	def test_a_user_without_the_flow_user_role_is_told_before_any_chat_is_made(self):
+		"""Flow's panel streams a chat only to a user who may read the Flow Session (Flow User or System Manager). A GST
+		user without the role got a chat made anyway, then "Live updates are unavailable for this conversation" (prod,
+		2026-12-20). Now the button says which role to ask for, and no session is written."""
+		model = _model()
+		email = "ai-gst-no-flow@example.com"
+		if not frappe.db.exists("User", email):
+			frappe.get_doc({"doctype": "User", "email": email, "first_name": "GST", "send_welcome_email": 0}).insert(
+				ignore_permissions=True)  # fmt: skip
+		user = frappe.get_doc("User", email)
+		user.set("roles", [])
+		user.add_roles("Accounts User")
+		before = frappe.db.count("Flow Session")
+		frappe.set_user(email)
+		try:
+			with patch.object(DaemonClient, "for_site", return_value=FakeDaemon()), \
+				 patch.object(flow_agents, "default_model", return_value=model):  # fmt: skip
+				result = flow_agents.open_session("gst")
+		finally:
+			frappe.set_user("Administrator")
+		self.assertFalse(result["ok"])
+		self.assertIn("Flow User", result["reason"])
+		self.assertEqual(frappe.db.count("Flow Session"), before)
+
 	def test_a_question_asked_from_a_page_is_the_chats_first_message(self):
 		model = _model()
 		with patch.object(DaemonClient, "for_site", return_value=FakeDaemon()), \
