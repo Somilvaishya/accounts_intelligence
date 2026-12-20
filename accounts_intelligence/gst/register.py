@@ -137,6 +137,8 @@ def unclaim(doctype: str, names) -> dict:
 
 def set_defer(doctype: str, name: str, reason: str | None, note: str | None = None):
 	"""Record why an unclaimed bill is held back. "Other" needs a note; a claimed bill cannot be deferred."""
+	if doctype not in gst.DOCTYPES:  # before any read of it (penetration test 2026-12-20)
+		frappe.throw(_("{0} is not a document the GST claim register covers.").format(doctype))
 	_check_permission(doctype, name)
 	if reason and reason not in gst.DEFER_REASONS:
 		frappe.throw(_("{0} is not a defer reason.").format(reason))

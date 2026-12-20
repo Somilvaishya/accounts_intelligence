@@ -354,7 +354,7 @@ def issues(gstin: str | None = None) -> list[dict]:
 # ── endpoint ────────────────────────────────────────────────────────────────
 
 
-def _check(gstin: str | None = None, period: str | None = None, **_):
+def _check(gstin: str | None = None, period: str | None = None, **_rest):  # not **_: it would hide _()
 	from accounts_intelligence.gst import api
 
 	api.require(api.VIEW_ROLES)
