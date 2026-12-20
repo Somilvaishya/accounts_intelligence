@@ -1,5 +1,7 @@
 # GST line-by-line audit — every return, statement and ledger (13-12-2026)
 
+> Status on 2026-12-20, with the online research and the next phase: `2026-12-20-gst-phase0-research.md`.
+
 Read-only audit of the GST tool against the law and the GSTN formats. Sources: the code, the round 2–6 plans, `2026-12-13-gst-tdstcs-back-table14.md`, the round-2 rulings, the reviewer's "erp16 GST Status Check 13-12-2026" (B1–B5, R1–R10), India Compliance (IC) v16.10.1 and `origin/version-16` (16.12.0), and the GGIL copy (`_ggil_local`, read-only SELECTs).
 
 Path prefixes: `gst/` = `apps/accounts_intelligence/accounts_intelligence/gst/`; `IC/` = `apps/india_compliance/india_compliance/gst_india/`. IC's GSTN API surface is the same in 16.10.1 and 16.12.0: `IC/api_classes/taxpayer_returns.py` is byte-identical in both.
