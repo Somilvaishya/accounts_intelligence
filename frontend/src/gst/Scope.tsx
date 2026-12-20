@@ -1,4 +1,4 @@
-// The top bar's two filters, which every page reads: where (one GSTIN, found by its location, or every GSTIN) and
+// The top bar's two filters, which every page reads: where (one GSTIN, named by its state, or every GSTIN) and
 // when (a month, a quarter, a financial year, a range of months, or every period since the start). A page that works
 // on one month uses the end of the period chosen. An Input Service Distributor GSTIN is listed too, marked ISD: the
 // pages that have nothing for it say so (GstLayout).
@@ -167,12 +167,10 @@ function GstinList({ boot, value, onPick }: { boot: Boot; value: string; onPick:
               {g ? (
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-medium">{g.location?.trim() || g.state}</span>
+                    <span className="truncate text-sm font-medium">{gstinPlace(g)}</span>
                     {g.isd && <IsdMark />}
                   </span>
-                  <span className="block truncate text-xs tabular-nums text-ink-3">
-                    {g.location?.trim() && g.location.trim().toLowerCase() !== g.state.toLowerCase() ? `${g.state} · ` : ""}{g.gstin}
-                  </span>
+                  <span className="block truncate text-xs tabular-nums text-ink-3">{g.gstin}</span>
                 </span>
               ) : (
                 <span className="min-w-0 flex-1">

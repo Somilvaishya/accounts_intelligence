@@ -169,14 +169,15 @@ export const PAGE_LABEL: Record<PageName, string> = {
   flow: "Claim flow",
 };
 
-/** Where a GSTIN is, for a person: its location (the address title or city) and its state, once each. */
+/** Which registration a GSTIN is, for a person: its state, then what tells it apart from another GSTIN of the same
+ * state ("Registration 2", "ISD"; boot sends none when it is alone in its state, owner 2026-12-20). */
 export function gstinPlace(g: { state: string; location?: string | null } | undefined | null) {
   if (!g) return "";
   const place = g.location?.trim();
-  return place && place.toLowerCase() !== g.state.toLowerCase() ? `${place} · ${g.state}` : g.state;
+  return place && place.toLowerCase() !== g.state.toLowerCase() ? `${g.state} · ${place}` : g.state;
 }
 
-/** "Okhla · Delhi · 07AAACK1234F1Z5", or "Delhi · 07…" with no location. */
+/** "Delhi · 07AAACK1234F1Z5", or "Delhi · ISD · 07…" for one of two Delhi registrations. */
 export const gstinLabel = (g: { gstin: string; state: string; location?: string | null }) => `${gstinPlace(g)} · ${g.gstin}`;
 
 

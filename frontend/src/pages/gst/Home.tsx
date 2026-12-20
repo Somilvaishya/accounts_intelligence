@@ -20,6 +20,7 @@ import { ConfirmDialog, bootGate, readyBoot, whenBoot } from "../../gst/actions"
 import { AutopilotLine, AutopilotLoader, RunAutopilotText, runOutcome } from "../../gst/Autopilot";
 import Calendar, { CalendarNow } from "../../gst/Calendar";
 import { Figure, drillOf } from "../../gst/Breakup";
+import FlowBoard from "../../gst/FlowBoard";
 import { UploadFollowStrip, useGstLoad } from "../../gst/fresh";
 import { useViewMode } from "../../gst/view";
 import { PAGE_LABEL, count, humanize, periodLabel, rupees, taxOf, type Tone } from "../../gst/format";
@@ -62,6 +63,7 @@ export default function Home() {
       {/* Easiness: what needs doing first (Now, the verdict, the period and its alerts, Needs you, the ITC), then the
           calendar, setup and the comparison. */}
       <CalendarNow shell={shell} gstin={gstin} />
+      <FlowBoard shell={shell} gstin={gstin} />
       {(gstin ? [gstin] : boot.gstins.map((g) => g.gstin)).map((g) => <UploadFollowStrip key={g} gstin={g} />)}
 
       {fallback && <HomeError error={loaded.error!} retrying={loaded.loading} onRetry={() => loaded.reload("load")} />}

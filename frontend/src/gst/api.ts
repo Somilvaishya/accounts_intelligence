@@ -350,6 +350,21 @@ export interface CloseStep {
   links?: (PageLink & { label: string; count?: number })[];
 }
 
+/** One GSTIN's step on the month flow board (close_board). */
+export interface BoardCell {
+  state: StepState;
+  count: number;
+  detail: string | null;
+  link: PageLink | null;
+}
+
+/** One month's close steps for every own GSTIN (close_board): columns in close order, a row per GSTIN. */
+export interface CloseBoard {
+  period: string;
+  columns: { key: string; title: string; totals: Partial<Record<StepState, number>> }[];
+  gstins: { gstin: string; period: string; filed: boolean; isd: boolean; steps: Record<string, BoardCell> }[];
+}
+
 export interface CloseSteps {
   gstin: string;
   /** The GSTR-3B period the steps are for: a quarter-end month for a quarterly filer. */
@@ -1438,6 +1453,7 @@ export const annualCsvUrl = (gstin: string, fy: string) =>
   `/api/method/accounts_intelligence.gst.api.annual_csv?${new URLSearchParams({ gstin, fy })}`;
 
 export const getCloseSteps = (gstin: string, period: string) => call<CloseSteps>(m("close_steps"), { gstin, period });
+export const getCloseBoard = (period?: string) => call<CloseBoard>(m("close_board"), { period });
 export const getNextActions = (gstin?: string) => call<NextAction[]>(m("next_actions"), { gstin });
 export const getVerdict = (gstin?: string) => call<Verdict>(m("verdict"), { gstin });
 

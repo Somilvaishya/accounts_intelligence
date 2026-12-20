@@ -33,10 +33,11 @@ class TestCloseOtherReturns(JobworkCase):
 	def test_no_other_return_no_step_and_numbers_by_position(self):
 		result = close.steps(COMPANY_GSTIN, "112026")
 		self.assertIsNone(step(result, "others"))
-		self.assertEqual([s["number"] for s in result["steps"]], list(range(1, 10)))
-		# the reconciliation statements follow the tie-out: nothing filed or downloaded for November, so not known (n/a)
+		self.assertEqual([s["number"] for s in result["steps"]], list(range(1, 11)))
+		# the reconciliation statements follow the tie-out and the GST ledgers: nothing filed or downloaded for
+		# November, so not known (n/a)
 		recon = step(result, "recon")
-		self.assertEqual((recon["number"], recon["state"], recon["count"]), (9, "na", 0))
+		self.assertEqual((recon["number"], recon["state"], recon["count"]), (10, "na", 0))
 		self.assertIn("Not known", recon["detail"])
 
 	def test_overdue_job_work_is_a_step_after_the_claims(self):
@@ -44,10 +45,10 @@ class TestCloseOtherReturns(JobworkCase):
 		result = close.steps(COMPANY_GSTIN, "112026")
 		others = step(result, "others")
 		self.assertEqual((others["number"], others["title"], others["state"], others["count"]), (7, "Other returns: job work, ISD, TDS / TCS", "todo", 1))
-		self.assertEqual([s["key"] for s in result["steps"]][5:], ["claims", "others", "filed", "tieout", "recon"])
-		self.assertEqual([s["number"] for s in result["steps"]], list(range(1, 11)))
-		recon = step(result, "recon")  # after the tie-out (step 9), numbered by position: 10 with Other returns listed
-		self.assertEqual((recon["number"], recon["state"]), (10, "na"))
+		self.assertEqual([s["key"] for s in result["steps"]][5:], ["claims", "others", "filed", "tieout", "ledgers", "recon"])
+		self.assertEqual([s["number"] for s in result["steps"]], list(range(1, 12)))
+		recon = step(result, "recon")  # after the tie-out and the ledgers, by position: 11 with Other returns listed
+		self.assertEqual((recon["number"], recon["state"]), (11, "na"))
 		self.assertEqual((others["link"]["page"], others["link"]["params"]["gstin"]), ("jobwork", COMPANY_GSTIN))
 		self.assertIn("J1", others["detail"])
 		october = step(close.steps(COMPANY_GSTIN, "102026"), "others")

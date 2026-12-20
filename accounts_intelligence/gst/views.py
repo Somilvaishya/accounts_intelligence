@@ -61,13 +61,13 @@ def boot() -> dict:
 	# touching anything of India Compliance's.
 	enabled = gst.enabled()
 	company = gst.site_company() if enabled else None
-	places = gstins.locations(company) if enabled else {}
+	places = gstins.state_labels(company) if enabled else {}
 	return {
 		"enabled": enabled,
 		"mode": settings.mode or "",
 		"company": company,
 		# isd (round 3, R7): an input service distributor registration: no GSTR-1 / GSTR-3B, claims or GSTR-2B;
-		# location (round 6): its address's title, or city (gstins.location_of)
+		# location: only what tells two GSTINs of one state apart (gstins.state_labels); the state names the rest
 		"gstins": [{"gstin": g, "state": _state(g), "isd": gst.is_isd(g), "location": places.get(g)}
 				   for g in gst.company_gstins(company)]  # fmt: skip
 		if enabled

@@ -269,3 +269,31 @@ def locations(company: str | None) -> dict[str, str | None]:
 		if address.gstin in own and address.linked and not address.disabled and address.gstin not in found:
 			found[address.gstin] = location_of(address, company)
 	return found
+
+
+def state_labels(company: str | None) -> dict[str, str | None]:
+	"""{own GSTIN: what tells it apart from the company's other GSTINs of its state} (boot.gstins[].location).
+
+	Owner 2026-12-20: the GSTIN filter named a registration by one of up to 20 addresses of its state (locations);
+	the state names it. Two GSTINs of one state differ by "ISD" or by the registration number, the GSTIN's 13th
+	character (the entity number under the PAN in that state); a GSTIN alone in its state has none."""
+	if not company:
+		return {}
+	own = gst.company_gstins(company)
+	isd = {gstin for gstin in own if gst.is_isd(gstin)}
+	count, isds = {}, {}
+	for gstin in own:
+		count[gstin[:2]] = count.get(gstin[:2], 0) + 1
+		isds[gstin[:2]] = isds.get(gstin[:2], 0) + (gstin in isd)
+	labels = {}
+	for gstin in own:
+		state = gstin[:2]
+		registration = _("Registration {0}").format(gstin[12])
+		if count[state] < 2:
+			labels[gstin] = None
+		elif gstin in isd:
+			labels[gstin] = "ISD" if isds[state] == 1 else f"ISD · {registration}"
+		else:
+			labels[gstin] = registration
+	return labels
+

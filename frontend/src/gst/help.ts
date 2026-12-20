@@ -20,8 +20,9 @@ export const PAGE_HELP: Record<string, HelpEntry> = {
     title: "Dashboard",
     what: "Is GST in order: what is due next, books vs portal vs IMS, and the few things that need you.",
     steps: [
-      "Pick the GSTIN (by its place) and the period at the top: every page shows that GSTIN and period. The Dashboard shows the last month of the period.",
+      "Pick the GSTIN (by its state) and the period at the top: every page shows that GSTIN and period. The Dashboard shows the last month of the period.",
       "Start with \"Now\": the duty due soonest. Its button opens the page that does it.",
+      "\"Month flow\" shows the month being filed for every GSTIN, step by step from portal data to the GST ledgers. A cell opens the page that does that step; the arrows move a month.",
       "Then \"Needs you\": what the autopilot could not settle, one button each. A notice or application due soon shows as one line above it.",
       "The compliance calendar is as of today, whatever the period: it lists only steps that need action; done ones fold into one line.",
       "\"Finish setting up\" lists only what is not done yet: one button or link each. It goes away when all is done.",

@@ -131,6 +131,16 @@ def payable_accounts(gstin: str) -> dict:
 	return {a: h for a, h in accounts(gstin, TAX_PAYABLE).items() if h}
 
 
+# The roles every regular GSTIN needs before its ledgers can be tied to the returns (phase 0 note, section 6)
+CORE = (CREDIT_LEDGER, UNCLAIMED, CASH_LEDGER, TAX_PAYABLE)
+
+
+def missing_core(gstin: str) -> list[str]:
+	"""The core roles (CORE) the GSTIN has no account mapped to, in CORE's order."""
+	have = {r.role for r in rows(gstin) if r.account}
+	return [role for role in CORE if role not in have]
+
+
 def mapped_gstins() -> set:
 	"""The GSTINs with at least one role row."""
 	return {r.gstin for r in rows()}
