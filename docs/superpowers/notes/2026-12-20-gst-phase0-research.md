@@ -206,6 +206,74 @@ One phase, built in this order, because each part relies on the one before it. E
 - 3B periods filed late or out of order;
 - old routes and bookmarks.
 
+## 6. How many GST accounts: per GSTIN, and common (owner 2026-12-20)
+
+**What the sources say.**
+- Tally: 4 tax ledgers (IGST, CGST, SGST, cess), with the GSTIN switched on the voucher. Tally.ERP 9 needed one company per GSTIN.
+- Alankit and the CA institute: inward/outward, reverse-charge, ITC-reversal and interest accounts per registration (per state), one per tax head.
+- No ICAI standard chart exists. The split below follows the rule that decides it.
+
+**The rule.**
+- An account whose balance must tie to a **portal ledger** is kept **per GSTIN**, because each portal ledger is per GSTIN.
+- A common account can be split by GSTIN only through the GSTIN on each entry, and one entry without it breaks the tie.
+- An account that only collects cost, or that India Compliance posts on every invoice, can be **common** to the company. India Compliance itself allows only one Input, Output and Reverse Charge row per company in GST Settings (`gst_settings.py`, "Duplicate Account Types for each Company"), and tells GSTINs apart by the invoice's Company GSTIN.
+
+**Heads.**
+- IGST, CGST and SGST.
+- SGST becomes UTGST in a union territory without a legislature, booked in the SGST column.
+- Cess only where a supply carries it.
+- Below, "×3" means one account per head; add one more per head that carries cess.
+
+### Common to the company (once, whatever the number of GSTINs)
+
+| Account | Count | Note |
+|---|---|---|
+| Input Tax (India Compliance, "Input") | ×3 | ITC booked on bills, before the claim |
+| Output Tax ("Output") | ×3 | tax on sales |
+| Input Tax RCM ("Purchase Reverse Charge") | ×3 | RCM tax payable on purchases |
+| Sales Reverse Charge, Output Refund | ×3 each, only if used | e-commerce operator under s.9(5); exports with tax paid, refund claimed |
+| GST Expense (ITC not available or reversed for good: 17(5), Rules 38/42/43) | 1 | cost, nothing to tie |
+| Interest on GST, GST Late Fee, GST Penalty | 1 each | cost; each entry carries the GSTIN |
+
+**Minimum:** 9 tax accounts plus 4 cost accounts, so **13**; **16** with cess.
+
+### Per GSTIN (one set per registration)
+
+| Account (role in Accounts Intelligence) | Count | Ties to | Needed |
+|---|---|---|---|
+| Electronic Credit Ledger | ×3 | portal credit ledger | always |
+| Electronic Cash Ledger (ECAL) | ×3 | portal cash ledger | always |
+| Tax Payable | ×3 | liability register; nil after filing | always |
+| Unclaimed ITC | ×3 | the register's unclaimed ITC | always (a head with no intra-state purchases may stay unused) |
+| ITC reversed, reclaimable | ×3 | ECRS | if Rule 37 / 37A / other 4(B)(2) reversals happen |
+| RCM statement | ×3 | RCM Liability/ITC Statement | if the GSTIN pays RCM |
+| Negative liability | 1 | Negative Liability Statement | if credit notes can exceed sales in a month |
+| GST mismatch suspense | 1 | nil at month end | always |
+
+- **Minimum:** 13 per GSTIN.
+- **Full:** 20 per GSTIN, or 27 with cess.
+- **ISD GSTIN:** only its credit ledger (×3) for credit received and distributed. It has no cash, payable or unclaimed accounts.
+
+### Totals
+
+| GSTINs | Minimum (13 common + 13 each) | Full (13 common + 20 each) |
+|---|---|---|
+| 1 | 26 | 33 |
+| 2 | 39 | 53 |
+| 3 | 52 | 73 |
+| 5 | 78 | 113 |
+| 9 | 130 | 193 |
+
+**Not needed (they make things messier, not safer):**
+- a company-wide "GST Payable" that is posted to;
+- company-wide "Unclaimed" accounts next to the per-GSTIN ones;
+- accounts per tax rate ("Input IGST 5%"): the rate is on the line already;
+- "Receivable" GST accounts.
+
+Groups such as "GST Payable - <state>" over the head accounts are fine, as long as nothing is posted to the group.
+
+**In the app.** These are the roles in Accounts Intelligence Settings → GST Account Roles (`gst/account_roles.py`). "Suggest GST account roles" maps them from the names. The checks L5 and L8–L11 tie each one every month.
+
 ## Sources
 
 - [ClearTax: GSTR-3B vs GL reconciliation](https://cleartax.in/s/gstr-3b-vs-gl-reconciliation)
@@ -228,4 +296,9 @@ One phase, built in this order, because each part relies on the one before it. E
 - [Tally: GSTR-1 vs GSTR-3B mismatch](https://tallysolutions.com/gst/how-to-fix-a-mismatch-between-gstr-1-and-gstr-3b/)
 - [GST portal FAQ: GSTR-3B](https://tutorial.gst.gov.in/userguide/returns/GSTR3B.htm)
 - [Frappe docs: GST for multiple branches](https://docs.frappe.io/erpnext/user/manual/en/gst-for-multiple-branches)
+- [Tally: set up tax ledgers for GST](https://help.tallysolutions.com/set-up-tax-ledgers-for-gst/)
+- [Tally FAQ: one GSTIN per company in Tally.ERP 9](https://help.tallysolutions.com/docs/te9rel64/Tax_India/gst/gst_faq.htm)
+- [Alankit: accounting ledgers in GST](https://www.alankitgst.com/blog/accounting-ledgers-in-goods-and-service-tax)
+- [CA institute: accounts and records under GST](https://www.cainindia.org/news/4_2018/accounts_and_records_including_accounting_ledgers_under_gst.html)
+- [Tally: multi-state, one set of books](https://tallysolutions.com/smart-moves/expert-insights/multi-state-multi-branch-one-set-of-books-what-changes-the-day-you-open-a-second-location/)
 - [NACIN: ITC e-book](https://www.nacin.gov.in/Documents/e-Books/ITC-V1-26-03-2025-F3.pdf)
