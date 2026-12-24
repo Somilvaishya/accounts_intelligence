@@ -261,13 +261,19 @@ def _words(*texts) -> str | None:
 def centre_gstins(company: str, regular: list[str]) -> dict[str, set]:
 	"""{cost centre: the GSTINs of the company its name places it at}: a regular GSTIN whose state, or a city of whose
 	addresses, its name gives (account_roles.places' names, without the two-letter codes), or the GSTIN written in it.
-	A cost centre placed nowhere is left out: which unit it serves is not known."""
+	A cost centre placed nowhere is left out: which unit it serves is not known.
+	Cost Center branch mode: a branch whose address carries a regular GSTIN is at that GSTIN, before any name match."""
 	from accounts_intelligence.gst import account_roles
+	from accounts_intelligence.gst import branch as branches
 
+	by_address = branches.branch_gstins(company)
 	found_places = [{**p, "abbrs": set()} for p in account_roles.places(company, regular)]
 	out = {}
 	for centre in frappe.get_all("Cost Center", filters={"company": company, "is_group": 0},
 								 fields=["name", "cost_center_name"]):  # fmt: skip
+		if by_address.get(centre.name) in regular:
+			out[centre.name] = {by_address[centre.name]}
+			continue
 		label = centre.cost_center_name or centre.name
 		gstins = set(account_roles._placed(label, found_places))
 		gstins |= {g for g in regular if g in (label or "").upper()}

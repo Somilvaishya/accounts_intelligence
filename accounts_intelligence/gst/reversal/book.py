@@ -14,6 +14,7 @@ The hooks run whether GST control is on or not: a row must follow its journal en
 import frappe
 from frappe import _
 
+from accounts_intelligence.gst import branch as gst_branch
 from accounts_intelligence.gst.reversal import CANCELLED, DOCTYPE, DRAFT, RECLAIMED, REVERSED
 
 
@@ -170,7 +171,9 @@ def _journal(company, gstin, voucher_type, reason, period, amounts, remark):
 		0,
 		{
 			"account": reversal_account(company),
-			"cost_center": frappe.get_cached_value("Company", company, "cost_center"),
+			# Cost Center branch mode: the GSTIN's primary branch; else (and in Location mode) the company default.
+			"cost_center": gst_branch.primary_branch(company, gstin)
+			or frappe.get_cached_value("Company", company, "cost_center"),
 			other_side: total,
 		},
 	)
